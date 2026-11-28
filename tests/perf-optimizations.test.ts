@@ -20,8 +20,6 @@ test('Wave 14 Performance: split vendor bundles, immutable cache headers, HEAD e
       'solana-web3.js',
       'coinbase-sdk.js',
       'walletconnect-sdk.js',
-      'three.module.js',
-      'three.core.js',
       'gsap.js',
     ]) {
       assert.ok(
@@ -77,6 +75,7 @@ test('Wave 14 Performance: split vendor bundles, immutable cache headers, HEAD e
     assert.equal(last.type, 'done');
     assert.ok(last.report?.scanId, 'Final NDJSON done event must include report.scanId');
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

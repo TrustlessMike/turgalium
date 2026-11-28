@@ -23,7 +23,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node --check public/app.js && node --check public/wallets.js && node --check public/preservation.js && node --check public/preservation-tools.js && node --check public/turgalium-3d.js && node --check public/turgalium-svg.js && node --check public/sw.js
+      - run: node --check public/app.js && node --check public/wallets.js && node --check public/preservation.js && node --check public/preservation-tools.js && node --check public/turgalium-svg.js && node --check public/sw.js
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
@@ -57,6 +57,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
+      - name: Cache Foundry build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            cache
+            out
+          key: ${{ runner.os }}-foundry-${{ hashFiles('foundry.toml', 'contracts/**/*.sol') }}
+          restore-keys: |
+            ${{ runner.os }}-foundry-
       - name: Build Solidity contracts & verify bytecode sizes
         run: forge build --sizes
       - name: Run Foundry unit & fuzz tests

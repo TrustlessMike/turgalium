@@ -14,10 +14,6 @@ import {
   fetchCctpAttestationForTx,
   solanaAddressToBytes32,
 } from '../bridge/cctp.js';
-import {
-  buildSolanaCctpClaimInstructionPlan,
-  fetchLatestSolanaBlockhash,
-} from '../bridge/solana-claim.js';
 import { runDefiPreflightBatch } from '../defi/preflight.js';
 import {
   buildAaveRepayPreSteps,
@@ -33,15 +29,8 @@ import {
 } from '../defi/flash-unwind.js';
 import { isAllowedAaveV3Pool } from '../defi/extractors.js';
 import { buildPreSignSimulationProof, verifyOnchainExecutionProof } from '../execution/proof.js';
-import {
-  buildSafeTransactionBatch,
-  type SafeBatchBuildInput,
-} from '../execution/safe-batch.js';
-import {
-  generateTaxCsvExport,
-  type TaxExportFormat,
-  type TaxSweepEvent,
-} from '../execution/tax-export.js';
+import type { SafeBatchBuildInput } from '../execution/safe-batch.js';
+import type { TaxExportFormat, TaxSweepEvent } from '../execution/tax-export.js';
 import {
   checkLiveExecutionStatus,
   prepareChainBatchExecution,
@@ -104,28 +93,16 @@ import {
   type UnlockWatchEntry,
 } from '../agent/unlock-harvester.js';
 import {
-  buildAiPluginManifest,
-  buildOpenApiSpec,
-  buildPluginSetupGuide,
-} from '../agent/plugin-spec.js';
-import { buildAgentHandoffKit, buildAgentReviewLink } from '../agent/review-link.js';
-import { pollBridgeStatusesBatch } from '../execution/bridge-status-batch.js';
-import {
   prepareBatchExecutions,
   type PrepareBatchResponse,
 } from '../execution/prepare-batch.js';
-import { evaluatePreservationPlan } from '../execution/preservation-optimizer.js';
-import { handleMcpJsonRpc } from '../mcp/server.js';
 import { planDustConversion } from '../scanner/dust.js';
 import { scanUnifiedWallets, type UnifiedWalletInput } from '../scanner/unify.js';
 import { evaluatePortfolioRoi } from '../scanner/roi.js';
 import type { AnyChainId, ChainFamily, EvmChainId, ScannedAsset, ScanReport } from '../scanner/types.js';
-import { fetchSolanaOverview, type SolanaOverviewResult } from '../solana/overview.js';
+import type { SolanaOverviewResult } from '../solana/overview.js';
 import { BoundedTtlCache, InFlightCoalescer } from './cache.js';
 import { BackgroundJobStore, type JobLegStatus } from './jobs.js';
-import { handlePreservationRoute } from './preservation-routes.js';
-import { handleSolanaRoutes } from './solana-routes.js';
-import { handleApprovalRoutes } from './approval-routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -142,8 +119,6 @@ function findPackageRoot(start: string): string {
 const ROOT_DIR = findPackageRoot(__dirname);
 const PUBLIC_DIR = path.resolve(ROOT_DIR, 'public');
 const CONTRACTS_DIR = path.resolve(ROOT_DIR, 'contracts');
-const THREE_BUILD_DIR = path.resolve(ROOT_DIR, 'node_modules/three/build');
-const DIST_VENDOR_DIR = path.resolve(ROOT_DIR, 'dist/vendor');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -586,21 +561,13 @@ function serveStaticFile(res: ServerResponse, reqPath: string, isHead = false): 
     'solana-web3.js',
     'coinbase-sdk.js',
     'walletconnect-sdk.js',
-    'wallet-sdks.js',
-    'three.module.js',
-    'three.core.js',
     'gsap.js',
   ]);
   if (reqPath.startsWith('/vendor/')) {
     const fileName = reqPath.slice('/vendor/'.length);
     if (!ALLOWED_VENDOR_FILES.has(fileName)) return false;
-    const candidates = [
-      path.join(PUBLIC_DIR, 'vendor', fileName),
-      path.join(DIST_VENDOR_DIR, fileName),
-      path.join(THREE_BUILD_DIR, fileName),
-    ];
-    const targetFile = candidates.find((p) => fs.existsSync(p));
-    if (targetFile) {
+    const targetFile = path.join(PUBLIC_DIR, 'vendor', fileName);
+    if (fs.existsSync(targetFile)) {
       res.writeHead(200, {
         ...baseSecurityHeaders,
         'Content-Type': 'application/javascript; charset=utf-8',
@@ -1090,11 +1057,11 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           process.env.VERCEL === '1' && !stateStore.persistent;
         const hasCoinbaseSdk =
           process.env.VERCEL === '1' ||
-          fs.existsSync(path.join(PUBLIC_DIR, 'vendor', 'coinbase-sdk.js')) ||
-          fs.existsSync(path.join(DIST_VENDOR_DIR, 'wallet-sdks.js'));
+          fs.existsSync(path.join(PUBLIC_DIR, 'vendor', 'coinbase-sdk.js'));
         return reply(200, {
           coinbaseSmartWalletEnabled: hasCoinbaseSdk,
           walletConnectProjectId: process.env.WALLETCONNECT_PROJECT_ID?.trim() || null,
+          paymasterUrl: null,
           l2IndexerProvider: getL2IndexerProvider(),
           protocolFee: getProtocolFeeConfig(),
           gaslessRelayerConfigured:
@@ -1389,14 +1356,17 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
       // ================= CLAUDE MCP & CHATGPT ACTION PLUGIN =================
       if (method === 'GET' && pathname === '/.well-known/ai-plugin.json') {
+        const { buildAiPluginManifest } = await import('../agent/plugin-spec.js');
         return reply(200, buildAiPluginManifest(baseUrl));
       }
 
       if (method === 'GET' && pathname === '/openapi.json') {
+        const { buildOpenApiSpec } = await import('../agent/plugin-spec.js');
         return reply(200, buildOpenApiSpec(baseUrl));
       }
 
       if (method === 'GET' && pathname === '/api/plugin/setup') {
+        const { buildPluginSetupGuide } = await import('../agent/plugin-spec.js');
         return reply(200, {
           ...buildPluginSetupGuide({ baseUrl, rootDir: ROOT_DIR }),
           tokens: agentEngine.listPluginTokens(),
@@ -1480,6 +1450,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           rpcReq.jsonrpc === '2.0' &&
           typeof rpcReq.method === 'string' &&
           !('id' in rpcReq);
+        const { handleMcpJsonRpc } = await import('../mcp/server.js');
         const rpcRes = await handleMcpJsonRpc(rpcReq, {
           agentEngine,
           scanCache,
@@ -1940,6 +1911,15 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/defi/flash-unwind-sponsor-submit') {
+        if (process.env.VERCEL === '1' && !stateStore.persistent) {
+          return reply(503, {
+            accepted: false,
+            broadcasted: false,
+            settlementStatus: 'blocked_ephemeral_persistence',
+            error:
+              'Live sponsored flash-unwind relayer broadcast is disabled on Vercel serverless without durable shared persistence. Configure shared durable storage before enabling live relayer broadcast.',
+          });
+        }
         const body = await readJsonBody<{
           chain?: string;
           userAddress?: string;
@@ -1955,10 +1935,9 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             s?: string;
           }>;
           maxGasReimbursementRaw?: string;
-          gasReimbursementRaw?: string;
           nonce?: string | number;
           signature?: string;
-        }>(req);
+        }>(req, MAX_PRIVILEGED_JSON_BODY_BYTES);
 
         const chainRaw = typeof body.chain === 'string' ? body.chain.trim().toLowerCase() : '';
         if (!isEvmChain(chainRaw)) {
@@ -1996,9 +1975,6 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             universalParams: body.universalParams,
             permits: Array.isArray(body.permits) ? body.permits : [],
             maxGasReimbursementRaw: String(body.maxGasReimbursementRaw),
-            ...(body.gasReimbursementRaw !== undefined
-              ? { gasReimbursementRaw: String(body.gasReimbursementRaw) }
-              : {}),
             nonce: body.nonce ?? '0',
             signature: body.signature,
           });
@@ -2429,6 +2405,9 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             });
           }
 
+          const { buildSolanaCctpClaimInstructionPlan, fetchLatestSolanaBlockhash } = await import(
+            '../bridge/solana-claim.js'
+          );
           const recentBlockhash =
             (typeof body.recentBlockhash === 'string' ? body.recentBlockhash.trim() : '') ||
             (body.skipBlockhashFetch ? null : await fetchLatestSolanaBlockhash());
@@ -2532,6 +2511,8 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           feeRecipientEvm?: string | null;
           preSolanaUsdc?: number;
           preSolanaSol?: number;
+          proofId?: string;
+          solanaTxHash?: string;
         }>(req);
 
         const txHashClean = typeof body.txHash === 'string' ? body.txHash.trim() : '';
@@ -2549,8 +2530,29 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         ) {
           return reply(400, { error: 'userAddress must be a string.' });
         }
+        if (
+          body.proofId !== undefined &&
+          body.proofId !== null &&
+          typeof body.proofId !== 'string'
+        ) {
+          return reply(400, { error: 'proofId must be a string.' });
+        }
+        if (
+          body.solanaTxHash !== undefined &&
+          body.solanaTxHash !== null &&
+          typeof body.solanaTxHash !== 'string'
+        ) {
+          return reply(400, { error: 'solanaTxHash must be a string.' });
+        }
 
         assertNoFeeRecipientOverride(body.feeRecipientEvm);
+
+        const proofIdClean =
+          typeof body.proofId === 'string' && body.proofId.trim() ? body.proofId.trim() : undefined;
+        const solanaTxHashClean =
+          typeof body.solanaTxHash === 'string' && body.solanaTxHash.trim()
+            ? body.solanaTxHash.trim()
+            : undefined;
 
         try {
           if (isEvmChain(body.chain)) {
@@ -2569,6 +2571,8 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
               feeRecipientEvm: undefined,
               preSolanaUsdc: body.preSolanaUsdc,
               preSolanaSol: body.preSolanaSol,
+              proofId: proofIdClean,
+              solanaTxHash: solanaTxHashClean,
             });
             return reply(200, proof);
           }
@@ -2943,7 +2947,10 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if (
-        await handlePreservationRoute({
+        (pathname.startsWith('/api/optimize/') ||
+          pathname.startsWith('/api/agents/gas-watch') ||
+          pathname.startsWith('/api/agents/unlock-watch')) &&
+        (await (await import('./preservation-routes.js')).handlePreservationRoute({
           req,
           method,
           pathname,
@@ -2957,7 +2964,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           maxPrivilegedBodyBytes: MAX_PRIVILEGED_JSON_BODY_BYTES,
           nowMs: opts.nowMs,
           liveGasFetcher: opts.liveGasFetcher,
-        })
+        }))
       ) {
         return;
       }
@@ -2965,6 +2972,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       if (method === 'POST' && pathname === '/api/export/safe-batch') {
         const body = await readJsonBody<SafeBatchBuildInput>(req, MAX_EXPORT_JSON_BODY_BYTES);
         try {
+          const { buildSafeTransactionBatch } = await import('../execution/safe-batch.js');
           const safeBatch = buildSafeTransactionBatch(body);
           return reply(200, safeBatch);
         } catch (err) {
@@ -2996,6 +3004,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         }
 
         try {
+          const { generateTaxCsvExport } = await import('../execution/tax-export.js');
           const exported = generateTaxCsvExport({
             format: body.format as TaxExportFormat,
             events: body.events,
@@ -3050,6 +3059,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           }>;
         }>(req, MAX_PRIVILEGED_JSON_BODY_BYTES);
         try {
+          const { pollBridgeStatusesBatch } = await import('../execution/bridge-status-batch.js');
           const batch = await pollBridgeStatusesBatch(body.bridges ?? []);
           return reply(200, batch);
         } catch (err) {
@@ -3069,6 +3079,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           note?: string;
         }>(req, MAX_PRIVILEGED_JSON_BODY_BYTES);
         try {
+          const { buildAgentHandoffKit } = await import('../agent/review-link.js');
           const kit = buildAgentHandoffKit({
             baseUrl,
             wallet: body.wallet,
@@ -3160,13 +3171,15 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
                 const overview = await solanaOverviewCoalescer
                   .run(
                     ovKey,
-                    () =>
-                      fetchSolanaOverview({
+                    async () => {
+                      const { fetchSolanaOverview } = await import('../solana/overview.js');
+                      return fetchSolanaOverview({
                         address: solDestClean,
                         dustMaxUsd,
                         dustOutputAsset,
                         refresh,
-                      }),
+                      });
+                    },
                     { refresh, cachePredicate: (res) => !res.rpcUnavailable }
                   )
                   .then((r) => r.value)
@@ -3240,9 +3253,13 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         const [solanaWork, preservation] = await Promise.all([
           solanaWorkPromise,
           body.includePreservation !== false
-            ? evaluatePreservationPlan(scan, {
-                outputAsset,
-              }).catch(() => null)
+            ? import('../execution/preservation-optimizer.js')
+                .then(({ evaluatePreservationPlan }) =>
+                  evaluatePreservationPlan(scan, {
+                    outputAsset,
+                  })
+                )
+                .catch(() => null)
             : Promise.resolve(null),
         ]);
 
@@ -3287,6 +3304,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           note?: string;
         }>(req, MAX_PRIVILEGED_JSON_BODY_BYTES);
         try {
+          const { buildAgentReviewLink } = await import('../agent/review-link.js');
           const result = buildAgentReviewLink({
             baseUrl,
             wallet: typeof body.wallet === 'string' ? body.wallet : '',
@@ -3307,7 +3325,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
       if (
         pathname.startsWith('/api/solana/') &&
-        (await handleSolanaRoutes({
+        (await (await import('./solana-routes.js')).handleSolanaRoutes({
           method,
           pathname,
           url,
@@ -3320,7 +3338,17 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         return;
       }
 
-      if (pathname.startsWith('/api/approvals/') && (await handleApprovalRoutes({ method, pathname, url, req, reply, readJsonBody }))) {
+      if (
+        pathname.startsWith('/api/approvals/') &&
+        (await (await import('./approval-routes.js')).handleApprovalRoutes({
+          method,
+          pathname,
+          url,
+          req,
+          reply,
+          readJsonBody,
+        }))
+      ) {
         return;
       }
 

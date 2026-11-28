@@ -1,6 +1,6 @@
 import { keccak_256 } from '@noble/hashes/sha3';
-import { secp256k1 } from '@noble/curves/secp256k1';
 import { EVM_CHAINS } from '../scanner/chains.js';
+import { FALLBACK_PRICES } from '../scanner/prices.js';
 import {
   decodeMulticall3Aggregate3,
   encodeMulticall3Aggregate3,
@@ -8,6 +8,7 @@ import {
   formatUnits,
 } from '../scanner/rpc.js';
 import type { EvmChainId } from '../scanner/types.js';
+import type { TurgaliumStateStore } from '../storage/state-store.js';
 import {
   evaluateChainNativeGasStatus,
   fetchChainNativeBalancesWei,
@@ -18,6 +19,12 @@ import {
   deriveEvmAddressFromPrivateKey,
   type RelayerBroadcastResult,
 } from '../relayer/broadcaster.js';
+import {
+  getActiveIntentStateStore,
+  recoverEip712Signer,
+  registerIntentStoreListener,
+  splitAndValidateEcdsaSignature,
+} from '../relayer/sponsor.js';
 import {
   AAVE_V3_UNWIND_SELECTORS,
   buildAaveRepayPreSteps,
@@ -374,6 +381,33 @@ export function isAllowedLendingMarket(
     return MORPHO_BLUE_SINGLETONS[chain]?.toLowerCase() === low;
   }
   return false;
+}
+
+export function isAllowedFlashProvider(
+  chain: EvmChainId,
+  flashProviderKind: FlashProviderKindValue,
+  flashProvider?: string | null
+): boolean {
+  if (!flashProvider || !EVM_ADDR_RE.test(flashProvider)) return false;
+  const low = flashProvider.toLowerCase();
+  if (flashProviderKind === FLASH_PROVIDER_KIND.AAVE_V3) {
+    return isAllowedAaveV3Pool(chain, flashProvider);
+  }
+  if (flashProviderKind === FLASH_PROVIDER_KIND.MORPHO_BLUE) {
+    return MORPHO_BLUE_SINGLETONS[chain]?.toLowerCase() === low;
+  }
+  if (flashProviderKind === FLASH_PROVIDER_KIND.BALANCER_V2) {
+    return BALANCER_V2_FLASH_VAULTS[chain]?.toLowerCase() === low;
+  }
+  return false;
+}
+
+export function familyToLendingKind(family: FlashUnwindProtocolFamily): LendingProtocolKindValue {
+  if (family === 'aave_v2') return LENDING_PROTOCOL_KIND.AAVE_V2;
+  if (family === 'compound_v3') return LENDING_PROTOCOL_KIND.COMPOUND_V3;
+  if (family === 'compound_v2') return LENDING_PROTOCOL_KIND.COMPOUND_V2;
+  if (family === 'morpho_blue') return LENDING_PROTOCOL_KIND.MORPHO_BLUE;
+  return LENDING_PROTOCOL_KIND.AAVE_V3;
 }
 
 export function getDefaultLendingMarket(
@@ -1045,7 +1079,7 @@ export async function inspectAavePoolFullPosition(params: {
       }
     }
 
-    // Multicall3 #2: 10 reads per reserve (includes live 0%-fee Morpho Blue + Balancer V2 balances!)
+    // Multicall3 #2: 8-10 reads per reserve (omits Morpho/Balancer slots on chains without those contracts)
     const userBalCall = `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(userAddress)}`;
     const aTokenAllowCall = encodeErc20AllowanceCalldata(userAddress, spenderForAToken);
     const underlyingAllowCall = encodeErc20AllowanceCalldata(userAddress, poolAddress);
@@ -1053,31 +1087,33 @@ export async function inspectAavePoolFullPosition(params: {
     const balancerBalCall = balancerAddr
       ? `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(balancerAddr)}`
       : null;
+    const hasMorphoSlot = Boolean(morphoBalCall);
+    const hasBalancerSlot = Boolean(balancerBalCall);
+    const mc2Stride = 8 + (hasMorphoSlot ? 1 : 0) + (hasBalancerSlot ? 1 : 0);
 
-    const mc2Calls = parsedReserves.flatMap((r) => [
-      { target: r.aTokenAddress, allowFailure: true, callData: userBalCall },
-      { target: r.aTokenAddress, allowFailure: true, callData: aTokenAllowCall },
-      { target: r.variableDebtToken, allowFailure: true, callData: userBalCall },
-      { target: r.asset, allowFailure: true, callData: userBalCall },
-      { target: r.asset, allowFailure: true, callData: underlyingAllowCall },
-      {
-        target: r.asset,
-        allowFailure: true,
-        callData: `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(r.aTokenAddress)}`,
-      },
-      { target: r.asset, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.symbol },
-      { target: r.asset, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.decimals },
-      {
-        target: r.asset,
-        allowFailure: true,
-        callData: morphoBalCall ?? userBalCall,
-      },
-      {
-        target: r.asset,
-        allowFailure: true,
-        callData: balancerBalCall ?? userBalCall,
-      },
-    ]);
+    const mc2Calls = parsedReserves.flatMap((r) => {
+      const calls = [
+        { target: r.aTokenAddress, allowFailure: true, callData: userBalCall },
+        { target: r.aTokenAddress, allowFailure: true, callData: aTokenAllowCall },
+        { target: r.variableDebtToken, allowFailure: true, callData: userBalCall },
+        { target: r.asset, allowFailure: true, callData: userBalCall },
+        { target: r.asset, allowFailure: true, callData: underlyingAllowCall },
+        {
+          target: r.asset,
+          allowFailure: true,
+          callData: `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(r.aTokenAddress)}`,
+        },
+        { target: r.asset, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.symbol },
+        { target: r.asset, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.decimals },
+      ];
+      if (morphoBalCall) {
+        calls.push({ target: r.asset, allowFailure: true, callData: morphoBalCall });
+      }
+      if (balancerBalCall) {
+        calls.push({ target: r.asset, allowFailure: true, callData: balancerBalCall });
+      }
+      return calls;
+    });
 
     const mc2 = await rpcFn<string>(
       cfg.rpcUrls,
@@ -1107,7 +1143,7 @@ export async function inspectAavePoolFullPosition(params: {
     const activeDebts: FlashUnwindDebtItem[] = [];
 
     for (let i = 0; i < parsedReserves.length; i += 1) {
-      const base = i * 10;
+      const base = i * mc2Stride;
       const r = parsedReserves[i];
       const aTokenBalRaw = mc2Decoded[base]?.success
         ? decodeWordUint(mc2Decoded[base].returnData, 0)
@@ -1137,13 +1173,15 @@ export async function inspectAavePoolFullPosition(params: {
         ? Number(decodeWordUint(mc2Decoded[base + 7].returnData, 0))
         : 18;
       const decimals = Number.isFinite(rawDec) && rawDec >= 0 && rawDec <= 36 ? rawDec : 18;
+      const morphoIdx = hasMorphoSlot ? base + 8 : -1;
+      const balancerIdx = hasBalancerSlot ? base + 8 + (hasMorphoSlot ? 1 : 0) : -1;
       const morphoLiqRaw =
-        morphoAddr && mc2Decoded[base + 8]?.success
-          ? decodeWordUint(mc2Decoded[base + 8].returnData, 0)
+        morphoIdx >= 0 && mc2Decoded[morphoIdx]?.success
+          ? decodeWordUint(mc2Decoded[morphoIdx].returnData, 0)
           : 0n;
       const balancerLiqRaw =
-        balancerAddr && mc2Decoded[base + 9]?.success
-          ? decodeWordUint(mc2Decoded[base + 9].returnData, 0)
+        balancerIdx >= 0 && mc2Decoded[balancerIdx]?.success
+          ? decodeWordUint(mc2Decoded[balancerIdx].returnData, 0)
           : 0n;
 
       if (aTokenBalRaw > 0n) {
@@ -1418,9 +1456,17 @@ export async function inspectCompoundV2FullPosition(params: {
       };
     }
 
-    // 3. Multicall3 #2: underlying symbol, decimals, walletBalance, Morpho/Balancer/Aave flash liquidity
+    // 3. Multicall3 #2: underlying symbol, decimals, walletBalance, plus Morpho/Balancer only when deployed
     const morphoAddr = MORPHO_BLUE_SINGLETONS[chain] ?? null;
     const balancerAddr = BALANCER_V2_FLASH_VAULTS[chain] ?? null;
+    const morphoBalCall = morphoAddr ? `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(morphoAddr)}` : null;
+    const balancerBalCall = balancerAddr
+      ? `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(balancerAddr)}`
+      : null;
+    const hasMorphoSlot = Boolean(morphoBalCall);
+    const hasBalancerSlot = Boolean(balancerBalCall);
+    const mc2Stride = 3 + (hasMorphoSlot ? 1 : 0) + (hasBalancerSlot ? 1 : 0);
+
     const mc2 = await rpcFn<string>(
       cfg.rpcUrls,
       'eth_call',
@@ -1428,25 +1474,20 @@ export async function inspectCompoundV2FullPosition(params: {
         {
           to: cfg.multicall3,
           data: encodeMulticall3Aggregate3(
-            entries.flatMap((e) => [
-              { target: e.underlying, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.symbol },
-              { target: e.underlying, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.decimals },
-              { target: e.underlying, allowFailure: true, callData: userBalCall },
-              {
-                target: e.underlying,
-                allowFailure: true,
-                callData: morphoAddr
-                  ? `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(morphoAddr)}`
-                  : userBalCall,
-              },
-              {
-                target: e.underlying,
-                allowFailure: true,
-                callData: balancerAddr
-                  ? `${FLASH_UNWIND_SELECTORS.balanceOf}${padAddress(balancerAddr)}`
-                  : userBalCall,
-              },
-            ])
+            entries.flatMap((e) => {
+              const calls = [
+                { target: e.underlying, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.symbol },
+                { target: e.underlying, allowFailure: true, callData: AAVE_V3_UNWIND_SELECTORS.decimals },
+                { target: e.underlying, allowFailure: true, callData: userBalCall },
+              ];
+              if (morphoBalCall) {
+                calls.push({ target: e.underlying, allowFailure: true, callData: morphoBalCall });
+              }
+              if (balancerBalCall) {
+                calls.push({ target: e.underlying, allowFailure: true, callData: balancerBalCall });
+              }
+              return calls;
+            })
           ),
         },
         'latest',
@@ -1474,16 +1515,20 @@ export async function inspectCompoundV2FullPosition(params: {
     const activeDebts: FlashUnwindDebtItem[] = [];
 
     for (let i = 0; i < entries.length; i += 1) {
-      const b = i * 5;
+      const b = i * mc2Stride;
       const e = entries[i];
       const symbol = mc2Dec[b]?.success ? decodeAbiString(mc2Dec[b].returnData, 'TOKEN') : 'TOKEN';
       const rawDec = mc2Dec[b + 1]?.success ? Number(decodeWordUint(mc2Dec[b + 1].returnData, 0)) : 18;
       const decimals = Number.isFinite(rawDec) && rawDec >= 0 && rawDec <= 36 ? rawDec : 18;
       const walletBal = mc2Dec[b + 2]?.success ? decodeWordUint(mc2Dec[b + 2].returnData, 0) : 0n;
+      const morphoIdx = hasMorphoSlot ? b + 3 : -1;
+      const balancerIdx = hasBalancerSlot ? b + 3 + (hasMorphoSlot ? 1 : 0) : -1;
       const morphoLiq =
-        morphoAddr && mc2Dec[b + 3]?.success ? decodeWordUint(mc2Dec[b + 3].returnData, 0) : 0n;
+        morphoIdx >= 0 && mc2Dec[morphoIdx]?.success ? decodeWordUint(mc2Dec[morphoIdx].returnData, 0) : 0n;
       const balancerLiq =
-        balancerAddr && mc2Dec[b + 4]?.success ? decodeWordUint(mc2Dec[b + 4].returnData, 0) : 0n;
+        balancerIdx >= 0 && mc2Dec[balancerIdx]?.success
+          ? decodeWordUint(mc2Dec[balancerIdx].returnData, 0)
+          : 0n;
 
       if (e.cBal > 0n && e.exchangeRate > 0n) {
         const underlyingAmountRaw = (e.cBal * e.exchangeRate) / 10n ** 18n;
@@ -1586,7 +1631,15 @@ export async function quoteFlashUnwindSwap(params: {
   fetchFn?: typeof fetch;
 }): Promise<FlashSwapQuote | null> {
   const cfg = EVM_CHAINS[params.chain];
-  if (!cfg || params.amountInRaw <= 0n) return null;
+  if (
+    !cfg ||
+    params.amountInRaw <= 0n ||
+    !EVM_ADDR_RE.test(params.tokenIn) ||
+    !EVM_ADDR_RE.test(params.tokenOut) ||
+    !EVM_ADDR_RE.test(params.executorAddress)
+  ) {
+    return null;
+  }
 
   const fetcher = params.fetchFn ?? fetch;
   const slippageBps = Math.max(20, Math.min(500, params.slippageBps ?? 100));
@@ -1608,10 +1661,13 @@ export async function quoteFlashUnwindSwap(params: {
     const slug = KYBERSWAP_CHAIN_SLUGS[params.chain];
     if (!slug) return null;
     try {
-      const routeRes = await fetchWithTimeout(
-        `https://aggregator-api.kyberswap.com/${slug}/api/v1/routes?tokenIn=${params.tokenIn}&tokenOut=${params.tokenOut}&amountIn=${amountInStr}`,
-        { headers: { 'x-client-id': 'turgalium' } }
-      );
+      const kyberUrl = new URL(`https://aggregator-api.kyberswap.com/${slug}/api/v1/routes`);
+      kyberUrl.searchParams.set('tokenIn', params.tokenIn);
+      kyberUrl.searchParams.set('tokenOut', params.tokenOut);
+      kyberUrl.searchParams.set('amountIn', amountInStr);
+      const routeRes = await fetchWithTimeout(kyberUrl.toString(), {
+        headers: { 'x-client-id': 'turgalium' },
+      });
       if (!routeRes.ok) return null;
       const routeJson = (await routeRes.json()) as {
         code?: number;
@@ -1668,8 +1724,16 @@ export async function quoteFlashUnwindSwap(params: {
   const quoteLifi = async (): Promise<FlashSwapQuote | null> => {
     try {
       const slippageFrac = (slippageBps / 10_000).toFixed(4);
-      const url = `https://li.quest/v1/quote?fromChain=${cfg.chainId}&toChain=${cfg.chainId}&fromToken=${params.tokenIn}&toToken=${params.tokenOut}&fromAmount=${amountInStr}&fromAddress=${params.executorAddress}&toAddress=${params.executorAddress}&slippage=${slippageFrac}`;
-      const res = await fetchWithTimeout(url);
+      const lifiUrl = new URL('https://li.quest/v1/quote');
+      lifiUrl.searchParams.set('fromChain', String(cfg.chainId));
+      lifiUrl.searchParams.set('toChain', String(cfg.chainId));
+      lifiUrl.searchParams.set('fromToken', params.tokenIn);
+      lifiUrl.searchParams.set('toToken', params.tokenOut);
+      lifiUrl.searchParams.set('fromAmount', amountInStr);
+      lifiUrl.searchParams.set('fromAddress', params.executorAddress);
+      lifiUrl.searchParams.set('toAddress', params.executorAddress);
+      lifiUrl.searchParams.set('slippage', slippageFrac);
+      const res = await fetchWithTimeout(lifiUrl.toString());
       if (!res.ok) return null;
       const json = (await res.json()) as {
         estimate?: { toAmount?: string; toAmountMin?: string };
@@ -1712,8 +1776,14 @@ export async function quoteFlashUnwindSwap(params: {
   const quoteOpenOcean = async (): Promise<FlashSwapQuote | null> => {
     try {
       const slipPct = (slippageBps / 100).toFixed(2);
-      const url = `https://open-api.openocean.finance/v4/${cfg.chainId}/swap?inTokenAddress=${params.tokenIn}&outTokenAddress=${params.tokenOut}&amountDecimals=${amountInStr}&slippage=${slipPct}&account=${params.executorAddress}&gasPrice=50`;
-      const res = await fetchWithTimeout(url);
+      const ooUrl = new URL(`https://open-api.openocean.finance/v4/${cfg.chainId}/swap`);
+      ooUrl.searchParams.set('inTokenAddress', params.tokenIn);
+      ooUrl.searchParams.set('outTokenAddress', params.tokenOut);
+      ooUrl.searchParams.set('amountDecimals', amountInStr);
+      ooUrl.searchParams.set('slippage', slipPct);
+      ooUrl.searchParams.set('account', params.executorAddress);
+      ooUrl.searchParams.set('gasPrice', '50');
+      const res = await fetchWithTimeout(ooUrl.toString());
       if (!res.ok) return null;
       const json = (await res.json()) as {
         code?: number;
@@ -2017,34 +2087,68 @@ export async function buildAaveFlashUnwindPlan(params: {
     (c) => !pos.activeDebts.some((d) => d.asset.toLowerCase() === c.asset.toLowerCase())
   );
 
-  for (const debt of pos.activeDebts) {
+  if (params.swapAllCollaterals && pos.activeDebts.length === 1 && nonDebtCollaterals.length > 1) {
+    const debt = pos.activeDebts[0];
     const debtKey = debt.asset.toLowerCase();
-    for (const col of nonDebtCollaterals) {
-      const colKey = col.asset.toLowerCase();
-      if (swappedAssetSet.has(colKey)) continue;
+    const concurrency = 3;
+    const quotedPairs: Array<{ col: FlashUnwindCollateralItem; quote: FlashSwapQuote | null }> = [];
+    for (let idx = 0; idx < nonDebtCollaterals.length; idx += concurrency) {
+      const batch = nonDebtCollaterals.slice(idx, idx + concurrency);
+      const res = await Promise.all(
+        batch.map(async (col) => ({
+          col,
+          quote: await quoter({
+            chain: params.chain,
+            tokenIn: col.asset,
+            tokenInSymbol: col.symbol,
+            tokenInDecimals: col.decimals,
+            tokenOut: debt.asset,
+            tokenOutSymbol: debt.symbol,
+            tokenOutDecimals: debt.decimals,
+            amountInRaw: col.aTokenBalanceRaw,
+            executorAddress: quoteExecutor,
+            slippageBps,
+          }),
+        }))
+      );
+      quotedPairs.push(...res);
+    }
+    for (const { col, quote } of quotedPairs) {
+      if (!quote) continue;
+      swapQuotes.push(quote);
+      swappedAssetSet.add(col.asset.toLowerCase());
+      debtCoverageByAsset.set(debtKey, (debtCoverageByAsset.get(debtKey) ?? 0n) + quote.minAmountOutRaw);
+    }
+  } else {
+    for (const debt of pos.activeDebts) {
+      const debtKey = debt.asset.toLowerCase();
+      for (const col of nonDebtCollaterals) {
+        const colKey = col.asset.toLowerCase();
+        if (swappedAssetSet.has(colKey)) continue;
 
-      const currentCovered = debtCoverageByAsset.get(debtKey) ?? 0n;
-      const needMore = currentCovered < debt.totalFlashRepayRaw;
-      if (!needMore && !params.swapAllCollaterals) continue;
+        const currentCovered = debtCoverageByAsset.get(debtKey) ?? 0n;
+        const needMore = currentCovered < debt.totalFlashRepayRaw;
+        if (!needMore && !params.swapAllCollaterals) continue;
 
-      const q = await quoter({
-        chain: params.chain,
-        tokenIn: col.asset,
-        tokenInSymbol: col.symbol,
-        tokenInDecimals: col.decimals,
-        tokenOut: debt.asset,
-        tokenOutSymbol: debt.symbol,
-        tokenOutDecimals: debt.decimals,
-        amountInRaw: col.aTokenBalanceRaw,
-        executorAddress: quoteExecutor,
-        slippageBps,
-      });
+        const q = await quoter({
+          chain: params.chain,
+          tokenIn: col.asset,
+          tokenInSymbol: col.symbol,
+          tokenInDecimals: col.decimals,
+          tokenOut: debt.asset,
+          tokenOutSymbol: debt.symbol,
+          tokenOutDecimals: debt.decimals,
+          amountInRaw: col.aTokenBalanceRaw,
+          executorAddress: quoteExecutor,
+          slippageBps,
+        });
 
-      if (!q) continue;
+        if (!q) continue;
 
-      swapQuotes.push(q);
-      swappedAssetSet.add(colKey);
-      debtCoverageByAsset.set(debtKey, currentCovered + q.minAmountOutRaw);
+        swapQuotes.push(q);
+        swappedAssetSet.add(colKey);
+        debtCoverageByAsset.set(debtKey, currentCovered + q.minAmountOutRaw);
+      }
     }
   }
 
@@ -2157,34 +2261,35 @@ export async function buildAaveFlashUnwindPlan(params: {
     callData: s.callData,
   }));
 
-  const lendingKindVal: LendingProtocolKindValue =
-    lendingFamily === 'aave_v2'
-      ? LENDING_PROTOCOL_KIND.AAVE_V2
-      : lendingFamily === 'compound_v3'
-      ? LENDING_PROTOCOL_KIND.COMPOUND_V3
-      : lendingFamily === 'compound_v2'
-      ? LENDING_PROTOCOL_KIND.COMPOUND_V2
-      : lendingFamily === 'morpho_blue'
-      ? LENDING_PROTOCOL_KIND.MORPHO_BLUE
-      : LENDING_PROTOCOL_KIND.AAVE_V3;
+  const lendingKindVal: LendingProtocolKindValue = familyToLendingKind(lendingFamily);
 
   const protocolDataHex =
     lendingFamily === 'compound_v2' ? `0x${padAddress(primaryDebt.variableDebtToken)}` : '0x';
 
+  const computeGuaranteedDebtSurplus = (debt: FlashUnwindDebtItem): bigint => {
+    const minCoveredRaw = debtCoverageByAsset.get(debt.asset.toLowerCase()) ?? 0n;
+    if (minCoveredRaw <= debt.totalFlashRepayRaw) return 0n;
+    const rawSurplus = minCoveredRaw - debt.totalFlashRepayRaw;
+    // 98.5% of guaranteed min surplus absorbs 1-2 blocks of interest accrual while enforcing a non-zero on-chain floor
+    return (rawSurplus * 9850n) / 10000n;
+  };
+  const primaryGuaranteedSurplusRaw = computeGuaranteedDebtSurplus(primaryDebt);
+
   if (contractDeployed && flashUnwindContract) {
     for (const col of orderedCollaterals) {
       if (col.aTokenAllowanceRaw < col.aTokenBalanceRaw) {
+        const exactBufferedApproval = computeBufferedATokenApproval(col.aTokenBalanceRaw);
         transactions.push({
           stepId: `approve_atoken_${col.symbol.toLowerCase()}`,
           label: `Approve ${col.symbol} receipt token for Flash Unwind`,
-          description: `Allows TurgaliumFlashUnwind (${flashUnwindContract.slice(0, 10)}...) to withdraw your ${col.aTokenBalanceUi} ${col.symbol} collateral atomically right after clearing debt.`,
+          description: `Allows TurgaliumFlashUnwind (${flashUnwindContract.slice(0, 10)}...) to withdraw your ${col.aTokenBalanceUi} ${col.symbol} collateral atomically right after clearing debt (exact +0.5% buffered allowance).`,
           chain: params.chain,
           chainId: cfg.chainId,
           chainName: cfg.name,
           explorerUrl: cfg.explorerUrl,
           from: params.userAddress,
           to: col.aTokenAddress,
-          data: encodeErc20ApproveCalldata(flashUnwindContract, MAX_UINT256),
+          data: encodeErc20ApproveCalldata(flashUnwindContract, exactBufferedApproval),
           value: '0x0',
         });
       }
@@ -2203,7 +2308,7 @@ export async function buildAaveFlashUnwindPlan(params: {
           collaterals: collateralParams,
           swaps: swapParams,
           recipient,
-          minDebtSurplus: 0n,
+          minDebtSurplus: primaryGuaranteedSurplusRaw,
           deadline: deadlineSec,
         })
       : encodeFlashUnwindMultiCalldata({
@@ -2214,7 +2319,7 @@ export async function buildAaveFlashUnwindPlan(params: {
           collaterals: collateralParams,
           swaps: swapParams,
           recipient,
-          minDebtSurpluses: pos.activeDebts.map(() => 0n),
+          minDebtSurpluses: pos.activeDebts.map(computeGuaranteedDebtSurplus),
           deadline: deadlineSec,
         });
 
@@ -2236,58 +2341,59 @@ export async function buildAaveFlashUnwindPlan(params: {
     });
   }
 
-  // Unified Gas Check: inspect user's live native balance on target chain so UI can trigger
-  // either 1-click Relay Cross-Chain Gas Refuel OR $0-gas Sponsored Flash Unwind.
+  // Unified Gas Check + $0-Gas Sponsored Flash Unwind metadata in parallel (independent RPC reads)
   const estimatedGasUsd = params.chain === 'ethereum' ? 4.5 : 0.35;
-  let nativeGasStatus: ChainNativeGasStatus | undefined;
-  try {
-    const balances = await fetchChainNativeBalancesWei({
-      chains: [params.chain],
-      userAddress: params.userAddress,
-      rpcCallFn: params.rpcCallFn,
-    });
-    nativeGasStatus = evaluateChainNativeGasStatus({
-      chain: params.chain,
-      nativeBalanceWei: balances[params.chain],
-      requiredMsgValueWei: 0n,
-      estimatedGasUsd,
-    });
-  } catch {
-    // Non-blocking: UI falls back gracefully when RPC gas probe fails
-  }
+  const expectedPrimaryDebtSurplusRaw = (() => {
+    const expTotal = expectedDebtTotals.get(primaryDebt.asset.toLowerCase()) ?? 0n;
+    return expTotal > primaryDebt.totalFlashRepayRaw ? expTotal - primaryDebt.totalFlashRepayRaw : 0n;
+  })();
 
-  // $0-Gas Sponsored Flash Unwind payload (single-debt universal path when contract is deployed)
-  let sponsoredUnwind: SponsoredFlashUnwindPlan | undefined;
-  if (isSingleDebt && contractDeployed && flashUnwindContract) {
-    sponsoredUnwind = await buildSponsoredFlashUnwindMeta({
-      chain: params.chain,
-      chainId: cfg.chainId,
-      flashUnwindContract,
-      userAddress: params.userAddress,
-      recipient,
-      lendingFamily,
-      flashProviderKind,
-      flashProviderAddress,
-      lendingKind: lendingKindVal,
-      lendingMarket: params.poolAddress,
-      debtAsset: primaryDebt.asset,
-      debtSymbol: primaryDebt.symbol,
-      debtDecimals: primaryDebt.decimals,
-      expectedDebtSurplusRaw: (() => {
-        const expTotal = expectedDebtTotals.get(primaryDebt.asset.toLowerCase()) ?? 0n;
-        return expTotal > primaryDebt.totalFlashRepayRaw
-          ? expTotal - primaryDebt.totalFlashRepayRaw
-          : 0n;
-      })(),
-      protocolDataHex,
-      collaterals: orderedCollaterals,
-      collateralParams,
-      swapParams,
-      deadlineSec,
-      estimatedGasUsd,
-      rpcCallFn: params.rpcCallFn,
-    });
-  }
+  const [nativeGasStatus, sponsoredUnwind] = await Promise.all([
+    (async (): Promise<ChainNativeGasStatus | undefined> => {
+      try {
+        const balances = await fetchChainNativeBalancesWei({
+          chains: [params.chain],
+          userAddress: params.userAddress,
+          rpcCallFn: params.rpcCallFn,
+        });
+        return evaluateChainNativeGasStatus({
+          chain: params.chain,
+          nativeBalanceWei: balances[params.chain],
+          requiredMsgValueWei: 0n,
+          estimatedGasUsd,
+        });
+      } catch {
+        // Non-blocking: UI falls back gracefully when RPC gas probe fails
+        return undefined;
+      }
+    })(),
+    isSingleDebt && contractDeployed && flashUnwindContract
+      ? buildSponsoredFlashUnwindMeta({
+          chain: params.chain,
+          chainId: cfg.chainId,
+          flashUnwindContract,
+          userAddress: params.userAddress,
+          recipient,
+          lendingFamily,
+          flashProviderKind,
+          flashProviderAddress,
+          lendingKind: lendingKindVal,
+          lendingMarket: params.poolAddress,
+          debtAsset: primaryDebt.asset,
+          debtSymbol: primaryDebt.symbol,
+          debtDecimals: primaryDebt.decimals,
+          expectedDebtSurplusRaw: expectedPrimaryDebtSurplusRaw,
+          guaranteedDebtSurplusRaw: primaryGuaranteedSurplusRaw,
+          protocolDataHex,
+          collaterals: orderedCollaterals,
+          collateralParams,
+          swapParams,
+          deadlineSec,
+          estimatedGasUsd,
+          rpcCallFn: params.rpcCallFn,
+        })
+      : Promise.resolve(undefined),
+  ]);
 
   const notes: string[] = [
     `0% Turgalium protocol fee · Flash lender: ${flashProviderName} (${(effectivePremiumBps / 100).toFixed(2)}% / ${effectivePremiumBps} bps).`,
@@ -2356,10 +2462,192 @@ export async function buildAaveFlashUnwindPlan(params: {
 }
 
 // ---------------------------------------------------------------------------
-// $0-Gas Sponsored Flash Unwind Helpers & Relayer Submission
+// $0-Gas Sponsored Flash Unwind Helpers, Intent Store & Relayer Submission
 // ---------------------------------------------------------------------------
 
-const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const MAX_SPONSORED_GAS_USD = 25;
+const MAX_ISSUED_SPONSORED_UNWIND_INTENTS = 2000;
+const MAX_CONSUMED_SPONSORED_UNWIND_DIGESTS = 10_000;
+
+const STABLECOIN_SYMBOLS = new Set([
+  'USDC',
+  'USDC.E',
+  'USDBC',
+  'USDT',
+  'USDT0',
+  'DAI',
+  'USDS',
+  'USDE',
+  'FRAX',
+  'LUSD',
+  'PYUSD',
+  'CRVUSD',
+  'GHO',
+  'AUSD',
+  'EUSD',
+]);
+
+const FALLBACK_PRICES_LOWER = new Map<string, number>(
+  Object.entries(FALLBACK_PRICES).map(([k, v]) => [k.toLowerCase(), v])
+);
+
+const LLAMA_CHAIN_PREFIX: Partial<Record<EvmChainId, string>> = {
+  avalanche: 'avax',
+  bnb: 'bsc',
+};
+
+function computeBufferedATokenApproval(balanceRaw: bigint): bigint {
+  if (balanceRaw <= 0n) return 0n;
+  // Exact +0.5% buffer (+10 wei) covers aToken rebasing accrual between approval and execution without unlimited MAX_UINT256 exposure
+  return (balanceRaw * 10050n) / 10000n + 10n;
+}
+
+function resolveDebtTokenPriceUsd(chain: EvmChainId, debtAsset: string, debtSymbol: string): number {
+  const addrLower = debtAsset.toLowerCase();
+  const prefix = LLAMA_CHAIN_PREFIX[chain] ?? chain;
+  const byAddr =
+    FALLBACK_PRICES_LOWER.get(`${prefix}:${addrLower}`) ??
+    FALLBACK_PRICES_LOWER.get(`${chain}:${addrLower}`);
+  if (byAddr && Number.isFinite(byAddr) && byAddr > 0) return byAddr;
+
+  const sym = debtSymbol.trim().toUpperCase();
+  if (STABLECOIN_SYMBOLS.has(sym)) return 1.0;
+  if (sym === 'WETH' || sym === 'ETH') return FALLBACK_PRICES['coingecko:ethereum'] ?? 1680;
+  if (sym === 'WSTETH' || sym === 'STETH') return FALLBACK_PRICES['coingecko:wrapped-steth'] ?? 1985;
+  if (sym === 'WBTC' || sym === 'CBBTC' || sym === 'BTCB') {
+    return FALLBACK_PRICES['coingecko:wrapped-bitcoin'] ?? 68500;
+  }
+
+  const cfg = EVM_CHAINS[chain];
+  if (cfg) {
+    const nativeSym = cfg.nativeSymbol.toUpperCase();
+    if (sym === nativeSym || sym === `W${nativeSym}`) {
+      const nativePrice = FALLBACK_PRICES[cfg.nativeLlamaId];
+      if (nativePrice && Number.isFinite(nativePrice) && nativePrice > 0) return nativePrice;
+    }
+  }
+  return 1.0;
+}
+
+function usdToTokenRaw(usd: number, tokenPriceUsd: number, decimals: number): bigint {
+  if (!Number.isFinite(usd) || usd <= 0 || !Number.isFinite(tokenPriceUsd) || tokenPriceUsd <= 0) {
+    return 0n;
+  }
+  const scaled1e6 = BigInt(Math.max(1, Math.ceil((usd / tokenPriceUsd) * 1_000_000)));
+  if (decimals >= 6) {
+    return scaled1e6 * 10n ** BigInt(decimals - 6);
+  }
+  const denom = 10n ** BigInt(6 - decimals);
+  return (scaled1e6 + denom - 1n) / denom;
+}
+
+interface TrackedSponsoredFlashUnwindIntent {
+  digest: string;
+  chain: EvmChainId;
+  chainId: number;
+  verifyingContract: string;
+  userAddress: string;
+  recipient: string;
+  lendingFamily: FlashUnwindProtocolFamily;
+  lendingKind: LendingProtocolKindValue;
+  lendingMarket: string;
+  flashProviderKind: FlashProviderKindValue;
+  flashProvider: string;
+  paramsHash: string;
+  maxGasReimbursementRaw: string;
+  serverGasReimbursementRaw: string;
+  nonce: string;
+  deadline: number;
+  consumed: boolean;
+  createdAt: number;
+  txHash?: string;
+}
+
+interface ConsumedSponsoredUnwindRecord {
+  digest: string;
+  chain: EvmChainId;
+  consumedAt: number;
+  deadline: number;
+  txHash?: string;
+}
+
+interface PersistedSponsoredUnwindState {
+  intents: TrackedSponsoredFlashUnwindIntent[];
+  consumedDigests: ConsumedSponsoredUnwindRecord[];
+}
+
+const issuedSponsoredUnwindIntents = new Map<string, TrackedSponsoredFlashUnwindIntent>();
+const consumedSponsoredUnwindDigests = new Map<string, ConsumedSponsoredUnwindRecord>();
+const broadcastingSponsoredUnwindDigests = new Set<string>();
+
+function hydrateSponsoredUnwindIntents(store: TurgaliumStateStore): void {
+  const saved = store.load<PersistedSponsoredUnwindState>('sponsored_flash_unwind_intents', {
+    intents: [],
+    consumedDigests: [],
+  });
+  issuedSponsoredUnwindIntents.clear();
+  consumedSponsoredUnwindDigests.clear();
+  if (saved && Array.isArray(saved.intents)) {
+    for (const item of saved.intents) {
+      if (item && typeof item.digest === 'string') {
+        issuedSponsoredUnwindIntents.set(item.digest.toLowerCase(), item);
+      }
+    }
+  }
+  if (saved && Array.isArray(saved.consumedDigests)) {
+    for (const rec of saved.consumedDigests) {
+      if (rec && typeof rec.digest === 'string') {
+        consumedSponsoredUnwindDigests.set(rec.digest.toLowerCase(), rec);
+      }
+    }
+  }
+}
+
+function persistSponsoredUnwindIntents(): void {
+  const store = getActiveIntentStateStore();
+  if (!store) return;
+  store.save<PersistedSponsoredUnwindState>('sponsored_flash_unwind_intents', {
+    intents: Array.from(issuedSponsoredUnwindIntents.values()),
+    consumedDigests: Array.from(consumedSponsoredUnwindDigests.values()),
+  });
+}
+
+registerIntentStoreListener((store) => {
+  if (store) {
+    hydrateSponsoredUnwindIntents(store);
+  }
+});
+
+function recordIssuedSponsoredUnwindIntent(intent: TrackedSponsoredFlashUnwindIntent): void {
+  const key = intent.digest.toLowerCase();
+  if (issuedSponsoredUnwindIntents.size >= MAX_ISSUED_SPONSORED_UNWIND_INTENTS) {
+    const oldestKey = issuedSponsoredUnwindIntents.keys().next().value;
+    if (oldestKey) issuedSponsoredUnwindIntents.delete(oldestKey);
+  }
+  issuedSponsoredUnwindIntents.set(key, intent);
+  persistSponsoredUnwindIntents();
+}
+
+function markSponsoredUnwindDigestConsumed(rec: ConsumedSponsoredUnwindRecord): void {
+  const key = rec.digest.toLowerCase();
+  if (consumedSponsoredUnwindDigests.size >= MAX_CONSUMED_SPONSORED_UNWIND_DIGESTS) {
+    const oldestKey = consumedSponsoredUnwindDigests.keys().next().value;
+    if (oldestKey) consumedSponsoredUnwindDigests.delete(oldestKey);
+  }
+  consumedSponsoredUnwindDigests.set(key, rec);
+  const tracked = issuedSponsoredUnwindIntents.get(key);
+  if (tracked) {
+    tracked.consumed = true;
+    if (rec.txHash) tracked.txHash = rec.txHash;
+  }
+  persistSponsoredUnwindIntents();
+}
+
+export function clearSponsoredFlashUnwindIntentsForTest(): void {
+  issuedSponsoredUnwindIntents.clear();
+  consumedSponsoredUnwindDigests.clear();
+  broadcastingSponsoredUnwindDigests.clear();
+}
 
 export function getFlashUnwindRelayerConfig(): {
   configured: boolean;
@@ -2382,46 +2670,28 @@ export function getFlashUnwindRelayerConfig(): {
 }
 
 export function splitEcdsaSignature(sigHex: string): { v: number; r: string; s: string } {
-  const clean = sigHex.trim().replace(/^0x/i, '');
-  if (!/^[0-9a-fA-F]{130}$/.test(clean)) {
-    throw new Error('Signature must be a 65-byte hex string (0x + 130 hex chars).');
-  }
-  const r = '0x' + clean.slice(0, 64).toLowerCase();
-  const s = '0x' + clean.slice(64, 128).toLowerCase();
-  let v = parseInt(clean.slice(128, 130), 16);
-  if (v === 0 || v === 1) v += 27;
-  const rBi = BigInt(r);
-  const sBi = BigInt(s);
-  if (rBi === 0n || rBi >= SECP256K1_N || sBi === 0n || sBi > SECP256K1_HALF_N) {
-    throw new Error('Invalid ECDSA signature scalar (out of range or high-s malleability).');
-  }
-  if (v !== 27 && v !== 28) {
-    throw new Error(`Invalid ECDSA recovery id v=${v} (expected 27 or 28).`);
-  }
-  return { v, r, s };
+  return splitAndValidateEcdsaSignature(sigHex, { normalizeLegacyV: true });
 }
 
 export function recoverSignerFromDigest(
   digestHex: string,
   sig: { v: number; r: string; s: string }
 ): string {
-  const cleanDigest = digestHex.trim().replace(/^0x/i, '');
-  if (!/^[0-9a-fA-F]{64}$/.test(cleanDigest)) {
+  const cleanDigest = digestHex.trim().toLowerCase();
+  const normalizedDigest = cleanDigest.startsWith('0x') ? cleanDigest : `0x${cleanDigest}`;
+  if (!/^0x[0-9a-f]{64}$/.test(normalizedDigest)) {
     throw new Error('Digest must be a 32-byte hex string.');
   }
-  const rBi = BigInt(sig.r);
-  const sBi = BigInt(sig.s);
-  if (rBi === 0n || rBi >= SECP256K1_N || sBi === 0n || sBi > SECP256K1_HALF_N) {
-    throw new Error('Invalid ECDSA signature scalar.');
-  }
-  if (sig.v !== 27 && sig.v !== 28) {
+  if (!Number.isInteger(sig.v) || (sig.v !== 27 && sig.v !== 28)) {
     throw new Error('Invalid ECDSA v.');
   }
-  const sigObj = new secp256k1.Signature(rBi, sBi, sig.v - 27);
-  const pubPoint = sigObj.recoverPublicKey(Buffer.from(cleanDigest, 'hex'));
-  const uncompressed = pubPoint.toRawBytes(false);
-  const addrBytes = keccak_256(uncompressed.slice(1)).slice(-20);
-  return '0x' + Buffer.from(addrBytes).toString('hex');
+  const rHex = String(sig.r).trim().replace(/^0x/i, '').toLowerCase();
+  const sHex = String(sig.s).trim().replace(/^0x/i, '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(rHex) || !/^[0-9a-f]{64}$/.test(sHex)) {
+    throw new Error('Invalid ECDSA signature scalar.');
+  }
+  const sigHex = `0x${rHex}${sHex}${sig.v.toString(16).padStart(2, '0')}`;
+  return recoverEip712Signer(normalizedDigest, sigHex);
 }
 
 async function buildSponsoredFlashUnwindMeta(params: {
@@ -2439,6 +2709,7 @@ async function buildSponsoredFlashUnwindMeta(params: {
   debtSymbol: string;
   debtDecimals: number;
   expectedDebtSurplusRaw: bigint;
+  guaranteedDebtSurplusRaw: bigint;
   protocolDataHex: string;
   collaterals: FlashUnwindCollateralItem[];
   collateralParams: FlashCollateralPullParam[];
@@ -2531,13 +2802,14 @@ async function buildSponsoredFlashUnwindMeta(params: {
         continue;
       }
 
+      const permitApprovalRaw = computeBufferedATokenApproval(col.aTokenBalanceRaw);
       permitRequests.push({
         token: col.aTokenAddress,
         symbol: col.symbol,
         tokenName,
         version: matchedVersion,
         nonce: tokenNonce.toString(),
-        value: MAX_UINT256.toString(),
+        value: permitApprovalRaw.toString(),
         deadline: Number(params.deadlineSec),
         typedData: {
           types: {
@@ -2565,7 +2837,7 @@ async function buildSponsoredFlashUnwindMeta(params: {
           message: {
             owner: params.userAddress,
             spender: params.flashUnwindContract,
-            value: MAX_UINT256.toString(),
+            value: permitApprovalRaw.toString(),
             nonce: tokenNonce.toString(),
             deadline: params.deadlineSec.toString(),
           },
@@ -2578,13 +2850,31 @@ async function buildSponsoredFlashUnwindMeta(params: {
     }
   }
 
-  // Cap gas reimbursement conservatively at <= 2% of expected debt surplus (and >= 1 wei when surplus > 0)
-  // so user can never be overcharged while covering actual chain gas.
-  const twoPctSurplus = params.expectedDebtSurplusRaw / 50n;
-  const maxGasReimbursementRaw = twoPctSurplus > 0n ? twoPctSurplus : 0n;
+  // Strictly gas-priced reimbursement:
+  // - Relayer requires at least 1.25x estimated gas (min $0.05, hard cap $25)
+  // - User signs maxGasReimbursement capped at 1.5x estimated gas (hard cap $25) AND <= 20% of expected surplus
+  const debtPriceUsd = resolveDebtTokenPriceUsd(params.chain, params.debtAsset, params.debtSymbol);
+  const minRelayerGasUsd = Math.min(MAX_SPONSORED_GAS_USD, Math.max(0.05, params.estimatedGasUsd * 1.25));
+  const maxGasUsd = Math.min(MAX_SPONSORED_GAS_USD, Math.max(minRelayerGasUsd, params.estimatedGasUsd * 1.5));
+  const minGasReimbursementRaw = usdToTokenRaw(minRelayerGasUsd, debtPriceUsd, params.debtDecimals);
+  const maxGasCapRaw = usdToTokenRaw(maxGasUsd, debtPriceUsd, params.debtDecimals);
+  const surplusCapRaw = params.expectedDebtSurplusRaw / 5n; // never consume > 20% of surplus
+  const maxGasReimbursementRaw =
+    surplusCapRaw > 0n ? (maxGasCapRaw < surplusCapRaw ? maxGasCapRaw : surplusCapRaw) : 0n;
+  const serverGasReimbursementRaw =
+    maxGasReimbursementRaw >= minGasReimbursementRaw && minGasReimbursementRaw > 0n
+      ? minGasReimbursementRaw
+      : 0n;
+  const hasEnoughSurplusForGas = serverGasReimbursementRaw > 0n;
   const maxGasReimbursementUi = Number(
     formatUnits(maxGasReimbursementRaw, params.debtDecimals).toFixed(6)
   );
+
+  // Enforce non-zero on-chain net surplus floor AFTER deducting worst-case maxGasReimbursementRaw
+  const sponsoredMinDebtSurplusRaw =
+    params.guaranteedDebtSurplusRaw > maxGasReimbursementRaw
+      ? params.guaranteedDebtSurplusRaw - maxGasReimbursementRaw
+      : 0n;
 
   const universalParamsObj = {
     flashProviderKind: params.flashProviderKind,
@@ -2598,7 +2888,7 @@ async function buildSponsoredFlashUnwindMeta(params: {
     collaterals: params.collateralParams,
     swaps: params.swapParams,
     recipient: params.recipient,
-    minDebtSurplus: 0n,
+    minDebtSurplus: sponsoredMinDebtSurplusRaw,
     deadline: params.deadlineSec,
   };
 
@@ -2613,6 +2903,29 @@ async function buildSponsoredFlashUnwindMeta(params: {
     nonce: contractNonce,
     deadline: params.deadlineSec,
   });
+
+  if (hasEnoughSurplusForGas) {
+    recordIssuedSponsoredUnwindIntent({
+      digest: digest.toLowerCase(),
+      chain: params.chain,
+      chainId: params.chainId,
+      verifyingContract: params.flashUnwindContract,
+      userAddress: params.userAddress,
+      recipient: params.recipient,
+      lendingFamily: params.lendingFamily,
+      lendingKind: params.lendingKind,
+      lendingMarket: params.lendingMarket,
+      flashProviderKind: params.flashProviderKind,
+      flashProvider: params.flashProviderAddress,
+      paramsHash,
+      maxGasReimbursementRaw: maxGasReimbursementRaw.toString(),
+      serverGasReimbursementRaw: serverGasReimbursementRaw.toString(),
+      nonce: contractNonce.toString(),
+      deadline: Number(params.deadlineSec),
+      consumed: false,
+      createdAt: Date.now(),
+    });
+  }
 
   const typedData = {
     types: {
@@ -2671,14 +2984,14 @@ async function buildSponsoredFlashUnwindMeta(params: {
       callData: s.callData,
     })),
     recipient: params.recipient,
-    minDebtSurplus: '0',
+    minDebtSurplus: sponsoredMinDebtSurplusRaw.toString(),
     deadline: params.deadlineSec.toString(),
   };
 
   const canSponsor =
     relayerCfg.configured &&
     !missingPermitSupport &&
-    maxGasReimbursementRaw > 0n &&
+    hasEnoughSurplusForGas &&
     (params.lendingFamily === 'aave_v3' ||
       params.lendingFamily === 'aave_v2' ||
       unapprovedCollaterals.length === 0);
@@ -2687,8 +3000,8 @@ async function buildSponsoredFlashUnwindMeta(params: {
     ? 'Relayer key not configured on server (use 1-click Relay Cross-Chain Gas Refuel or Direct mode).'
     : missingPermitSupport
     ? 'One or more collateral receipt tokens do not support EIP-2612 gasless permit (use 1-click Relay Gas Refuel).'
-    : maxGasReimbursementRaw === 0n
-    ? 'Debt-token surplus is 0; gas reimbursement requires positive debt-token surplus (use 1-click Relay Gas Refuel).'
+    : !hasEnoughSurplusForGas
+    ? 'Debt-token surplus is insufficient to cover relayer gas reimbursement (use 1-click Relay Gas Refuel).'
     : undefined;
 
   return {
@@ -2725,6 +3038,7 @@ export interface SubmitSponsoredFlashUnwindRequest {
     s?: string;
   }>;
   maxGasReimbursementRaw: string;
+  /** Rejected fail-closed if supplied by caller; reimbursement is strictly server-priced from the issued intent. */
   gasReimbursementRaw?: string;
   nonce: string | number;
   signature: string;
@@ -2747,15 +3061,22 @@ export async function submitSponsoredFlashUnwind(
 }> {
   const cfg = EVM_CHAINS[req.chain];
   if (!cfg) throw new Error(`Unsupported EVM chain: ${req.chain}`);
-  if (!EVM_ADDR_RE.test(req.userAddress)) {
-    throw new Error('Valid 0x EVM userAddress is required.');
+  if (!EVM_ADDR_RE.test(req.userAddress) || req.userAddress.toLowerCase() === ZERO_ADDRESS) {
+    throw new Error('Valid non-zero 0x EVM userAddress is required.');
+  }
+
+  // Fail-closed: never allow callers to override gas reimbursement (including "0" to grief relayer)
+  if (req.gasReimbursementRaw !== undefined) {
+    throw new Error(
+      'Client-supplied gasReimbursementRaw override is forbidden; gas reimbursement is strictly server-priced from the issued intent.'
+    );
   }
 
   const contractAddr =
     req.flashUnwindContractOverride !== undefined
       ? req.flashUnwindContractOverride
       : getFlashUnwindContractAddress(req.chain);
-  if (!contractAddr || !EVM_ADDR_RE.test(contractAddr)) {
+  if (!contractAddr || !EVM_ADDR_RE.test(contractAddr) || contractAddr.toLowerCase() === ZERO_ADDRESS) {
     throw new Error(`TurgaliumFlashUnwind is not deployed/configured on ${cfg.name}.`);
   }
 
@@ -2769,12 +3090,52 @@ export async function submitSponsoredFlashUnwind(
   const relayerAddress = deriveEvmAddressFromPrivateKey(relayerPriv);
 
   const up = req.universalParams;
+  if (!up || typeof up !== 'object') {
+    throw new Error('universalParams payload is required.');
+  }
+  const expectedLendingKind = familyToLendingKind(req.lendingFamily);
+  if (up.lendingKind !== expectedLendingKind) {
+    throw new Error(
+      `Lending protocol kind mismatch: lendingKind=${String(up.lendingKind)} does not match lendingFamily=${req.lendingFamily} (expected ${expectedLendingKind}).`
+    );
+  }
   if (!isAllowedLendingMarket(req.chain, req.lendingFamily, up.lendingMarket)) {
     throw new Error(`Untrusted lending market ${up.lendingMarket} on ${cfg.name}.`);
+  }
+  if (!isAllowedFlashProvider(req.chain, up.flashProviderKind, up.flashProvider)) {
+    throw new Error(
+      `Untrusted flash provider ${up.flashProvider} (kind=${String(up.flashProviderKind)}) on ${cfg.name}.`
+    );
+  }
+  if (!EVM_ADDR_RE.test(up.debtAsset) || up.debtAsset.toLowerCase() === ZERO_ADDRESS) {
+    throw new Error(`Invalid debtAsset address: ${up.debtAsset}.`);
+  }
+  const protocolDataHex = up.protocolData || '0x';
+  if (!/^0x([0-9a-fA-F]{2})*$/.test(protocolDataHex)) {
+    throw new Error('protocolData must be valid even-length 0x hex.');
+  }
+  if (!Array.isArray(up.collaterals) || up.collaterals.length === 0) {
+    throw new Error('At least one collateral entry is required.');
+  }
+  for (const c of up.collaterals) {
+    if (!EVM_ADDR_RE.test(c.asset) || c.asset.toLowerCase() === ZERO_ADDRESS) {
+      throw new Error(`Invalid collateral asset address: ${c.asset}.`);
+    }
   }
   for (const s of up.swaps ?? []) {
     if (!isTrustedFlashSwapRouter(req.chain, s.router)) {
       throw new Error(`Untrusted swap router ${s.router} on ${cfg.name}.`);
+    }
+    if (
+      !EVM_ADDR_RE.test(s.tokenIn) ||
+      s.tokenIn.toLowerCase() === ZERO_ADDRESS ||
+      !EVM_ADDR_RE.test(s.tokenOut) ||
+      s.tokenOut.toLowerCase() === ZERO_ADDRESS
+    ) {
+      throw new Error('Swap tokenIn and tokenOut must be valid non-zero EVM addresses.');
+    }
+    if (typeof s.callData !== 'string' || !/^0x([0-9a-fA-F]{2}){4,}$/.test(s.callData)) {
+      throw new Error('Swap callData must be valid even-length hex with at least a 4-byte selector.');
     }
   }
 
@@ -2785,40 +3146,76 @@ export async function submitSponsoredFlashUnwind(
   }
 
   const maxGasReimbursement = BigInt(req.maxGasReimbursementRaw);
-  const gasReimbursement =
-    req.gasReimbursementRaw !== undefined
-      ? BigInt(req.gasReimbursementRaw)
-      : maxGasReimbursement / 2n;
-  if (gasReimbursement < 0n || gasReimbursement > maxGasReimbursement) {
-    throw new Error('Requested gas reimbursement exceeds user-signed maxGasReimbursement.');
+  if (maxGasReimbursement <= 0n) {
+    throw new Error('maxGasReimbursementRaw must be strictly positive.');
   }
   const nonce = BigInt(req.nonce);
+  if (nonce < 0n) {
+    throw new Error('nonce must be non-negative.');
+  }
   const recipient =
     up.recipient && EVM_ADDR_RE.test(up.recipient) && up.recipient.toLowerCase() !== ZERO_ADDRESS
       ? up.recipient
       : req.userAddress;
 
-  const parsedCollaterals: FlashCollateralPullParam[] = (up.collaterals ?? []).map((c) => ({
-    asset: c.asset,
-    aTokenAmount: BigInt(c.aTokenAmount),
-    minRemainingOut: BigInt(c.minRemainingOut),
-  }));
-  const parsedSwaps: FlashSwapStepParam[] = (up.swaps ?? []).map((s) => ({
-    router: s.router,
-    tokenIn: s.tokenIn,
-    tokenOut: s.tokenOut,
-    amountIn: BigInt(s.amountIn),
-    minAmountOut: BigInt(s.minAmountOut),
-    callData: s.callData,
-  }));
+  const parsedCollaterals: FlashCollateralPullParam[] = up.collaterals.map((c) => {
+    const aTokenAmount = BigInt(c.aTokenAmount);
+    const minRemainingOut = BigInt(c.minRemainingOut);
+    if (aTokenAmount < 0n || minRemainingOut < 0n) {
+      throw new Error('Collateral amounts must be non-negative.');
+    }
+    return { asset: c.asset, aTokenAmount, minRemainingOut };
+  });
+  const parsedSwaps: FlashSwapStepParam[] = (up.swaps ?? []).map((s) => {
+    const amountIn = BigInt(s.amountIn);
+    const minAmountOut = BigInt(s.minAmountOut);
+    if (amountIn < 0n || minAmountOut < 0n) {
+      throw new Error('Swap amounts must be non-negative.');
+    }
+    return {
+      router: s.router,
+      tokenIn: s.tokenIn,
+      tokenOut: s.tokenOut,
+      amountIn,
+      minAmountOut,
+      callData: s.callData,
+    };
+  });
   const parsedPermits: FlashPermitApprovalParam[] = (req.permits ?? []).map((pm) => {
-    const split = pm.signature
-      ? splitEcdsaSignature(pm.signature)
-      : { v: Number(pm.v), r: String(pm.r), s: String(pm.s) };
+    if (!EVM_ADDR_RE.test(pm.token) || pm.token.toLowerCase() === ZERO_ADDRESS) {
+      throw new Error(`Invalid permit token address: ${pm.token}.`);
+    }
+    const pmValue = BigInt(pm.value);
+    const pmDeadline = BigInt(pm.deadline);
+    if (pmValue < 0n) {
+      throw new Error('Permit value must be non-negative.');
+    }
+    if (pmDeadline < nowSec) {
+      throw new Error('Permit approval has expired.');
+    }
+    let split: { v: number; r: string; s: string };
+    if (pm.signature) {
+      split = splitAndValidateEcdsaSignature(pm.signature, { normalizeLegacyV: true });
+    } else {
+      const rawV = Number(pm.v);
+      const rawR = typeof pm.r === 'string' ? pm.r.trim() : '';
+      const rawS = typeof pm.s === 'string' ? pm.s.trim() : '';
+      if (
+        !Number.isInteger(rawV) ||
+        rawV < 0 ||
+        rawV > 255 ||
+        !/^0x[0-9a-fA-F]{64}$/.test(rawR) ||
+        !/^0x[0-9a-fA-F]{64}$/.test(rawS)
+      ) {
+        throw new Error('Permit must include valid 32-byte r/s hex strings and integer v.');
+      }
+      const composed = `0x${rawR.slice(2)}${rawS.slice(2)}${rawV.toString(16).padStart(2, '0')}`;
+      split = splitAndValidateEcdsaSignature(composed, { normalizeLegacyV: true });
+    }
     return {
       token: pm.token,
-      value: BigInt(pm.value),
-      deadline: BigInt(pm.deadline),
+      value: pmValue,
+      deadline: pmDeadline,
       v: split.v,
       r: split.r,
       s: split.s,
@@ -2833,7 +3230,7 @@ export async function submitSponsoredFlashUnwind(
     debtAsset: up.debtAsset,
     debtAmount: BigInt(up.debtAmount),
     interestRateMode: BigInt(up.interestRateMode || '2'),
-    protocolData: up.protocolData || '0x',
+    protocolData: protocolDataHex,
     collaterals: parsedCollaterals,
     swaps: parsedSwaps,
     permits: parsedPermits,
@@ -2854,12 +3251,58 @@ export async function submitSponsoredFlashUnwind(
     nonce,
     deadline,
   });
+
+  // 1. Verify ECDSA signature cryptographically (EIP-2 low-s enforced)
   const sig = splitEcdsaSignature(req.signature);
   const recovered = recoverSignerFromDigest(digest, sig);
   if (recovered.toLowerCase() !== req.userAddress.toLowerCase()) {
     throw new Error(
       `Invalid EIP-712 SponsoredUnwindIntent signature (recovered ${recovered}, expected ${req.userAddress}).`
     );
+  }
+
+  // 2. Enforce server-issued intent binding & replay protection (never trust arbitrary unsigned quotes)
+  const digestKey = digest.toLowerCase();
+  if (consumedSponsoredUnwindDigests.has(digestKey)) {
+    throw new Error('Sponsored unwind intent digest has already been consumed (replay rejected).');
+  }
+  if (broadcastingSponsoredUnwindDigests.has(digestKey)) {
+    throw new Error('Sponsored unwind intent is already in-flight.');
+  }
+  const tracked = issuedSponsoredUnwindIntents.get(digestKey);
+  if (!tracked) {
+    throw new Error(
+      'Unknown or unissued sponsored unwind intent digest. Please re-quote via /api/defi/aave-flash-unwind-plan.'
+    );
+  }
+  if (tracked.consumed) {
+    throw new Error('Sponsored unwind intent has already been consumed (replay rejected).');
+  }
+  if (BigInt(tracked.deadline) <= nowSec) {
+    throw new Error('Server-issued sponsored unwind intent has expired. Please re-quote.');
+  }
+  if (
+    tracked.chain !== req.chain ||
+    tracked.chainId !== cfg.chainId ||
+    tracked.verifyingContract.toLowerCase() !== contractAddr.toLowerCase() ||
+    tracked.userAddress.toLowerCase() !== req.userAddress.toLowerCase() ||
+    tracked.recipient.toLowerCase() !== recipient.toLowerCase() ||
+    tracked.lendingFamily !== req.lendingFamily ||
+    tracked.lendingKind !== up.lendingKind ||
+    tracked.lendingMarket.toLowerCase() !== up.lendingMarket.toLowerCase() ||
+    tracked.flashProviderKind !== up.flashProviderKind ||
+    tracked.flashProvider.toLowerCase() !== up.flashProvider.toLowerCase() ||
+    tracked.paramsHash.toLowerCase() !== paramsHash.toLowerCase() ||
+    tracked.maxGasReimbursementRaw !== maxGasReimbursement.toString() ||
+    tracked.nonce !== nonce.toString() ||
+    tracked.deadline !== Number(deadline)
+  ) {
+    throw new Error('Submitted sponsored unwind payload does not match server-issued intent.');
+  }
+
+  const gasReimbursement = BigInt(tracked.serverGasReimbursementRaw);
+  if (gasReimbursement <= 0n || gasReimbursement > maxGasReimbursement) {
+    throw new Error('Server-priced gas reimbursement is out of bounds for this intent.');
   }
 
   const callData = encodeFlashUnwindSponsoredCalldata({
@@ -2873,19 +3316,41 @@ export async function submitSponsoredFlashUnwind(
     s: sig.s,
   });
 
-  const broadcaster = req.broadcasterFn ?? broadcastSignedRelayerTx;
-  const broadcastRes: RelayerBroadcastResult = await broadcaster({
-    chain: req.chain,
-    to: contractAddr,
-    data: callData,
-    privateKeyHex: relayerPriv,
-  });
+  broadcastingSponsoredUnwindDigests.add(digestKey);
+  let broadcastRes: RelayerBroadcastResult;
+  try {
+    const broadcaster = req.broadcasterFn ?? broadcastSignedRelayerTx;
+    broadcastRes = await broadcaster({
+      chain: req.chain,
+      to: contractAddr,
+      data: callData,
+      privateKeyHex: relayerPriv,
+    });
+  } finally {
+    broadcastingSponsoredUnwindDigests.delete(digestKey);
+  }
 
   if (!broadcastRes.broadcasted || !broadcastRes.txHash) {
+    if (broadcastRes.reasonCode === 'invalid_tx_hash') {
+      markSponsoredUnwindDigestConsumed({
+        digest: digestKey,
+        chain: req.chain,
+        consumedAt: Date.now(),
+        deadline: Number(deadline),
+      });
+    }
     throw new Error(
       `Sponsored flash-unwind broadcast failed (${broadcastRes.reasonCode}): ${broadcastRes.diagnostic}`
     );
   }
+
+  markSponsoredUnwindDigestConsumed({
+    digest: digestKey,
+    chain: req.chain,
+    consumedAt: Date.now(),
+    deadline: Number(deadline),
+    txHash: broadcastRes.txHash,
+  });
 
   return {
     ok: true,

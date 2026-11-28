@@ -100,7 +100,7 @@ test('Adversarial Backtest Suite: replays Audit Swarm 4 & Audit 3 exploits again
     assert.match(rebindResp, /^HTTP\/1\.1 403 /);
 
     // No wildcard CORS on /vendor/* or privileged/mutating endpoints
-    const vendorRes = await fetch(`${base}/vendor/three.module.js`);
+    const vendorRes = await fetch(`${base}/vendor/gsap.js`);
     assert.equal(vendorRes.status, 200);
     assert.equal(vendorRes.headers.get('access-control-allow-origin'), null);
     assert.equal(vendorRes.headers.get('x-content-type-options'), 'nosniff');

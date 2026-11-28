@@ -1,9 +1,16 @@
 import { solanaAddressToBytes32 } from '../bridge/cctp.js';
 import {
+  checkCompoundAccountSafety,
+  isLiquidReceiptToken,
+  type CompoundAccountSafety,
+} from '../defi/extractors.js';
+import {
   preflightDefiAsset,
   type DefiPreflightResult,
 } from '../defi/preflight.js';
+import { mapWithConcurrency } from '../lib/http.js';
 import { EVM_CHAINS } from '../scanner/chains.js';
+import { checkAaveV3AccountSafety, type AaveAccountSafety } from '../scanner/discovery.js';
 import { evmJsonRpcCall } from '../scanner/rpc.js';
 import type { EvmChainId, ScannedAsset } from '../scanner/types.js';
 import {
@@ -70,27 +77,6 @@ function round2(n: number): number {
 
 function round4(n: number): number {
   return Number.isFinite(n) ? Number(n.toFixed(4)) : 0;
-}
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-
-  const runWorker = async (): Promise<void> => {
-    while (cursor < items.length) {
-      const idx = cursor;
-      cursor += 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  };
-
-  await Promise.all(Array.from({ length: limit }, runWorker));
-  return results;
 }
 
 function isDefiEvmAsset(asset: ScannedAsset): boolean {
@@ -213,6 +199,38 @@ export async function prepareBatchExecutions(
         }
       : undefined);
 
+  // Request-scoped memoization shared between `preflightDefiAsset` and `prepareRealExecution`
+  // so multiple DeFi assets on the same lending pool don't re-query Aave/Compound RPCs redundantly.
+  const aaveSafetyMemo = new Map<string, Promise<AaveAccountSafety>>();
+  const memoizedAaveSafety = (
+    chain: EvmChainId,
+    addr: string,
+    poolAddress?: string
+  ): Promise<AaveAccountSafety> => {
+    const key = `${chain}:${addr.toLowerCase()}:${(poolAddress ?? '').toLowerCase()}`;
+    let p = aaveSafetyMemo.get(key);
+    if (!p) {
+      p = checkAaveV3AccountSafety(chain, addr, poolAddress);
+      aaveSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+  const compoundSafetyMemo = new Map<string, Promise<CompoundAccountSafety>>();
+  const memoizedCompoundSafety = (pArgs: {
+    chain: EvmChainId;
+    userAddress: string;
+    protocolId: 'compound_v3' | 'compound_v2';
+    targetAddress: string;
+  }): Promise<CompoundAccountSafety> => {
+    const key = `${pArgs.chain}:${pArgs.protocolId}:${pArgs.userAddress.toLowerCase()}:${pArgs.targetAddress.toLowerCase()}`;
+    let p = compoundSafetyMemo.get(key);
+    if (!p) {
+      p = checkCompoundAccountSafety(pArgs);
+      compoundSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+
   const items = await mapWithConcurrency(
     clampedAssets,
     concurrency,
@@ -220,6 +238,36 @@ export async function prepareBatchExecutions(
       const assetId = typeof asset?.id === 'string' ? asset.id : 'unknown';
       const chain = typeof asset?.chain === 'string' ? asset.chain : 'unknown';
       const symbol = typeof asset?.symbol === 'string' ? asset.symbol : 'UNKNOWN';
+
+      // Short-circuit skipped/negative-ROI/blocked assets before wasting bridge/preflight RPC calls
+      if (
+        asset?.action === 'SKIP_HONEYPOT' ||
+        asset?.action === 'SKIP_UNPRICED' ||
+        asset?.action === 'SKIP_GAS_NEGATIVE' ||
+        asset?.action === 'SKIP_NEGATIVE_ROI'
+      ) {
+        return {
+          assetId,
+          chain,
+          symbol,
+          ok: false,
+          error: asset.actionReason || `${symbol} is marked ${asset.action} and cannot be prepared.`,
+        };
+      }
+      if (
+        asset?.defiExitPlan?.preflightStatus === 'blocked' &&
+        !(isLiquidReceiptToken(symbol, asset.address) && asset.defiExitPlan.cooldownDetected)
+      ) {
+        return {
+          assetId,
+          chain,
+          symbol,
+          ok: false,
+          error:
+            asset.defiExitPlan.preflightReason ||
+            `${asset.protocol || 'DeFi position'} (${symbol}) is blocked by preflight safety checks.`,
+        };
+      }
 
       const shouldPreflight = includePreflight && isDefiEvmAsset(asset);
       const chainNativeBal = Object.hasOwn(EVM_CHAINS, chain)
@@ -235,6 +283,12 @@ export async function prepareBatchExecutions(
           bridgePreference,
           protocolFeeBps: 0,
           feeRecipientEvm: undefined,
+          ...(!params.prepareAssetFn
+            ? {
+                aaveSafetyCheckFn: memoizedAaveSafety,
+                compoundSafetyCheckFn: memoizedCompoundSafety,
+              }
+            : {}),
           routeAuctionOptions: {
             ...(params.hasSolanaUsdcAta !== undefined
               ? { hasSolanaUsdcAta: params.hasSolanaUsdcAta }
@@ -248,6 +302,12 @@ export async function prepareBatchExecutions(
               asset,
               walletAddress: userAddress,
               outputAsset,
+              ...(!params.preflightAssetFn
+                ? {
+                    aaveSafetyCheckFn: memoizedAaveSafety,
+                    compoundSafetyCheckFn: memoizedCompoundSafety,
+                  }
+                : {}),
             })
           : Promise.resolve(undefined),
       ]);

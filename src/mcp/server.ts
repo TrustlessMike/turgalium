@@ -687,8 +687,9 @@ export async function handleMcpJsonRpc(
         if (typeof args.actionType !== 'string' || !VALID_ACTIONS.has(args.actionType)) {
           return jsonRpcError(id, -32602, `Invalid params: actionType must be one of ${Array.from(VALID_ACTIONS).join(', ')}.`);
         }
-        if (typeof args.solanaDestination !== 'string' || args.solanaDestination.trim().length < 32 || args.solanaDestination.trim().length > 64) {
-          return jsonRpcError(id, -32602, 'Invalid params: solanaDestination must be a valid Solana base58 address.');
+        const solDestCheck = assertValidSolanaAddressStrict(args.solanaDestination, 'solanaDestination');
+        if (!solDestCheck.ok) {
+          return jsonRpcError(id, -32602, solDestCheck.error);
         }
         if (args.summary !== undefined && (typeof args.summary !== 'string' || args.summary.length > 240)) {
           return jsonRpcError(id, -32602, 'Invalid params: summary must be a string <= 240 chars.');
@@ -711,9 +712,14 @@ export async function handleMcpJsonRpc(
           return jsonRpcError(id, -32602, 'Invalid params: assetIds must be an array of <= 100 items.');
         }
         const protocolFeeBps =
-          args.protocolFeeBps !== undefined ? Number(args.protocolFeeBps) : 700;
-        if (!Number.isFinite(protocolFeeBps)) {
-          return jsonRpcError(id, -32602, 'Invalid params: protocolFeeBps must be a finite number.');
+          args.protocolFeeBps !== undefined ? parseStrictFiniteNumber(args.protocolFeeBps) : 700;
+        if (
+          protocolFeeBps === null ||
+          !Number.isInteger(protocolFeeBps) ||
+          protocolFeeBps < 0 ||
+          protocolFeeBps > 1000
+        ) {
+          return jsonRpcError(id, -32602, 'Invalid params: protocolFeeBps must be an integer in [0, 1000].');
         }
 
         result = ctx.agentEngine.requestPermission({
@@ -723,7 +729,7 @@ export async function handleMcpJsonRpc(
           summary: sanitizeFreeText(args.summary as string | undefined, 240, 'Sweep request via Claude MCP'),
           sourceWallets: Array.isArray(args.sourceWallets) ? args.sourceWallets.map(String) : [],
           chains: Array.isArray(args.chains) ? (args.chains as AnyChainId[]) : [],
-          solanaDestination: args.solanaDestination.trim(),
+          solanaDestination: solDestCheck.value,
           grossUsd,
           estimatedNetUsdc,
           protocolFeeBps,

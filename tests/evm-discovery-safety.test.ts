@@ -17,7 +17,6 @@ import {
 import {
   discoverRoutescanTokens,
   fetchDexLiquidityBatchWithStatus,
-  probeDefiReceiptContracts,
 } from '../src/scanner/discovery.js';
 import { scanLiveWallet } from '../src/scanner/classifier.js';
 import {
@@ -205,7 +204,7 @@ test('CRIT-02: decodeAaveV3ReserveData / decodeAaveV2ReserveData accurately pars
   assert.equal(dec2.variableDebtTokenAddress, V2_VAR_DEBT_USDC.toLowerCase());
 });
 
-test('CRIT-02: probeDefiReceiptContracts & probeExpandedDefiContracts reject Aave variableDebt/stableDebt, spoofed POOL(), and unbacked ERC-4626 vaults', async () => {
+test('CRIT-02: probeExpandedDefiContracts rejects Aave variableDebt/stableDebt, spoofed POOL(), and unbacked ERC-4626 vaults', async () => {
   const aaveV3ReserveUsdc = buildAaveV3ReserveDataHex({
     aToken: A_ETH_USDC,
     stableDebt: STABLE_DEBT_ETH_USDC,
@@ -321,30 +320,7 @@ test('CRIT-02: probeDefiReceiptContracts & probeExpandedDefiContracts reject Aav
         [REAL_SMALL_ERC4626.toLowerCase(), 1_000n * 10n ** 18n],
       ]);
 
-      // 1. Test probeDefiReceiptContracts()
-      const receipts = await probeDefiReceiptContracts(
-        'ethereum',
-        [
-          A_ETH_USDC,
-          VARIABLE_DEBT_ETH_USDC,
-          STABLE_DEBT_ETH_USDC,
-          SPOOF_POOL_TOKEN,
-          SPOOF_AAVE_TOKEN,
-          SPOOF_ERC4626_VAULT,
-          REAL_SMALL_ERC4626,
-        ],
-        rawBalances
-      );
-      assert.ok(getReserveDataCalls >= 1, 'Must call POOL.getReserveData(underlying) (0x35ea6a75)');
-      assert.equal(receipts.get(A_ETH_USDC.toLowerCase())?.kind, 'aave_v3');
-      assert.equal(receipts.has(VARIABLE_DEBT_ETH_USDC.toLowerCase()), false, 'variableDebtEthUSDC MUST be rejected');
-      assert.equal(receipts.has(STABLE_DEBT_ETH_USDC.toLowerCase()), false, 'stableDebtEthUSDC MUST be rejected');
-      assert.equal(receipts.has(SPOOF_POOL_TOKEN.toLowerCase()), false, 'Spoofed POOL() token MUST be rejected');
-      assert.equal(receipts.has(SPOOF_AAVE_TOKEN.toLowerCase()), false, 'Spoofed Aave airdrop MUST be rejected');
-      assert.equal(receipts.has(SPOOF_ERC4626_VAULT.toLowerCase()), false, 'Unbacked spoofed ERC-4626 MUST be rejected');
-      assert.equal(receipts.get(REAL_SMALL_ERC4626.toLowerCase())?.kind, 'erc4626');
-
-      // 2. Test probeExpandedDefiContracts()
+      // Test canonical probeExpandedDefiContracts() from src/defi/extractors.ts
       const expanded = await probeExpandedDefiContracts({
         chain: 'ethereum',
         tokenAddresses: [
@@ -360,6 +336,7 @@ test('CRIT-02: probeDefiReceiptContracts & probeExpandedDefiContracts reject Aav
         ],
         rawBalances,
       });
+      assert.ok(getReserveDataCalls >= 1, 'Must call POOL.getReserveData(underlying) (0x35ea6a75)');
       assert.equal(expanded.get(A_ETH_USDC.toLowerCase())?.protocolId, 'aave_v3');
       assert.equal(expanded.get(A_V2_USDC.toLowerCase())?.protocolId, 'aave_v2');
       assert.equal(expanded.has(VARIABLE_DEBT_ETH_USDC.toLowerCase()), false, 'Expanded probe MUST reject variableDebtEthUSDC');
@@ -368,6 +345,7 @@ test('CRIT-02: probeDefiReceiptContracts & probeExpandedDefiContracts reject Aav
       assert.equal(expanded.has(SPOOF_POOL_TOKEN.toLowerCase()), false, 'Expanded probe MUST reject spoofed POOL()');
       assert.equal(expanded.has(SPOOF_AAVE_TOKEN.toLowerCase()), false, 'Expanded probe MUST reject unlisted Aave spoof');
       assert.equal(expanded.has(SPOOF_ERC4626_VAULT.toLowerCase()), false, 'Expanded probe MUST reject unbacked ERC-4626 spoof');
+      assert.equal(expanded.get(REAL_SMALL_ERC4626.toLowerCase())?.protocolId, 'erc4626');
       assert.equal(expanded.get(REAL_SMALL_ERC4626.toLowerCase())?.protocolId, 'erc4626');
     }
   );
@@ -899,8 +877,7 @@ test('HIGH-01: discoverRoutescanTokens hits api.routescan.io/v2/network/mainnet/
 // =========================================================================
 
 test('Live Mainnet Backtest — real variableDebtEthUSDC rejected, real aEthUSDC accepted, and live Routescan v2 Avalanche holdings parsed', async () => {
-  const [liveReceipts, liveExpanded, liveAvaxHoldings] = await Promise.all([
-    probeDefiReceiptContracts('ethereum', [A_ETH_USDC, VARIABLE_DEBT_ETH_USDC, STABLE_DEBT_ETH_USDC]),
+  const [liveExpanded, liveAvaxHoldings] = await Promise.all([
     probeExpandedDefiContracts({
       chain: 'ethereum',
       tokenAddresses: [A_ETH_USDC, VARIABLE_DEBT_ETH_USDC, STABLE_DEBT_ETH_USDC],
@@ -909,11 +886,6 @@ test('Live Mainnet Backtest — real variableDebtEthUSDC rejected, real aEthUSDC
   ]);
 
   // If Ethereum RPC responded, real aEthUSDC is verified AND real debt tokens are strictly rejected!
-  if (liveReceipts.size > 0) {
-    assert.equal(liveReceipts.get(A_ETH_USDC.toLowerCase())?.kind, 'aave_v3');
-    assert.equal(liveReceipts.has(VARIABLE_DEBT_ETH_USDC.toLowerCase()), false);
-    assert.equal(liveReceipts.has(STABLE_DEBT_ETH_USDC.toLowerCase()), false);
-  }
   if (liveExpanded.size > 0) {
     assert.equal(liveExpanded.get(A_ETH_USDC.toLowerCase())?.protocolId, 'aave_v3');
     assert.equal(liveExpanded.has(VARIABLE_DEBT_ETH_USDC.toLowerCase()), false);

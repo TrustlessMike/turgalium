@@ -277,6 +277,7 @@ test('Relayer rejects arbitrary/mismatched txCalldata, preserves intent on trans
       assert.equal(badHttp.status, 400);
       assert.equal(isGaslessDigestConsumed(plan.eip712Digest), false);
     } finally {
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
@@ -663,6 +664,7 @@ test('POST /api/agents/approvals enforces admin session or agent:propose Bearer 
     }).then((r) => r.json());
     assert.equal(mcpReadDenied.error?.code, -32003);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -740,7 +742,9 @@ test('Served HTML documents include strict Content-Security-Policy header', asyn
     assert.ok(csp.includes("object-src 'none'"));
     assert.ok(csp.includes("frame-ancestors 'none'"));
     assert.ok(csp.includes("base-uri 'self'"));
+    await res.body?.cancel();
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -791,6 +795,7 @@ test('Approval routes validate multicallChunkSize (400) and scanStaleErc20Approv
       assert.equal(res.status, 400, `Expected 400 for multicallChunkSize=${String(badChunk)}`);
     }
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 
@@ -919,6 +924,7 @@ test('Non-string address fields return HTTP 400 (never 500) across routes and /a
     assert.equal(preflightRes.status, 200);
     assert.equal(preflightRes.headers.get('access-control-allow-origin'), base);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -1079,6 +1085,7 @@ test('removed gambling /api/degen/* routes return 404 fail-closed', async () => 
     });
     assert.equal(claimRes.status, 404);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -1126,6 +1133,7 @@ test('Preservation routes & fee math: validates protocolFeeBps (allowing 0, reje
     const zeroFeeJson = (await zeroFeeRes.json()) as { protocolFeeBps: number };
     assert.equal(zeroFeeJson.protocolFeeBps, 0);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

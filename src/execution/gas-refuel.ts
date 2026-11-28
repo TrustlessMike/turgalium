@@ -4,7 +4,12 @@ import type { EvmChainId } from '../scanner/types.js';
 import { evmJsonRpcCall, formatUnits } from '../scanner/rpc.js';
 import { FALLBACK_PRICES, fetchLiveUsdPrices } from '../scanner/prices.js';
 import { fetchLatestSolanaBlockhash } from '../bridge/solana-claim.js';
-import { validateRouterCallTarget, type RouteAuctionFetcher } from './route-auction.js';
+import { fetchWithTimeout } from '../lib/http.js';
+import {
+  CANONICAL_RELAY_EVM_TARGETS,
+  validateRouterCallTarget,
+  type RouteAuctionFetcher,
+} from './route-auction.js';
 
 function getFallbackNativePriceUsd(llamaId: string, symbol: string): number {
   const byLlama = FALLBACK_PRICES[llamaId];
@@ -19,10 +24,18 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const RELAY_SOLANA_CHAIN_ID = 792703809;
 const SOLANA_NATIVE_MINT = '11111111111111111111111111111111';
+const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111';
+const RELAY_DEPOSITORY_SOLANA = '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2';
 const ALLOWED_RELAY_SOLANA_GAS_PROGRAMS = new Set([
-  '11111111111111111111111111111111', // System Program
+  SYSTEM_PROGRAM_ID, // System Program
   'ComputeBudget111111111111111111111111111111', // Compute Budget
-  '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2', // Relay Solana Depository
+  RELAY_DEPOSITORY_SOLANA, // Relay Solana Depository
+]);
+const RELAY_DEPOSITORY_PUBKEY = new PublicKey(RELAY_DEPOSITORY_SOLANA);
+const ALLOWED_RELAY_SOLANA_VAULTS = new Set<string>([
+  RELAY_DEPOSITORY_SOLANA,
+  PublicKey.findProgramAddressSync([Buffer.from('vault')], RELAY_DEPOSITORY_PUBKEY)[0].toBase58(),
+  PublicKey.findProgramAddressSync([Buffer.from('depository')], RELAY_DEPOSITORY_PUBKEY)[0].toBase58(),
 ]);
 
 export interface ChainNativeGasStatus {
@@ -385,32 +398,36 @@ export async function buildGasRefuelQuote(
 
   const fetcher = params.fetcher ?? globalThis.fetch.bind(globalThis);
   const timeoutMs = params.timeoutMs ?? 6_500;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  // Fetch Solana recentBlockhash in parallel with Relay quote to eliminate a serial RPC round-trip
+  const solanaBlockhashPromise = isSolanaSource
+    ? (params.solanaBlockhashFn ?? fetchLatestSolanaBlockhash)().catch(() => null)
+    : null;
 
   let res: Response;
   try {
-    res = await fetcher('https://api.relay.link/quote', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        user: userAddress,
-        originChainId: fromChainId,
-        destinationChainId: toCfg.chainId,
-        originCurrency: isSolanaSource ? SOLANA_NATIVE_MINT : ZERO_ADDRESS,
-        destinationCurrency: ZERO_ADDRESS,
-        recipient: recipientAddress,
-        amount: amountInUnits.toString(),
-        tradeType: 'EXACT_INPUT',
-      }),
-      signal: ctrl.signal,
-    });
+    res = await fetchWithTimeout(
+      'https://api.relay.link/quote',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          user: userAddress,
+          originChainId: fromChainId,
+          destinationChainId: toCfg.chainId,
+          originCurrency: isSolanaSource ? SOLANA_NATIVE_MINT : ZERO_ADDRESS,
+          destinationCurrency: ZERO_ADDRESS,
+          recipient: recipientAddress,
+          amount: amountInUnits.toString(),
+          tradeType: 'EXACT_INPUT',
+        }),
+      },
+      timeoutMs,
+      fetcher
+    );
   } catch (err) {
     throw new Error(
       `Gas refuel quote request failed: ${err instanceof Error ? err.message : 'network error'}`
     );
-  } finally {
-    clearTimeout(timer);
   }
 
   if (!res.ok) {
@@ -454,6 +471,8 @@ export async function buildGasRefuelQuote(
             keys: Array<{ pubkey: string; isSigner: boolean; isWritable: boolean }>;
             data: string;
           }>;
+          addressLookupTableAddresses?: string[];
+          lookupTableAccounts?: unknown[];
         };
       }>;
     }>;
@@ -508,6 +527,15 @@ export async function buildGasRefuelQuote(
     for (const step of json.steps ?? []) {
       if (step.kind !== 'transaction') continue;
       const item = step.items?.[0];
+      if (
+        (Array.isArray(item?.data?.addressLookupTableAddresses) &&
+          item.data.addressLookupTableAddresses.length > 0) ||
+        (Array.isArray(item?.data?.lookupTableAccounts) && item.data.lookupTableAccounts.length > 0)
+      ) {
+        throw new Error(
+          'Gas refuel security validation failed: Address Lookup Tables (ALTs) are forbidden in Solana gas refuel transactions.'
+        );
+      }
       if (Array.isArray(item?.data?.instructions) && item.data.instructions.length > 0) {
         rawInstructions = item.data.instructions;
         if (!stepRequestId && step.requestId) stepRequestId = step.requestId;
@@ -521,7 +549,9 @@ export async function buildGasRefuelQuote(
 
     const compiledIxs: TransactionInstruction[] = [];
     const seenPrograms = new Set<string>();
-    const RELAY_DEPOSITORY_SOLANA = '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2';
+    const maxAllowedLamports = amountInUnits * 2n + 5_000_000n;
+    let totalSystemTransferLamports = 0n;
+
     for (const ix of rawInstructions) {
       const progId = String(ix.programId || '').trim();
       if (!ALLOWED_RELAY_SOLANA_GAS_PROGRAMS.has(progId)) {
@@ -533,10 +563,59 @@ export async function buildGasRefuelQuote(
         throw new Error('Gas refuel security validation failed: malformed hex instruction data.');
       }
       const dataBuf = dataHex.length > 0 ? Buffer.from(dataHex, 'hex') : Buffer.alloc(0);
+      const keys = ix.keys ?? [];
+      for (const k of keys) {
+        if (k.isSigner && String(k.pubkey || '').trim() !== userAddress) {
+          throw new Error(
+            `Gas refuel security validation failed: unexpected extra Solana signer ${k.pubkey}.`
+          );
+        }
+      }
+
+      // S2 fail-closed audit: inspect EVERY SystemProgram instruction — allow ONLY Transfer (opcode 2),
+      // enforce source === userAddress, canonical Relay depository/vault destination, and bounded lamports.
+      if (progId === SYSTEM_PROGRAM_ID) {
+        if (dataBuf.length !== 12) {
+          throw new Error(
+            'Gas refuel security validation failed: SystemProgram instruction must be a 12-byte Transfer.'
+          );
+        }
+        const opcode = dataBuf.readUInt32LE(0);
+        if (opcode !== 2) {
+          throw new Error(
+            `Gas refuel security validation failed: forbidden SystemProgram opcode ${opcode} (only Transfer=2 allowed).`
+          );
+        }
+        if (keys.length < 2) {
+          throw new Error(
+            'Gas refuel security validation failed: SystemProgram.Transfer missing source/destination accounts.'
+          );
+        }
+        const srcPubkey = String(keys[0].pubkey || '').trim();
+        const dstPubkey = String(keys[1].pubkey || '').trim();
+        if (srcPubkey !== userAddress) {
+          throw new Error(
+            `Gas refuel security validation failed: SystemProgram.Transfer source (${srcPubkey}) must match feePayer.`
+          );
+        }
+        if (!ALLOWED_RELAY_SOLANA_VAULTS.has(dstPubkey)) {
+          throw new Error(
+            `Gas refuel security validation failed: SystemProgram.Transfer destination (${dstPubkey}) is not a canonical Relay depository/vault.`
+          );
+        }
+        const lamports = dataBuf.readBigUInt64LE(4);
+        totalSystemTransferLamports += lamports;
+        if (totalSystemTransferLamports > maxAllowedLamports) {
+          throw new Error(
+            `Gas refuel safety cap tripped: Solana SystemProgram.Transfer total (${totalSystemTransferLamports.toString()} lamports) exceeds budget (${maxAllowedLamports.toString()}).`
+          );
+        }
+      }
+
       compiledIxs.push(
         new TransactionInstruction({
           programId: new PublicKey(progId),
-          keys: (ix.keys ?? []).map((k) => ({
+          keys: keys.map((k) => ({
             pubkey: new PublicKey(k.pubkey),
             isSigner: Boolean(k.isSigner),
             isWritable: Boolean(k.isWritable),
@@ -551,8 +630,7 @@ export async function buildGasRefuelQuote(
       );
     }
 
-    const blockhashFn = params.solanaBlockhashFn ?? fetchLatestSolanaBlockhash;
-    const recentBlockhash = await blockhashFn();
+    const recentBlockhash = await solanaBlockhashPromise;
     if (!recentBlockhash) {
       throw new Error('Could not fetch latest Solana blockhash to build SOL gas refuel transaction.');
     }
@@ -634,6 +712,7 @@ export async function buildGasRefuelQuote(
     userAddress,
     tokenAddresses: [],
     requireCalldata: false,
+    allowedTargets: CANONICAL_RELAY_EVM_TARGETS,
   });
   if (!targetCheck.valid) {
     throw new Error(`Gas refuel security validation failed: ${targetCheck.reason}`);
@@ -744,11 +823,38 @@ export async function selectBestGasRefuelQuote(
     throw new Error(`No valid funded source chains provided to refuel ${params.toChain}.`);
   }
 
-  // Batch live native prices once for all candidates
+  // Cost win: pre-filter unaffordable chains BEFORE hitting Relay API (avoids wasted quotes on chains
+  // whose balanceUsd cannot even cover amountUsd + estimated origin gas + $0.05 buffer).
+  const evaluated: EvaluatedGasRefuelCandidate[] = [];
+  const affordableCandidates: GasRefuelSourceCandidate[] = [];
+  for (const c of rankedInput) {
+    const estOriginGas = estimateFallbackOriginGasUsd(c.fromChain);
+    const minRequiredUsd = round4(amountUsd + estOriginGas + 0.05);
+    if (c.balanceUsd < minRequiredUsd) {
+      evaluated.push({
+        fromChain: c.fromChain,
+        balanceUsd: c.balanceUsd,
+        ok: false,
+        originGasUsd: estOriginGas,
+        error: `Balance ($${c.balanceUsd.toFixed(2)}) below refuel + estimated origin gas ($${(amountUsd + estOriginGas).toFixed(2)})`,
+      });
+    } else {
+      affordableCandidates.push(c);
+    }
+  }
+  // If every candidate looked marginal against fallback gas estimates, still try the highest-balance chain live
+  const candidatesToQuote =
+    affordableCandidates.length > 0 ? affordableCandidates : [byBalance[0]];
+  if (affordableCandidates.length === 0) {
+    const fallbackIdx = evaluated.findIndex((e) => e.fromChain === byBalance[0].fromChain);
+    if (fallbackIdx >= 0) evaluated.splice(fallbackIdx, 1);
+  }
+
+  // Batch live native prices once for all candidates being quoted
   let sharedPrices = params.nativePrices;
   if (!sharedPrices) {
     const llamaIds = new Set<string>([EVM_CHAINS[params.toChain].nativeLlamaId]);
-    for (const c of rankedInput) {
+    for (const c of candidatesToQuote) {
       llamaIds.add(c.fromChain === 'solana' ? 'coingecko:solana' : EVM_CHAINS[c.fromChain].nativeLlamaId);
     }
     const priceMap = await fetchLiveUsdPrices(Array.from(llamaIds)).catch(() => null);
@@ -762,7 +868,7 @@ export async function selectBestGasRefuelQuote(
 
   const quoter = params.quoteFn ?? buildGasRefuelQuote;
   const settled = await Promise.allSettled(
-    rankedInput.map((c) =>
+    candidatesToQuote.map((c) =>
       quoter({
         fromChain: c.fromChain,
         toChain: params.toChain,
@@ -777,11 +883,10 @@ export async function selectBestGasRefuelQuote(
     )
   );
 
-  const evaluated: EvaluatedGasRefuelCandidate[] = [];
   const successes: Array<{ candidate: GasRefuelSourceCandidate; quote: GasRefuelQuoteResult }> = [];
 
-  for (let i = 0; i < rankedInput.length; i++) {
-    const c = rankedInput[i];
+  for (let i = 0; i < candidatesToQuote.length; i++) {
+    const c = candidatesToQuote[i];
     const r = settled[i];
     if (r.status === 'fulfilled') {
       const q = r.value;

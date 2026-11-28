@@ -4,7 +4,12 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { keccak_256 } from '@noble/hashes/sha3';
-import { DEFI_SELECTORS, pad32Hex } from '../src/defi/extractors.js';
+import {
+  DEFI_SELECTORS,
+  MORPHO_BLUE_SINGLETONS,
+  pad32Hex,
+  probeExpandedDefiContracts,
+} from '../src/defi/extractors.js';
 import {
   buildSafeTransactionBatch,
   buildSafeTransactionBatchFromPrepared,
@@ -26,15 +31,6 @@ import {
 import { prepareChainBatchExecution } from '../src/execution/tx-builder.js';
 import { EVM_CHAINS } from '../src/scanner/chains.js';
 import { scanPresetWallet } from '../src/scanner/classifier.js';
-import {
-  classifyExpandedDefiProbeResult,
-  CONVEX_BOOSTER_CONTRACTS,
-  EXPANDED_DEFI_SELECTORS,
-  FLUID_LIQUIDITY_SINGLETONS,
-  identifyDefiProtocolByMetadata,
-  MORPHO_BLUE_SINGLETONS,
-  probeExpandedDefiContracts,
-} from '../src/scanner/discovery.js';
 import { createTurgaliumServer } from '../src/server/app.js';
 
 const USER_EVM = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
@@ -433,151 +429,75 @@ test('tax-export: strictly neutralizes CSV formula injection for =, +, -, @, \\t
 });
 
 // ============================================================================
-// 3. EXPANDED DEFI PROTOCOL DETECTION (MORPHO, FLUID, BEEFY, PENDLE, CURVE/CONVEX)
+// 3. CANONICAL DEFI EXTRACTOR PROBING (AAVE, ERC-4626, COMPOUND V2, YEARN V2, LP)
 // ============================================================================
 
-test('discovery: EXPANDED_DEFI_SELECTORS match exact keccak256 ABI signatures', () => {
-  const expected: Record<keyof typeof EXPANDED_DEFI_SELECTORS, string> = {
-    morphoSingleton: 'MORPHO()',
-    morphoCurator: 'curator()',
-    fluidLiquidity: 'liquidity()',
-    beefyWant: 'want()',
-    beefyPricePerFullShare: 'getPricePerFullShare()',
-    beefyStrategy: 'strategy()',
-    beefyStrategyVault: 'vault()',
-    beefyBalance: 'balance()',
-    pendleSy: 'SY()',
-    pendlePt: 'PT()',
-    pendleYt: 'YT()',
-    pendleExpiry: 'expiry()',
-    pendleYieldToken: 'yieldToken()',
-    pendleAssetInfo: 'assetInfo()',
-    curveLpToken: 'lp_token()',
-    curveWorkingSupply: 'working_supply()',
-    convexStakingToken: 'stakingToken()',
-    convexOperator: 'operator()',
-    convexPid: 'pid()',
-    convexRewardToken: 'rewardToken()',
+test('extractors: DEFI_SELECTORS match exact keccak256 ABI signatures', () => {
+  const expected: Partial<Record<keyof typeof DEFI_SELECTORS, string>> = {
+    balanceOf: 'balanceOf(address)',
+    totalSupply: 'totalSupply()',
+    asset: 'asset()',
+    erc4626TotalAssets: 'totalAssets()',
+    convertToAssets: 'convertToAssets(uint256)',
+    redeem4626: 'redeem(uint256,address,address)',
+    yearnV2Token: 'token()',
+    yearnV2PricePerShare: 'pricePerShare()',
+    yearnV2Withdraw: 'withdraw(uint256)',
+    aaveWithdraw: 'withdraw(address,uint256,address)',
+    aaveGetUserAccountData: 'getUserAccountData(address)',
+    aaveGetReserveData: 'getReserveData(address)',
+    aaveUnderlyingAsset: 'UNDERLYING_ASSET_ADDRESS()',
+    aaveV3Pool: 'POOL()',
+    aaveV2LendingPool: 'LENDING_POOL()',
+    compoundV2Underlying: 'underlying()',
+    compoundV2ExchangeRateStored: 'exchangeRateStored()',
+    compoundV2Comptroller: 'comptroller()',
+    token0: 'token0()',
+    token1: 'token1()',
+    getReserves: 'getReserves()',
+    factory: 'factory()',
   };
   for (const [key, sig] of Object.entries(expected)) {
-    const hash = '0x' + Buffer.from(keccak_256(new TextEncoder().encode(sig)).slice(0, 4)).toString('hex');
-    assert.equal(EXPANDED_DEFI_SELECTORS[key as keyof typeof EXPANDED_DEFI_SELECTORS], hash, `Selector mismatch for ${sig}`);
+    const hash = '0x' + Buffer.from(keccak_256(new TextEncoder().encode(sig!)).slice(0, 4)).toString('hex');
+    assert.equal(DEFI_SELECTORS[key as keyof typeof DEFI_SELECTORS], hash, `Selector mismatch for ${sig}`);
   }
+  assert.ok(MORPHO_BLUE_SINGLETONS.ethereum, 'Morpho Blue Ethereum singleton must be registered');
 });
 
-test('discovery: probeExpandedDefiContracts detects Morpho, Fluid, Beefy, Pendle SY/PT/YT, Curve & Convex gauges and rejects spoofs fail-closed', async () => {
-  const MORPHO_VAULT = '0xbeef01735c132ada46aa9aa4c54623caa92a64cb';
-  const SPOOF_MORPHO = '0x1111111111111111111111111111111111111111';
-  const FLUID_FUSDC = '0x9fb7b4477576fe5b32be4c1843afb1e55f251b33';
-  const BEEFY_MOO = '0x2222222222222222222222222222222222222222';
-  const BEEFY_STRAT = '0x2222222222222222222222222222222222222299';
-  const SPOOF_BEEFY = '0x2222222222222222222222222222222222222233';
-  const PENDLE_SY = '0x3333333333333333333333333333333333333301';
-  const PENDLE_PT = '0x3333333333333333333333333333333333333302';
-  const PENDLE_YT = '0x3333333333333333333333333333333333333303';
-  const SPOOF_PENDLE_PT = '0x3333333333333333333333333333333333333399';
-  const CURVE_GAUGE = '0x4444444444444444444444444444444444444401';
-  const CURVE_LP = '0x4444444444444444444444444444444444444402';
-  const UNBACKED_CURVE_GAUGE = '0x4444444444444444444444444444444444444499';
-  const CONVEX_GAUGE = '0x5555555555555555555555555555555555555501';
-  const SPOOF_CONVEX = '0x5555555555555555555555555555555555555599';
-
-  const MORPHO_BLUE = MORPHO_BLUE_SINGLETONS.ethereum!.toLowerCase();
-  const FLUID_LIQ = FLUID_LIQUIDITY_SINGLETONS.ethereum!.toLowerCase();
-  const CONVEX_BOOSTER = CONVEX_BOOSTER_CONTRACTS.ethereum!.toLowerCase();
-  const WETH = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
+test('extractors: probeExpandedDefiContracts detects ERC-4626, Yearn v2, and rejects unbacked spoofs & RPC outages fail-closed', async () => {
+  const BACKED_ERC4626 = '0xbeef01735c132ada46aa9aa4c54623caa92a64cb';
+  const UNBACKED_ERC4626 = '0x1111111111111111111111111111111111111111';
+  const YEARN_V2_VAULT = '0x2222222222222222222222222222222222222222';
+  const UNBACKED_YEARN = '0x2222222222222222222222222222222222222233';
 
   const handleCall = (target: string, data: string): { success: boolean; returnData: string } => {
     const t = target.toLowerCase();
     const d = data.toLowerCase();
 
-    // Real MetaMorpho vault (vault idle USDC = 0, Morpho Blue singleton holds USDC)
-    if (t === MORPHO_VAULT) {
+    if (t === BACKED_ERC4626) {
       if (d === DEFI_SELECTORS.asset) return { success: true, returnData: '0x' + pad32Hex(USDC_ETH) };
-      if (d === EXPANDED_DEFI_SELECTORS.morphoSingleton) return { success: true, returnData: '0x' + pad32Hex(MORPHO_BLUE) };
       if (d === DEFI_SELECTORS.erc4626TotalAssets) return { success: true, returnData: '0x' + padUint256(50_000_000_000n) };
       if (d.startsWith(DEFI_SELECTORS.convertToAssets)) return { success: true, returnData: '0x' + padUint256(1_000_000_000n) };
     }
-    // Spoofed Morpho claiming attacker singleton
-    if (t === SPOOF_MORPHO) {
+    if (t === UNBACKED_ERC4626) {
       if (d === DEFI_SELECTORS.asset) return { success: true, returnData: '0x' + pad32Hex(USDC_ETH) };
-      if (d === EXPANDED_DEFI_SELECTORS.morphoSingleton) return { success: true, returnData: '0x' + pad32Hex(ATTACKER) };
+      if (d === DEFI_SELECTORS.erc4626TotalAssets) return { success: true, returnData: '0x' + padUint256(50_000_000_000n) };
+      if (d.startsWith(DEFI_SELECTORS.convertToAssets)) return { success: true, returnData: '0x' + padUint256(1_000_000_000n) };
     }
-    // Real Fluid fUSDC
-    if (t === FLUID_FUSDC) {
-      if (d === DEFI_SELECTORS.asset) return { success: true, returnData: '0x' + pad32Hex(USDC_ETH) };
-      if (d === EXPANDED_DEFI_SELECTORS.fluidLiquidity) return { success: true, returnData: '0x' + pad32Hex(FLUID_LIQ) };
-      if (d === DEFI_SELECTORS.erc4626TotalAssets) return { success: true, returnData: '0x' + padUint256(25_000_000_000n) };
-      if (d.startsWith(DEFI_SELECTORS.convertToAssets)) return { success: true, returnData: '0x' + padUint256(500_000_000n) };
+    if (t === YEARN_V2_VAULT) {
+      if (d === DEFI_SELECTORS.yearnV2Token) return { success: true, returnData: '0x' + pad32Hex(USDC_ETH) };
+      if (d === DEFI_SELECTORS.yearnV2PricePerShare) return { success: true, returnData: '0x' + padUint256(1_050_000n) };
+      if (d === DEFI_SELECTORS.erc4626TotalAssets) return { success: true, returnData: '0x' + padUint256(20_000_000_000n) };
     }
-    // Real Beefy mooToken + strategy pointing back to BEEFY_MOO
-    if (t === BEEFY_MOO) {
-      if (d === EXPANDED_DEFI_SELECTORS.beefyWant) return { success: true, returnData: '0x' + pad32Hex(WETH) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyPricePerFullShare) return { success: true, returnData: '0x' + padUint256(1_050_000_000_000_000_000n) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyStrategy) return { success: true, returnData: '0x' + pad32Hex(BEEFY_STRAT) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyBalance) return { success: true, returnData: '0x' + padUint256(100n * 10n ** 18n) };
+    if (t === UNBACKED_YEARN) {
+      if (d === DEFI_SELECTORS.yearnV2Token) return { success: true, returnData: '0x' + pad32Hex(USDC_ETH) };
+      if (d === DEFI_SELECTORS.yearnV2PricePerShare) return { success: true, returnData: '0x' + padUint256(0n) };
     }
-    if (t === BEEFY_STRAT && d === EXPANDED_DEFI_SELECTORS.beefyStrategyVault) {
-      return { success: true, returnData: '0x' + pad32Hex(BEEFY_MOO) };
-    }
-    // Spoofed Beefy pointing to BEEFY_STRAT whose vault() !== SPOOF_BEEFY
-    if (t === SPOOF_BEEFY) {
-      if (d === EXPANDED_DEFI_SELECTORS.beefyWant) return { success: true, returnData: '0x' + pad32Hex(WETH) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyPricePerFullShare) return { success: true, returnData: '0x' + padUint256(1_000_000_000_000_000_000n) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyStrategy) return { success: true, returnData: '0x' + pad32Hex(BEEFY_STRAT) };
-      if (d === EXPANDED_DEFI_SELECTORS.beefyBalance) return { success: true, returnData: '0x' + padUint256(50n * 10n ** 18n) };
-    }
-    // Pendle SY / PT / YT
-    if (t === PENDLE_SY) {
-      if (d === EXPANDED_DEFI_SELECTORS.pendleYieldToken) return { success: true, returnData: '0x' + pad32Hex(WETH) };
-      if (d === DEFI_SELECTORS.totalSupply) return { success: true, returnData: '0x' + padUint256(1_000n * 10n ** 18n) };
-    }
-    if (t === PENDLE_PT) {
-      if (d === EXPANDED_DEFI_SELECTORS.pendleSy) return { success: true, returnData: '0x' + pad32Hex(PENDLE_SY) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendleYt) return { success: true, returnData: '0x' + pad32Hex(PENDLE_YT) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendleExpiry) return { success: true, returnData: '0x' + padUint256(1_798_761_600n) };
-    }
-    if (t === PENDLE_YT) {
-      if (d === EXPANDED_DEFI_SELECTORS.pendleSy) return { success: true, returnData: '0x' + pad32Hex(PENDLE_SY) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendlePt) return { success: true, returnData: '0x' + pad32Hex(PENDLE_PT) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendleExpiry) return { success: true, returnData: '0x' + padUint256(1_798_761_600n) };
-    }
-    if (t === SPOOF_PENDLE_PT) {
-      if (d === EXPANDED_DEFI_SELECTORS.pendleSy) return { success: true, returnData: '0x' + pad32Hex(PENDLE_SY) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendleYt) return { success: true, returnData: '0x' + pad32Hex(PENDLE_YT) };
-      if (d === EXPANDED_DEFI_SELECTORS.pendleExpiry) return { success: true, returnData: '0x' + padUint256(1_798_761_600n) };
-    }
-    // Curve gauge + unbacked gauge
-    if (t === CURVE_GAUGE || t === UNBACKED_CURVE_GAUGE) {
-      if (d === EXPANDED_DEFI_SELECTORS.curveLpToken) return { success: true, returnData: '0x' + pad32Hex(CURVE_LP) };
-      if (d === EXPANDED_DEFI_SELECTORS.curveWorkingSupply) return { success: true, returnData: '0x' + padUint256(500n * 10n ** 18n) };
-    }
-    // Convex gauge + spoofed Convex
-    if (t === CONVEX_GAUGE) {
-      if (d === EXPANDED_DEFI_SELECTORS.convexStakingToken) return { success: true, returnData: '0x' + pad32Hex(CURVE_LP) };
-      if (d === EXPANDED_DEFI_SELECTORS.convexOperator) return { success: true, returnData: '0x' + pad32Hex(CONVEX_BOOSTER) };
-      if (d === EXPANDED_DEFI_SELECTORS.convexPid) return { success: true, returnData: '0x' + padUint256(42n) };
-      if (d === DEFI_SELECTORS.totalSupply) return { success: true, returnData: '0x' + padUint256(900n * 10n ** 18n) };
-    }
-    if (t === SPOOF_CONVEX) {
-      if (d === EXPANDED_DEFI_SELECTORS.convexStakingToken) return { success: true, returnData: '0x' + pad32Hex(CURVE_LP) };
-      if (d === EXPANDED_DEFI_SELECTORS.convexOperator) return { success: true, returnData: '0x' + pad32Hex(ATTACKER) };
-    }
-    // Underlying balanceOf checks
     if (t === USDC_ETH.toLowerCase() && d.startsWith(DEFI_SELECTORS.balanceOf)) {
       const holder = '0x' + d.slice(34, 74);
-      if (holder === MORPHO_BLUE) return { success: true, returnData: '0x' + padUint256(100_000_000_000n) };
-      if (holder === FLUID_LIQ) return { success: true, returnData: '0x' + padUint256(80_000_000_000n) };
+      if (holder === BACKED_ERC4626) return { success: true, returnData: '0x' + padUint256(50_000_000_000n) };
+      if (holder === YEARN_V2_VAULT) return { success: true, returnData: '0x' + padUint256(20_000_000_000n) };
       return { success: true, returnData: '0x' + padUint256(0n) };
-    }
-    if (t === WETH && d.startsWith(DEFI_SELECTORS.balanceOf)) {
-      const holder = '0x' + d.slice(34, 74);
-      if (holder === PENDLE_SY) return { success: true, returnData: '0x' + padUint256(500n * 10n ** 18n) };
-    }
-    if (t === CURVE_LP && d.startsWith(DEFI_SELECTORS.balanceOf)) {
-      const holder = '0x' + d.slice(34, 74);
-      if (holder === CURVE_GAUGE) return { success: true, returnData: '0x' + padUint256(300n * 10n ** 18n) };
-      if (holder === UNBACKED_CURVE_GAUGE) return { success: true, returnData: '0x' + padUint256(0n) };
     }
     return { success: false, returnData: '0x' };
   };
@@ -598,52 +518,20 @@ test('discovery: probeExpandedDefiContracts detects Morpho, Fluid, Beefy, Pendle
     async () => {
       const found = await probeExpandedDefiContracts({
         chain: 'ethereum',
-        tokenAddresses: [
-          MORPHO_VAULT,
-          SPOOF_MORPHO,
-          FLUID_FUSDC,
-          BEEFY_MOO,
-          SPOOF_BEEFY,
-          PENDLE_SY,
-          PENDLE_PT,
-          PENDLE_YT,
-          SPOOF_PENDLE_PT,
-          CURVE_GAUGE,
-          UNBACKED_CURVE_GAUGE,
-          CONVEX_GAUGE,
-          SPOOF_CONVEX,
-        ],
+        tokenAddresses: [BACKED_ERC4626, UNBACKED_ERC4626, YEARN_V2_VAULT, UNBACKED_YEARN],
         rawBalances: new Map([
-          [MORPHO_VAULT, 1_000n * 10n ** 18n],
-          [FLUID_FUSDC, 500n * 10n ** 6n],
+          [BACKED_ERC4626, 1_000n * 10n ** 18n],
+          [UNBACKED_ERC4626, 1_000n * 10n ** 18n],
+          [YEARN_V2_VAULT, 1_000_000_000n],
+          [UNBACKED_YEARN, 1_000_000_000n],
         ]),
       });
 
-      assert.equal(found.get(MORPHO_VAULT)?.kind, 'morpho_vault');
-      assert.equal(found.get(MORPHO_VAULT)?.erc4626Compatible, true);
-      assert.equal(found.get(MORPHO_VAULT)?.underlyingAddress, USDC_ETH.toLowerCase());
-
-      assert.equal(found.get(FLUID_FUSDC)?.kind, 'fluid_ftoken');
-      assert.equal(found.get(FLUID_FUSDC)?.erc4626Compatible, true);
-
-      assert.equal(found.get(BEEFY_MOO)?.kind, 'beefy_mootoken');
-      assert.equal(found.get(BEEFY_MOO)?.pricePerFullShare, 1_050_000_000_000_000_000n);
-
-      assert.equal(found.get(PENDLE_SY)?.kind, 'pendle_sy');
-      assert.equal(found.get(PENDLE_PT)?.kind, 'pendle_pt');
-      assert.equal(found.get(PENDLE_PT)?.expiryTimestamp, 1_798_761_600);
-      assert.equal(found.get(PENDLE_YT)?.kind, 'pendle_yt');
-
-      assert.equal(found.get(CURVE_GAUGE)?.kind, 'curve_gauge');
-      assert.equal(found.get(CONVEX_GAUGE)?.kind, 'convex_gauge');
-      assert.equal(found.get(CONVEX_GAUGE)?.poolId, 42);
-
-      // All spoofs & unbacked tokens MUST fail closed
-      assert.equal(found.has(SPOOF_MORPHO), false, 'Spoofed Morpho singleton rejected');
-      assert.equal(found.has(SPOOF_BEEFY), false, 'Spoofed Beefy strategy mismatch rejected');
-      assert.equal(found.has(SPOOF_PENDLE_PT), false, 'Spoofed Pendle PT cross-ref mismatch rejected');
-      assert.equal(found.has(UNBACKED_CURVE_GAUGE), false, 'Unbacked Curve gauge rejected');
-      assert.equal(found.has(SPOOF_CONVEX), false, 'Spoofed Convex operator rejected');
+      assert.equal(found.get(BACKED_ERC4626)?.protocolId, 'erc4626');
+      assert.equal(found.get(BACKED_ERC4626)?.underlyingAddress, USDC_ETH.toLowerCase());
+      assert.equal(found.get(YEARN_V2_VAULT)?.protocolId, 'yearn_v2');
+      assert.equal(found.has(UNBACKED_ERC4626), false, 'Unbacked ERC-4626 spoof must be rejected');
+      assert.equal(found.has(UNBACKED_YEARN), false, 'Unbacked Yearn v2 spoof must be rejected');
     }
   );
 
@@ -653,31 +541,9 @@ test('discovery: probeExpandedDefiContracts detects Morpho, Fluid, Beefy, Pendle
       throw new Error('RPC offline');
     },
     async () => {
-      const empty = await probeExpandedDefiContracts({ chain: 'ethereum', tokenAddresses: [MORPHO_VAULT] });
+      const empty = await probeExpandedDefiContracts({ chain: 'ethereum', tokenAddresses: [BACKED_ERC4626] });
       assert.equal(empty.size, 0);
     }
-  );
-
-  // Pure unit checks for metadata hints & fail-closed classifier
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'steakUSDC', name: 'Steakhouse MetaMorpho' })?.kind, 'morpho_vault');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'fUSDC', name: 'Fluid USDC' })?.kind, 'fluid_ftoken');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'mooAeroWETH-USDC' })?.kind, 'beefy_mootoken');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'PT-sUSDe-29MAY2026' })?.kind, 'pendle_pt');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'YT-eETH-26JUN2026' })?.kind, 'pendle_yt');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'SY-stETH' })?.kind, 'pendle_sy');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: 'cvxcrvUSD-f' })?.kind, 'convex_gauge');
-  assert.equal(identifyDefiProtocolByMetadata({ symbol: '3CRV-gauge' })?.kind, 'curve_gauge');
-  assert.equal(
-    classifyExpandedDefiProbeResult({
-      chain: 'ethereum',
-      tokenAddress: MORPHO_VAULT,
-      erc4626Asset: USDC_ETH,
-      morphoSingleton: MORPHO_BLUE,
-      totalAssets: 0n, // zero totalAssets -> fail closed
-      convertToAssets: 100n,
-      controllerUnderlyingBalance: 1000n,
-    }),
-    null
   );
 });
 

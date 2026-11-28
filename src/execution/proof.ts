@@ -954,8 +954,14 @@ export async function verifyOnchainExecutionProof(params: {
   const candidateSolanaTxHash = params.solanaTxHash?.trim() || liveStatus.solanaTxHash;
   let solanaTxFinalized = false;
   let solanaTxCreditedEnough = false;
-  const minExpectedOut =
-    params.expectedMinNetOut ?? (boundPreSign ? boundPreSign.expectedMinNetUsd : 0);
+  const preSignFloor = boundPreSign ? boundPreSign.expectedMinNetUsd : 0;
+  const callerFloor =
+    typeof params.expectedMinNetOut === 'number' &&
+    Number.isFinite(params.expectedMinNetOut) &&
+    params.expectedMinNetOut > 0
+      ? params.expectedMinNetOut
+      : 0;
+  const minExpectedOut = Math.max(preSignFloor, callerFloor);
 
   if (candidateSolanaTxHash && succeeded && rejectionReasons.length === 0) {
     const solTx = await verifyFinalizedSolanaSettlementTx({

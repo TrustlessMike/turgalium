@@ -5,8 +5,8 @@
    - NEVER intercepts or caches /api/*, /mcp, or non-GET requests
    ===================================================================== */
 
-const SHELL_CACHE = 'turgalium-shell-v10';
-const STATIC_CACHE = 'turgalium-static-v10';
+const SHELL_CACHE = 'turgalium-shell-v11';
+const STATIC_CACHE = 'turgalium-static-v11';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, STATIC_CACHE]);
 
 const PRECACHE_URLS = [
@@ -105,6 +105,31 @@ async function networkFirst(request, cacheName) {
   }
 }
 
+function isVersionedAsset(url) {
+  return url.searchParams.has('v') && /\.(js|css)$/.test(url.pathname);
+}
+
+async function staleWhileRevalidate(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  const networkPromise = fetch(request)
+    .then((response) => {
+      if (response && response.ok && response.type === 'basic') {
+        cache.put(request, response.clone()).catch(() => {});
+      }
+      return response;
+    })
+    .catch(() => null);
+
+  if (cached) return cached;
+  const networkRes = await networkPromise;
+  if (networkRes) return networkRes;
+  return new Response('Offline — asset unavailable.', {
+    status: 503,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -121,6 +146,11 @@ self.addEventListener('fetch', (event) => {
 
   if (isImmutableStaticPath(url.pathname)) {
     event.respondWith(cacheFirst(request, STATIC_CACHE));
+    return;
+  }
+
+  if (isVersionedAsset(url)) {
+    event.respondWith(staleWhileRevalidate(request, SHELL_CACHE));
     return;
   }
 

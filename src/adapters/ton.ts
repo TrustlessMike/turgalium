@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { solanaAddressToBytes32 } from '../bridge/cctp.js';
 import {
   checkQuoteHaircutPass,
-  evaluateNonEvmGaslessBreakEven,
   fetchTonGaslessConfig,
   filterChainSweepableAssets,
   getNonEvmFeeRecipient,
@@ -10,6 +9,7 @@ import {
   RELAY_TON_CHAIN_ID,
   RELAY_TON_NATIVE_CURRENCY,
 } from '../execution/non-evm-converter.js';
+import { fetchWithTimeout, mapWithConcurrency } from '../lib/http.js';
 import { getProtocolFeeConfig } from '../scanner/chains.js';
 import { fetchSolanaWalletBalances } from '../scanner/discovery.js';
 import { fetchLiveUsdPrices } from '../scanner/prices.js';
@@ -25,6 +25,16 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  unitsToUi,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 const TONAPI_BASE = 'https://tonapi.io/v2';
 const TONCENTER_BASE = 'https://toncenter.com/api/v2';
@@ -109,33 +119,23 @@ export const TON_FAMILY_META: ChainFamilyMeta = {
 
 async function fetchJson<T>(url: string, init?: RequestInit, timeoutMs = 4200): Promise<T | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (process.env.TONAPI_KEY?.trim() && url.startsWith(TONAPI_BASE)) {
       headers.Authorization = `Bearer ${process.env.TONAPI_KEY.trim()}`;
     }
-    const res = await fetch(url, {
-      ...init,
-      headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(
+      url,
+      {
+        ...init,
+        headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+      },
+      timeoutMs
+    );
     if (res.ok) return (await res.json()) as T;
   } catch {
     // caller handles fallback
   }
   return null;
-}
-
-function unitsToUi(raw: string, decimals: number): number {
-  try {
-    const v = BigInt(raw);
-    const d = 10n ** BigInt(decimals);
-    return Number(v / d) + Number(v % d) / Number(d);
-  } catch {
-    return Number(raw) / 10 ** decimals;
-  }
 }
 
 export const tonAdapter: ChainFamilyAdapter = {
@@ -424,7 +424,7 @@ export const tonAdapter: ChainFamilyAdapter = {
     let maxSeconds = 25;
     let liveExecutable = false;
 
-    for (const asset of sweepable) {
+    const quotedAssets = await mapWithConcurrency(sweepable, 4, async (asset) => {
       const originCurrency =
         asset.address === 'native' ? RELAY_TON_NATIVE_CURRENCY : asset.address;
       const relayQuote = await quoteRelayNonEvm({
@@ -436,7 +436,10 @@ export const tonAdapter: ChainFamilyAdapter = {
         outputAsset,
         protocolFeeBps: feeCfg.feeBps,
       });
+      return { asset, relayQuote };
+    });
 
+    for (const { asset, relayQuote } of quotedAssets) {
       if (!relayQuote) {
         skippedAssets.push({
           assetId: asset.id,
@@ -542,65 +545,16 @@ export const tonAdapter: ChainFamilyAdapter = {
   },
 
   async buildGaslessIntent(params): Promise<UniversalGaslessIntent> {
-    const chainAssets = filterChainSweepableAssets('ton', params.assets);
-    const grossUsd = Number(chainAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
+    const chainAssetsCount = filterChainSweepableAssets('ton', params.assets).length;
     const mintRecipientBytes32 = solanaAddressToBytes32(params.solanaDestination);
     const gaslessCfg = await fetchTonGaslessConfig();
     const relayerTonAddr =
       getNonEvmFeeRecipient('ton') ||
       gaslessCfg?.relayAddress ||
       'EQCturgaliumRelayerW5GaslessBattery0000000000000';
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const sponsoredGasEstUsd = Number(Math.max(0.03, chainAssets.length * 0.015).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.98 * 1_000_000)).toString();
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
+    const sponsoredGasEstUsd = Number(Math.max(0.03, chainAssetsCount * 0.015).toFixed(2));
 
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const messages = [
-      ...chainAssets.slice(0, 252).map((a) => ({
-        op: a.address === 'native' ? 'ton_swap_and_bridge' : 'jetton_transfer_to_router',
-        asset: a.symbol,
-        jettonMaster: a.address,
-        amountRaw: a.rawBalance,
-        bridge: 'Relay / deBridge → Solana',
-      })),
-      {
-        op: 'jetton_relayer_gas_reimbursement',
-        recipient: relayerTonAddr,
-        feeBps: feeCfg.feeBps,
-        protocolFeeUsd,
-      },
-      {
-        op: 'bridge_to_solana',
-        solanaDestination: params.solanaDestination,
-        minNetUsdcOut,
-      },
-    ];
-
-    const signPayload = {
-      walletVersion: 'wallet_v5r1_gasless',
-      maxBatchMessages: 255,
-      validUntil: deadline,
-      seqnoNonce: nonce,
-      relayerBattery: relayerTonAddr,
-      messages,
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_ton_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'ton',
       mode: 'ton_w5_gasless_batch',
       chain: 'ton',
@@ -609,49 +563,59 @@ export const tonAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
       sponsoredGasEstUsd,
+      slippageFactor: 0.98,
       gasSponsorshipMechanism: 'Wallet W5 Gasless (up to 255 messages in 1 sig, relayer reimbursed in Jettons)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
       feeRecipient: getNonEvmFeeRecipient('ton'),
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: chainAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
       relayerConfigured: Boolean(process.env.TURGALIUM_TON_RELAYER_KEY?.trim() || gaslessCfg?.relayAddress),
-      sponsorEligible: breakEven.eligible,
-      sponsorRejectionReason: breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `1 Tonkeeper W5 signature batches ${messages.length}/255 internal messages ($0 TON gas — relayer paid in Jettons) → Relay/deBridge → Solana.`,
-    };
+      buildSignPayload: ({ chainAssets, feeCfg, protocolFeeUsd, minNetUsdcOut, deadline, nonce }) => {
+        const messages = [
+          ...chainAssets.slice(0, 252).map((a) => ({
+            op: a.address === 'native' ? 'ton_swap_and_bridge' : 'jetton_transfer_to_router',
+            asset: a.symbol,
+            jettonMaster: a.address,
+            amountRaw: a.rawBalance,
+            bridge: 'Relay / deBridge → Solana',
+          })),
+          {
+            op: 'jetton_relayer_gas_reimbursement',
+            recipient: relayerTonAddr,
+            feeBps: feeCfg.feeBps,
+            protocolFeeUsd,
+          },
+          {
+            op: 'bridge_to_solana',
+            solanaDestination: params.solanaDestination,
+            minNetUsdcOut,
+          },
+        ];
+        return {
+          signPayload: {
+            walletVersion: 'wallet_v5r1_gasless',
+            maxBatchMessages: 255,
+            validUntil: deadline,
+            seqnoNonce: nonce,
+            relayerBattery: relayerTonAddr,
+            messages,
+          },
+          explanation: `1 Tonkeeper W5 signature batches ${messages.length}/255 internal messages ($0 TON gas — relayer paid in Jettons) → Relay/deBridge → Solana.`,
+        };
+      },
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = tonAdapter.matchesAddress(cleanAddr);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = solanaAddressToBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'raw_pubkey'
+    );
 
     const sweepable = filterChainSweepableAssets('ton', params.assets);
-    const grossUsd = Number(sweepable.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const outputAsset = params.outputAsset ?? 'USDC';
     const hasJettonsToSweep = sweepable.some((a) => a.address !== 'native');
 
@@ -680,10 +644,12 @@ export const tonAdapter: ChainFamilyAdapter = {
     const nativeBalanceUsd = Number((nativeBalanceUi * nativePriceUsd).toFixed(2));
     const estimatedGasUsd = Number(Math.max(0.03, sweepable.length * 0.015).toFixed(2));
     const hasEnoughNativeGas = nativeBalanceUi >= 0.25;
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.98).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: sweepable,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.98,
+    });
     const tonReachable = Boolean(account && seqno > 0);
 
     // Fail-closed live TON & Jetton balance check
@@ -734,8 +700,6 @@ export const tonAdapter: ChainFamilyAdapter = {
 
     if (boc && userAddressValid && solanaRecipientValid && !insufficientBalanceDetail) {
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4200);
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -743,13 +707,15 @@ export const tonAdapter: ChainFamilyAdapter = {
         if (process.env.TONAPI_KEY?.trim()) {
           headers.Authorization = `Bearer ${process.env.TONAPI_KEY.trim()}`;
         }
-        const res = await fetch(`${TONAPI_BASE}/traces/emulate`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ boc }),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
+        const res = await fetchWithTimeout(
+          `${TONAPI_BASE}/traces/emulate`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ boc }),
+          },
+          4200
+        );
         const json = (await res.json().catch(() => ({}))) as {
           error?: string;
           transaction?: { success?: boolean; aborted?: boolean; total_fees?: number };
@@ -827,35 +793,15 @@ export const tonAdapter: ChainFamilyAdapter = {
       ? 'TonAPI /v2/traces/emulate or account endpoint unreachable; transaction was not emulated.'
       : 'High-level TON intent pre-flight only: /v2/traces/emulate requires a serialized BOC payload from TonConnect/Wallet W5.';
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'ton',
-            seqno,
-            userAddress: cleanAddr,
-            solanaDestination: params.solanaDestination,
-            simulatedLive,
-            outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_ton_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'ton',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: 'ton',
       chainId: '-239',
       chainName: 'TON',
       blockNumber: seqno,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid,
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -866,30 +812,14 @@ export const tonAdapter: ChainFamilyAdapter = {
       simulationEndpoint: '/v2/traces/emulate',
       simulatedLive,
       simulationNote,
-      outflows: sweepable.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: 'ton_w5_jetton_fee_5_to_10_pct',
-      },
+      sweepable,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: 'ton_w5_jetton_fee_5_to_10_pct',
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks: [
         {
           stepId: 'ton_traces_emulate',
@@ -938,7 +868,16 @@ export const tonAdapter: ChainFamilyAdapter = {
       ],
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'ton',
+        seqno,
+        userAddress: cleanAddr,
+        solanaDestination: params.solanaDestination,
+        simulatedLive,
+        outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -955,14 +894,9 @@ export const tonAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep:
-          'Sponsored relayer submission is not enabled for TON (requires server-issued intent verification and TON W5 BOC signature validation). Use Direct Mode (TonConnect 2 sendTransaction) to broadcast directly from your wallet.',
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        'Sponsored relayer submission is not enabled for TON (requires server-issued intent verification and TON W5 BOC signature validation). Use Direct Mode (TonConnect 2 sendTransaction) to broadcast directly from your wallet.'
+      );
     }
 
     if (params.txHash) {
@@ -975,66 +909,37 @@ export const tonAdapter: ChainFamilyAdapter = {
 
       const found = Boolean(txInfo);
       const succeeded = txInfo?.success === true;
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
 
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
-      out.proof = {
-        verified: Boolean(succeeded && positiveSolanaDelta),
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'ton',
-        proofDigestSha256:
-          '0x' +
-          crypto
-            .createHash('sha256')
-            .update(JSON.stringify({ family: 'ton', txHash: params.txHash, succeeded, solanaDeltaProof }))
-            .digest('hex'),
-        verifiedAt: new Date().toISOString(),
         chain: 'ton',
         chainName: 'TON',
         txHash: params.txHash,
         explorerUrl: `https://tonviewer.com/transaction/${params.txHash}`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txInfo?.lt,
-          gasUsed: txInfo?.total_fees !== undefined ? String(txInfo.total_fees) : undefined,
-          nativeSymbol: 'TON',
-        },
-        decodedTransfers: [],
+        found,
+        succeeded,
+        blockOrHeight: txInfo?.lt,
+        gasUsed: txInfo?.total_fees !== undefined ? String(txInfo.total_fees) : undefined,
+        nativeSymbol: 'TON',
         bridgeProof: {
           provider: params.provider === 'relay' ? 'Relay (TON → Solana)' : 'deBridge / Relay → Solana',
           status: positiveSolanaDelta ? 'success' : succeeded ? 'relaying' : found ? 'failed' : 'pending',
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? 'TON transaction not yet indexed on TonAPI.'
           : succeeded
           ? `Confirmed on TON (lt ${txInfo?.lt ?? '—'}) · Solana settlement tracked.`
           : 'TON transaction failed.',
-      };
+        digestPayload: { family: 'ton', txHash: params.txHash, succeeded, solanaDeltaProof },
+      });
     }
 
     return out;

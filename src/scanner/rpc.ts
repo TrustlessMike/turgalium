@@ -193,6 +193,8 @@ function getEnvDefaultCooldownMs(): number {
 }
 
 const rpcCircuitStates = new Map<string, RpcEndpointCircuitState>();
+const batchUnsupportedEndpoints = new Map<string, number>();
+const BATCH_UNSUPPORTED_TTL_MS = 10 * 60_000;
 let circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
 let circuitBreakerThreshold = DEFAULT_RPC_RATE_LIMIT_THRESHOLD;
 let circuitBreakerNowMs: () => number = () => Date.now();
@@ -216,6 +218,7 @@ export function configureRpcCircuitBreaker(config: RpcCircuitBreakerConfig): voi
 
 export function resetRpcCircuitBreaker(): void {
   rpcCircuitStates.clear();
+  batchUnsupportedEndpoints.clear();
   circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
   circuitBreakerThreshold = DEFAULT_RPC_RATE_LIMIT_THRESHOLD;
   circuitBreakerNowMs = () => Date.now();
@@ -450,9 +453,67 @@ export async function evmJsonRpcBatch(
   rpcTotalBatchCalls += 1;
   const candidates = selectRpcCandidates(rpcUrls, circuitOpts);
   let lastErr: unknown;
+  const runParallelSingles = async (rpcUrl: string) =>
+    Promise.all(
+      requests.map(async (r) => {
+        const c2 = new AbortController();
+        const t2 = setTimeout(() => c2.abort(), timeoutMs);
+        try {
+          const sRes = await fetch(rpcUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', ...r }),
+            signal: c2.signal,
+          });
+          clearTimeout(t2);
+          if (!sRes.ok) {
+            return { id: r.id, error: { code: sRes.status, message: `HTTP ${sRes.status}` } };
+          }
+          return (await sRes.json()) as {
+            id: number;
+            result?: string;
+            error?: { message: string; code?: number };
+          };
+        } catch (e2) {
+          clearTimeout(t2);
+          return { id: r.id, error: { message: e2 instanceof Error ? e2.message : String(e2) } };
+        }
+      })
+    );
+
   for (let i = 0; i < candidates.length; i++) {
     const rpcUrl = candidates[i];
     if (i > 0) rpcTotalFailovers += 1;
+
+    // Skip doomed batch POST if this endpoint recently rejected JSON-RPC batch arrays
+    const batchSkipUntil = batchUnsupportedEndpoints.get(rpcUrl);
+    if (requests.length > 1 && batchSkipUntil !== undefined) {
+      const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
+      if (now < batchSkipUntil) {
+        try {
+          const singles = await runParallelSingles(rpcUrl);
+          const singleCheck = validateBatchResponses(requests, singles);
+          if (singleCheck.ok) {
+            recordRpcSuccess(rpcUrl);
+            return singles;
+          }
+          if (singleCheck.http429 || singleCheck.rateLimited) {
+            recordRpcRateLimitFailure(rpcUrl, singleCheck.reason, Boolean(singleCheck.http429), circuitOpts);
+          }
+          lastErr = new Error(`${singleCheck.reason} (${redactRpcUrl(rpcUrl)})`);
+          continue;
+        } catch (eFallback) {
+          lastErr =
+            eFallback instanceof Error
+              ? new Error(sanitizeRpcErrorText(eFallback.message, rpcUrl))
+              : new Error(sanitizeRpcErrorText(String(eFallback), rpcUrl));
+          continue;
+        }
+      } else {
+        batchUnsupportedEndpoints.delete(rpcUrl);
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -492,37 +553,14 @@ export async function evmJsonRpcBatch(
         !isTransientJsonRpcError(arr[0]?.error);
 
       if (batchUnsupported) {
-        // Some public RPCs disable JSON-RPC batch arrays — fall back to parallel single calls on this endpoint,
-        // but still require ALL critical items to succeed without rate-limit/node errors before accepting.
+        // Some public RPCs disable JSON-RPC batch arrays — remember this endpoint and fall back
+        // to parallel single calls while still requiring ALL critical items to succeed.
         try {
-          const singles = await Promise.all(
-            requests.map(async (r) => {
-              const c2 = new AbortController();
-              const t2 = setTimeout(() => c2.abort(), timeoutMs);
-              try {
-                const sRes = await fetch(rpcUrl, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ jsonrpc: '2.0', ...r }),
-                  signal: c2.signal,
-                });
-                clearTimeout(t2);
-                if (!sRes.ok) {
-                  return { id: r.id, error: { code: sRes.status, message: `HTTP ${sRes.status}` } };
-                }
-                return (await sRes.json()) as {
-                  id: number;
-                  result?: string;
-                  error?: { message: string; code?: number };
-                };
-              } catch (e2) {
-                clearTimeout(t2);
-                return { id: r.id, error: { message: e2 instanceof Error ? e2.message : String(e2) } };
-              }
-            })
-          );
+          const singles = await runParallelSingles(rpcUrl);
           const singleCheck = validateBatchResponses(requests, singles);
           if (singleCheck.ok) {
+            const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
+            batchUnsupportedEndpoints.set(rpcUrl, now + BATCH_UNSUPPORTED_TTL_MS);
             recordRpcSuccess(rpcUrl);
             return singles;
           }
@@ -629,6 +667,8 @@ export interface LiveChainScanOutput {
   gasPriceWei: bigint;
   nativeBalanceWei: bigint;
   tokenBalances: Map<string, bigint>;
+  /** Optional Uniswap v3 / Aerodrome CL NFT manager balanceOf counts folded into the same Multicall3. */
+  nftManagerCounts?: Map<string, bigint>;
 }
 
 /**
@@ -636,21 +676,29 @@ export interface LiveChainScanOutput {
  *   1. eth_blockNumber
  *   2. eth_gasPrice
  *   3. eth_getBalance(wallet)
- *   4. eth_call(Multicall3.aggregate3) for all registered ERC-20 & DeFi receipt tokens
+ *   4. eth_call(Multicall3.aggregate3) for all registered ERC-20, DeFi receipt tokens,
+ *      and optional Uniswap v3 / Aerodrome CL NFT position managers
  */
 export async function scanSingleEvmChain(
   chain: ChainConfig,
   walletAddress: string,
-  tokens: TokenDescriptor[]
+  tokens: TokenDescriptor[],
+  nftManagerAddresses?: string[]
 ): Promise<LiveChainScanOutput> {
   const balanceCallData = '0x' + BALANCE_OF_SELECTOR + pad32(walletAddress);
-  const multicallData = encodeMulticall3Aggregate3(
-    tokens.map((t) => ({
+  const nftManagers = nftManagerAddresses?.length ? nftManagerAddresses : [];
+  const multicallData = encodeMulticall3Aggregate3([
+    ...tokens.map((t) => ({
       target: t.address,
       allowFailure: true,
       callData: balanceCallData,
-    }))
-  );
+    })),
+    ...nftManagers.map((managerAddr) => ({
+      target: managerAddr,
+      allowFailure: true,
+      callData: balanceCallData,
+    })),
+  ]);
 
   try {
     const urls = chain.rpcUrls?.length ? chain.rpcUrls : [chain.rpcUrl];
@@ -688,6 +736,21 @@ export async function scanSingleEvmChain(
       }
     }
 
+    let nftManagerCounts: Map<string, bigint> | undefined;
+    if (nftManagers.length > 0 && decoded.length >= tokens.length + nftManagers.length) {
+      nftManagerCounts = new Map<string, bigint>();
+      for (let j = 0; j < nftManagers.length; j++) {
+        const item = decoded[tokens.length + j];
+        if (!item?.success) continue;
+        const clean = strip0x(item.returnData);
+        if (clean.length < 64) continue;
+        const val = BigInt('0x' + clean.slice(0, 64));
+        if (val > 0n) {
+          nftManagerCounts.set(nftManagers[j].toLowerCase(), val);
+        }
+      }
+    }
+
     return {
       chain,
       ok: true,
@@ -695,6 +758,7 @@ export async function scanSingleEvmChain(
       gasPriceWei: BigInt(gasHex),
       nativeBalanceWei: BigInt(balHex),
       tokenBalances,
+      ...(nftManagerCounts ? { nftManagerCounts } : {}),
     };
   } catch (err) {
     return {

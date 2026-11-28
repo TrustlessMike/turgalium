@@ -577,12 +577,17 @@ def main():
             assert boot_dest["inputVal"] == "", f"Expected empty default #solanaDestInput, got {boot_dest}"
             assert "Connect Solana or enter destination" in boot_dest["summary"], boot_dest
 
-            # 1B. Verify Coinbase Smart Wallet SDK + WalletConnect SDK + HEAD / COOP + Custom SVG Hero
+            # 1B. Verify Coinbase Smart Wallet SDK + WalletConnect SDK + Solana Web3 + GSAP + HEAD / COOP + Custom SVG Hero
             pgD.wait_for_function("() => document.getElementById('turgaliumHeroSvg')?.getAttribute('data-hero-engine') === 'gsap'", timeout=15000)
             sdk_gfx = pgD.evaluate("""async () => {
               const headRes = await fetch('/', { method: 'HEAD' });
-              const mod = await import('/vendor/wallet-sdks.js');
-              const sdk = mod.createCoinbaseWalletSDK({ appName: 'Turgalium', appChainIds: [1, 8453] });
+              const [cbMod, wcMod, solMod, gsapMod] = await Promise.all([
+                import('/vendor/coinbase-sdk.js'),
+                import('/vendor/walletconnect-sdk.js'),
+                import('/vendor/solana-web3.js'),
+                import('/vendor/gsap.js'),
+              ]);
+              const sdk = cbMod.createCoinbaseWalletSDK({ appName: 'Turgalium', appChainIds: [1, 8453] });
               const prov = sdk.getProvider();
               const hero = document.getElementById('turgaliumHeroCanvas');
               const svg = document.getElementById('turgaliumHeroSvg');
@@ -591,7 +596,9 @@ def main():
                 headStatus: headRes.status,
                 coop: headRes.headers.get('cross-origin-opener-policy'),
                 coinbaseReady: typeof prov?.request === 'function',
-                wcReady: typeof mod.EthereumProvider?.init === 'function',
+                wcReady: typeof wcMod.EthereumProvider?.init === 'function',
+                solanaReady: typeof solMod.deriveSolanaUsdcAtaBytes32Hex === 'function',
+                gsapReady: typeof gsapMod.gsap?.timeline === 'function',
                 canvasW: Math.round(rect.width || 0),
                 canvasH: Math.round(rect.height || 0),
                 heroChainNodes: svg ? svg.querySelectorAll('.tg-hero-node').length : 0,
@@ -602,6 +609,7 @@ def main():
             assert sdk_gfx["headStatus"] == 200, sdk_gfx
             assert sdk_gfx["coop"] == "same-origin-allow-popups", sdk_gfx
             assert sdk_gfx["coinbaseReady"] and sdk_gfx["wcReady"], sdk_gfx
+            assert sdk_gfx["solanaReady"] and sdk_gfx["gsapReady"], sdk_gfx
             assert sdk_gfx["canvasW"] > 200 and sdk_gfx["canvasH"] > 200, sdk_gfx
             assert sdk_gfx["heroChainNodes"] == 12, sdk_gfx
             assert sdk_gfx["heroTokens"] == 12 and sdk_gfx["heroRunning"], sdk_gfx
