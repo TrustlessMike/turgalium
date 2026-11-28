@@ -9,6 +9,7 @@ import {
 import {
   buildGasRefuelQuote,
   evaluateChainNativeGasStatus,
+  selectBestGasRefuelQuote,
 } from '../src/execution/gas-refuel.js';
 import { prepareBatchExecutions } from '../src/execution/prepare-batch.js';
 import { getProtocolFeeConfig } from '../src/scanner/chains.js';
@@ -440,4 +441,123 @@ test('Auto-Gas Unifier: buildGasRefuelQuote supports Solana SOL -> Monad EVM ref
     }),
     /unexpected Solana program/i
   );
+});
+
+test('Auto-Gas Unifier auction: selectBestGasRefuelQuote picks highest gas at lowest cost (prefers high-balance Monad over low-balance Base and rejects pricey Ethereum L1)', async () => {
+  const targetWallet = '0xb7b570Dc117b4946925bc39166418516FB011CbB';
+  const makeQuote = (
+    fromChain: 'base' | 'monad' | 'ethereum' | 'solana',
+    fromChainName: string,
+    originGasUsd: number,
+    bridgeFeeUsd: number
+  ) => ({
+    provider: 'relay' as const,
+    requestId: `req_${fromChain}`,
+    fromChain,
+    fromChainId: fromChain === 'monad' ? 143 : fromChain === 'base' ? 8453 : fromChain === 'ethereum' ? 1 : 792703809,
+    fromChainName,
+    fromNativeSymbol: fromChain === 'monad' ? 'MON' : fromChain === 'solana' ? 'SOL' : 'ETH',
+    toChain: 'polygon' as const,
+    toChainId: 137,
+    toChainName: 'Polygon',
+    toNativeSymbol: 'POL',
+    recipientAddress: targetWallet,
+    amountInWei: '1000000000000000',
+    amountInUi: 0.001,
+    amountInUsd: 0.75,
+    estimatedOutFormatted: '3.0000 POL',
+    estimatedOutUsd: Number((0.75 - bridgeFeeUsd).toFixed(2)),
+    originGasUsd,
+    bridgeFeeUsd,
+    totalCostUsd: Number((originGasUsd + bridgeFeeUsd).toFixed(4)),
+    estimatedSeconds: 2,
+    transaction: {
+      chain: (fromChain === 'solana' ? 'base' : fromChain) as 'base' | 'monad' | 'ethereum',
+      chainId: fromChain === 'monad' ? 143 : fromChain === 'base' ? 8453 : 1,
+      chainName: fromChainName,
+      explorerUrl: 'https://example.com',
+      from: targetWallet,
+      to: RELAY_ROUTER,
+      data: '0x',
+      value: '0x1',
+      label: `Refuel Polygon from ${fromChainName}`,
+    },
+  });
+
+  // Scenario 1: Ethereum has $500 (expensive $1.60 cost), Base has $1.50 ($0.025 cost), Monad has $45 ($0.03 cost)
+  // Must skip expensive Ethereum L1 AND prefer Monad ($45 balance) over Base ($1.50 balance) since both are in the lowest-cost band!
+  const best1 = await selectBestGasRefuelQuote({
+    candidates: [
+      { fromChain: 'ethereum', userAddress: targetWallet, balanceUsd: 500 },
+      { fromChain: 'base', userAddress: targetWallet, balanceUsd: 1.5 },
+      { fromChain: 'monad', userAddress: targetWallet, balanceUsd: 45 },
+    ],
+    toChain: 'polygon',
+    recipientAddress: targetWallet,
+    amountUsd: 0.75,
+    nativePrices: { 'coingecko:ethereum': 2500, 'coingecko:matic-network': 0.25, 'coingecko:monad': 0.5 },
+    quoteFn: (async (req: { fromChain: string }) => {
+      if (req.fromChain === 'ethereum') return makeQuote('ethereum', 'Ethereum', 1.5, 0.1);
+      if (req.fromChain === 'base') return makeQuote('base', 'Base', 0.001, 0.024);
+      if (req.fromChain === 'monad') return makeQuote('monad', 'Monad', 0.002, 0.028);
+      throw new Error('unexpected chain');
+    }) as unknown as typeof buildGasRefuelQuote,
+  });
+
+  assert.equal(best1.winner.fromChain, 'monad', 'Should pick highest gas balance (Monad $45) within lowest-cost band');
+  assert.equal(best1.winnerBalanceUsd, 45);
+  assert.equal(best1.evaluated.filter((e) => e.ok).length, 3);
+  assert.match(best1.selectionReason, /Monad/i);
+  assert.match(best1.selectionReason, /highest gas at lowest cost/i);
+
+  // Scenario 2: If Monad quote is significantly more expensive ($0.35 cost vs Base $0.02 cost), lowest cost wins!
+  const best2 = await selectBestGasRefuelQuote({
+    candidates: [
+      { fromChain: 'base', userAddress: targetWallet, balanceUsd: 2.0 },
+      { fromChain: 'monad', userAddress: targetWallet, balanceUsd: 45 },
+    ],
+    toChain: 'polygon',
+    recipientAddress: targetWallet,
+    amountUsd: 0.75,
+    nativePrices: { 'coingecko:ethereum': 2500, 'coingecko:matic-network': 0.25, 'coingecko:monad': 0.5 },
+    quoteFn: (async (req: { fromChain: string }) => {
+      if (req.fromChain === 'base') return makeQuote('base', 'Base', 0.001, 0.019);
+      return makeQuote('monad', 'Monad', 0.05, 0.30);
+    }) as unknown as typeof buildGasRefuelQuote,
+  });
+  assert.equal(best2.winner.fromChain, 'base', 'Should pick Base when Monad route is much more expensive');
+
+  // Scenario 3: Rejects candidate whose balanceUsd cannot cover amountInUsd + originGasUsd + $0.05 buffer
+  const best3 = await selectBestGasRefuelQuote({
+    candidates: [
+      { fromChain: 'base', userAddress: targetWallet, balanceUsd: 0.78 }, // below 0.75 + 0.01 + 0.05 = 0.81
+      { fromChain: 'monad', userAddress: targetWallet, balanceUsd: 5.0 },
+    ],
+    toChain: 'polygon',
+    recipientAddress: targetWallet,
+    amountUsd: 0.75,
+    nativePrices: { 'coingecko:ethereum': 2500, 'coingecko:matic-network': 0.25, 'coingecko:monad': 0.5 },
+    quoteFn: (async (req: { fromChain: string }) => {
+      if (req.fromChain === 'base') return makeQuote('base', 'Base', 0.01, 0.01);
+      return makeQuote('monad', 'Monad', 0.01, 0.02);
+    }) as unknown as typeof buildGasRefuelQuote,
+  });
+  assert.equal(best3.winner.fromChain, 'monad', 'Must skip Base with insufficient post-gas headroom');
+  assert.equal(best3.evaluated.find((e) => e.fromChain === 'base')?.ok, false);
+
+  // HTTP validation on POST /api/gas/refuel-best-quote (400 on missing candidates)
+  const app = createTurgaliumServer({ enableBackgroundPollers: false });
+  const srv = app.server;
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const port = (srv.address() as AddressInfo).port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/gas/refuel-best-quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toChain: 'polygon', recipientAddress: targetWallet, candidates: [] }),
+    });
+    assert.equal(res.status, 400);
+  } finally {
+    await new Promise<void>((r) => srv.close(() => r()));
+  }
 });

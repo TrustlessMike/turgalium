@@ -358,14 +358,19 @@ export {
 
 export {
   buildGasRefuelQuote,
+  selectBestGasRefuelQuote,
   fetchChainNativeBalancesWei,
   evaluateChainNativeGasStatus,
   type ChainNativeGasStatus,
   type GasRefuelSourceChain,
+  type GasRefuelSourceCandidate,
   type GasRefuelQuoteRequest,
   type GasRefuelQuoteResult,
   type GasRefuelTransaction,
   type GasRefuelSolanaTransaction,
+  type BestGasRefuelQuoteRequest,
+  type BestGasRefuelQuoteResult,
+  type EvaluatedGasRefuelCandidate,
 } from '../execution/gas-refuel.js';
 
 export {

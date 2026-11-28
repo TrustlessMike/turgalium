@@ -51,6 +51,8 @@ import {
   buildGasRefuelQuote,
   evaluateChainNativeGasStatus,
   fetchChainNativeBalancesWei,
+  selectBestGasRefuelQuote,
+  type GasRefuelSourceCandidate,
 } from '../execution/gas-refuel.js';
 import {
   buildGaslessSweepIntent,
@@ -2165,6 +2167,70 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         } catch (err) {
           return reply(400, {
             error: err instanceof Error ? err.message : 'Could not build gas refuel quote',
+          });
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/gas/refuel-best-quote') {
+        const body = await readJsonBody<{
+          candidates?: Array<{
+            fromChain?: string;
+            userAddress?: string;
+            balanceUsd?: number;
+          }>;
+          toChain?: string;
+          recipientAddress?: string;
+          amountUsd?: number;
+        }>(req);
+
+        const toChain = typeof body.toChain === 'string' ? body.toChain.trim().toLowerCase() : '';
+        if (!isEvmChain(toChain)) {
+          return reply(400, { error: 'Valid EVM toChain is required for gas refuel auction.' });
+        }
+        const recipientAddress =
+          typeof body.recipientAddress === 'string' ? body.recipientAddress.trim() : '';
+        if (!/^0x[0-9a-fA-F]{40}$/.test(recipientAddress)) {
+          return reply(400, { error: 'Valid 0x EVM recipientAddress is required.' });
+        }
+        if (!Array.isArray(body.candidates) || body.candidates.length === 0) {
+          return reply(400, { error: 'At least one funded gas source candidate is required.' });
+        }
+
+        const sanitizedCandidates: GasRefuelSourceCandidate[] = [];
+        for (const item of body.candidates.slice(0, 8)) {
+          const fc = typeof item?.fromChain === 'string' ? item.fromChain.trim().toLowerCase() : '';
+          if (fc !== 'solana' && !isEvmChain(fc)) continue;
+          const addr = typeof item?.userAddress === 'string' ? item.userAddress.trim() : '';
+          const bal =
+            typeof item?.balanceUsd === 'number' && Number.isFinite(item.balanceUsd)
+              ? item.balanceUsd
+              : 0;
+          if (!addr || bal <= 0) continue;
+          sanitizedCandidates.push({
+            fromChain: fc === 'solana' ? 'solana' : fc,
+            userAddress: addr,
+            balanceUsd: bal,
+          });
+        }
+
+        if (sanitizedCandidates.length === 0) {
+          return reply(400, { error: 'No valid funded source candidates provided.' });
+        }
+
+        try {
+          const best = await selectBestGasRefuelQuote({
+            candidates: sanitizedCandidates,
+            toChain,
+            recipientAddress,
+            amountUsd:
+              typeof body.amountUsd === 'number' && Number.isFinite(body.amountUsd)
+                ? body.amountUsd
+                : 0.75,
+          });
+          return reply(200, best);
+        } catch (err) {
+          return reply(400, {
+            error: err instanceof Error ? err.message : 'Could not select optimal gas refuel route',
           });
         }
       }
