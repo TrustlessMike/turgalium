@@ -741,42 +741,20 @@ async function runYieldParkRequest({ buildTransaction = false } = {}) {
   }
 }
 
-function hasExtendedLogos() {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      (typeof window.renderTurgaliumUiIcon === 'function' ||
-        typeof window.renderUiIcon === 'function')
-  );
-}
-
-function resolveLogo(preferred, fallback) {
-  return hasExtendedLogos() ? preferred : fallback;
-}
-
 function getYieldStrategyLogo(strategyId) {
   const id = String(strategyId || '').toLowerCase();
-  if (id.includes('kamino')) return resolveLogo('/logos/kamino.svg', '/logos/vault.svg');
+  if (id.includes('kamino')) return '/logos/kamino.svg';
   if (id.includes('marinade') || id.includes('msol')) return '/logos/solana.svg';
-  if (id.includes('sanctum')) return resolveLogo('/logos/sanctum.svg', '/logos/solana.svg');
-  if (id.includes('jupsol')) return resolveLogo('/logos/jupsol.svg', '/logos/solana.svg');
-  if (id.includes('jupiter')) return resolveLogo('/logos/jupiter.svg', '/logos/usdc.svg');
+  if (id.includes('sanctum')) return '/logos/sanctum.svg';
+  if (id.includes('jupsol')) return '/logos/jupsol.svg';
+  if (id.includes('jupiter')) return '/logos/jupiter.svg';
   return '/logos/usdc.svg';
 }
 
 function uiIconSvg(name, size = 12) {
-  if (typeof window !== 'undefined') {
-    if (typeof window.renderTurgaliumUiIcon === 'function') {
-      return window.renderTurgaliumUiIcon(name, size);
-    }
-    if (typeof window.renderUiIcon === 'function') {
-      return window.renderUiIcon(name, size);
-    }
-  }
-  const s = Number(size) || 12;
-  if (name === 'check') {
-    return `<span class="ui-icon" aria-hidden="true"><svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>`;
-  }
-  return '';
+  return typeof window?.renderTurgaliumUiIcon === 'function'
+    ? window.renderTurgaliumUiIcon(name, size)
+    : '';
 }
 
 function renderYieldParkCard() {

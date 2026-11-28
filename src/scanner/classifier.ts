@@ -21,17 +21,19 @@ import {
   probeErc4626VaultStates,
   probeExpandedDefiContracts,
   resolveDefiExitPlan,
+  UNISWAP_V3_NFT_MANAGERS,
 } from '../defi/extractors.js';
 import {
   checkAaveV3AccountSafety,
   detectPermit2Allowances,
   discoverChainTokens,
   discoverDefiProtocolPositions,
+  discoverMultiChainSimTokens,
   fetchDexLiquidityBatch,
   fetchDexLiquidityBatchWithStatus,
   isEip2612Token,
   MIN_VERIFIED_DEX_LIQUIDITY_USD,
-  simulateBurnTransferOnchain,
+  simulateBurnTransfersBatchOnchain,
 } from './discovery.js';
 import { formatUnits, isValidEvmAddress, scanSingleEvmChain } from './rpc.js';
 import { computeDefiDisplayMetadata } from './defi-display.js';
@@ -42,7 +44,17 @@ import type {
   EvmChainId,
   ScannedAsset,
   ScanReport,
+  TokenDescriptor,
 } from './types.js';
+
+const TOKEN_REGISTRY_BY_CHAIN = new Map<EvmChainId, TokenDescriptor[]>();
+const TOKEN_REGISTRY_BY_KEY = new Map<string, TokenDescriptor>();
+for (const tok of TOKEN_REGISTRY) {
+  const list = TOKEN_REGISTRY_BY_CHAIN.get(tok.chain);
+  if (list) list.push(tok);
+  else TOKEN_REGISTRY_BY_CHAIN.set(tok.chain, [tok]);
+  TOKEN_REGISTRY_BY_KEY.set(`${tok.chain}:${tok.address.toLowerCase()}`, tok);
+}
 
 export const DEFILLAMA_CHAIN_SLUGS: Partial<Record<EvmChainId, string>> = {
   avalanche: 'avax',
@@ -609,36 +621,67 @@ export async function scanLiveWallet(
   }
   const targetChainSet = new Set(targetChains.map((c) => c.id));
 
-  // 1. Parallel RPC scans across all target chains + live USD prices from DeFiLlama
-  const llamaKeys = [
+  // 1. Parallel RPC scans across all target chains + native USD prices + token/DeFi discovery
+  // Phase 1 prices ONLY native coins (~18 keys instead of 150+); held registry tokens are priced in Phase 2.
+  const nativeLlamaKeys = [
     'coingecko:solana',
     ...targetChains.map((c) => c.nativeLlamaId),
-    ...TOKEN_REGISTRY.filter((t) => targetChainSet.has(t.chain))
-      .map((t) => t.llamaKey)
-      .filter((k): k is string => Boolean(k)),
   ];
 
-  const [priceStatus, discoveredByChainArr, discoveredProtocolPositions, ...chainOutputs] = await Promise.all([
-    fetchLiveUsdPricesWithStatus(llamaKeys),
-    Promise.all(
+  const discoveryPromise = (async () => {
+    const batched = await discoverMultiChainSimTokens(
+      targetChains.map((c) => c.id),
+      cleanAddr,
+      24
+    );
+    if (batched) return batched;
+    const arr = await Promise.all(
       targetChains.map(async (c) => [c.id, await discoverChainTokens(c.id, cleanAddr, 24)] as const)
-    ),
+    );
+    return new Map(arr);
+  })();
+
+  const [nativePriceStatus, discoveredByChain, discoveredProtocolPositions, ...chainOutputs] = await Promise.all([
+    fetchLiveUsdPricesWithStatus(nativeLlamaKeys),
+    discoveryPromise,
     discoverDefiProtocolPositions(cleanAddr),
     ...targetChains.map((c) =>
       scanSingleEvmChain(
         c,
         cleanAddr,
-        TOKEN_REGISTRY.filter((t) => t.chain === c.id)
+        TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [],
+        (UNISWAP_V3_NFT_MANAGERS[c.id] ?? []).map((m) => m.address)
       )
     ),
   ]);
-  const prices = priceStatus.prices;
-  if (priceStatus.hadError) {
+
+  const prices = new Map(nativePriceStatus.prices);
+  let priceHadError = nativePriceStatus.hadError;
+
+  // Phase 2: Price ONLY curated registry tokens that actually have non-zero onchain balance
+  const heldRegistryLlamaKeys = new Set<string>();
+  for (const out of chainOutputs) {
+    if (!out.ok) continue;
+    for (const tok of TOKEN_REGISTRY_BY_CHAIN.get(out.chain.id) ?? []) {
+      const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
+      if (rawBal && rawBal > 0n && tok.llamaKey && !prices.has(tok.llamaKey)) {
+        heldRegistryLlamaKeys.add(tok.llamaKey);
+      }
+    }
+  }
+  if (heldRegistryLlamaKeys.size > 0) {
+    const tokenPriceStatus = await fetchLiveUsdPricesWithStatus(Array.from(heldRegistryLlamaKeys));
+    for (const [k, v] of tokenPriceStatus.prices.entries()) {
+      prices.set(k, v);
+    }
+    if (tokenPriceStatus.hadError) priceHadError = true;
+  }
+
+  if (priceHadError) {
     warnings.push(
       'DeFiLlama live price feed partially failed or timed out — using verified fallback prices and skipping unpriced assets safely.'
     );
   }
-  const discoveredByChain = new Map(discoveredByChainArr);
 
   const solPriceUsd = prices.get('coingecko:solana') ?? 70;
   const chainMeta = new Map<
@@ -707,7 +750,7 @@ export async function scanLiveWallet(
         }
       }
 
-      const chainTokens = TOKEN_REGISTRY.filter((t) => t.chain === c.id);
+      const chainTokens = TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [];
       const seenAddrs = new Set<string>();
       for (const tok of chainTokens) {
         const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
@@ -734,8 +777,13 @@ export async function scanLiveWallet(
         });
       }
 
-      // Start Uniswap v3 / Aerodrome CL NFT discovery concurrently with discovered ERC-20 enrichment
-      const nftPositionsPromise = discoverUniswapV3NftPositions(c.id, cleanAddr, 4).catch(() => []);
+      // Skip Uniswap v3 / Aerodrome CL NFT RPC round-trip when Multicall3 already proved balanceOf === 0 across all managers
+      const hasNftPositions =
+        out.nftManagerCounts === undefined ||
+        Array.from(out.nftManagerCounts.values()).some((count) => count > 0n);
+      const nftPositionsPromise = hasNftPositions
+        ? discoverUniswapV3NftPositions(c.id, cleanAddr, 4).catch(() => [])
+        : Promise.resolve([]);
 
       // Merge real discovered arbitrary ERC-20s with live DexScreener liquidity verification
       // and expanded DeFi protocol auto-probing (Aave v2/v3, ERC-4626, Compound v2/Venus/Benqi, Uni v2/Aero v2 LP)
@@ -951,22 +999,17 @@ export async function scanLiveWallet(
           ...liquidCandidates.filter((item) => !item.isRegistry).map((item) => item.dt),
           ...extraDead,
         ];
-        const simByAddr = new Map<string, { safeToBurn: boolean; reason: string }>();
-        if (simTargets.length > 0) {
-          const simChecks = await Promise.all(
-            simTargets.map((dt) =>
-              simulateBurnTransferOnchain({
+        const simByAddr =
+          simTargets.length > 0
+            ? await simulateBurnTransfersBatchOnchain({
                 chain: c.id,
                 walletAddress: cleanAddr,
-                tokenAddress: dt.address,
-                rawAmount: dt.rawBalance,
+                targets: simTargets.map((dt) => ({
+                  tokenAddress: dt.address,
+                  rawAmount: dt.rawBalance,
+                })),
               })
-            )
-          );
-          simTargets.forEach((dt, idx) => {
-            simByAddr.set(dt.address.toLowerCase(), simChecks[idx]);
-          });
-        }
+            : new Map<string, { safeToBurn: boolean; reason: string }>();
 
         for (const item of liquidCandidates) {
           const sim = simByAddr.get(item.dt.address.toLowerCase());
@@ -1254,9 +1297,7 @@ export async function scanLiveWallet(
         explicitDecimals: a.underlyingDecimals,
         fallbackDecimals: a.decimals,
       });
-      const regEntry = TOKEN_REGISTRY.find(
-        (t) => t.chain === a.chain && t.address.toLowerCase() === a.address.toLowerCase()
-      );
+      const regEntry = TOKEN_REGISTRY_BY_KEY.get(`${a.chain}:${a.address.toLowerCase()}`);
       const pricedFromUnderlying =
         !regEntry ||
         (regEntry.llamaKey &&

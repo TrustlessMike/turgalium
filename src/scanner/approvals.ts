@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from '../lib/http.js';
 import { CCTP_V2_TOKEN_MESSENGER, EVM_CHAINS, TOKEN_REGISTRY } from './chains.js';
 import {
   decodeMulticall3Aggregate3,
@@ -768,8 +769,12 @@ export async function scanStaleErc20Approvals(
   const rpcCall = opts.rpcCall ?? evmJsonRpcCall;
   const rpcUrls = chainCfg.rpcUrls?.length ? chainCfg.rpcUrls : [chainCfg.rpcUrl];
 
+  const chunks: Array<{ offset: number; slice: typeof pairs }> = [];
   for (let offset = 0; offset < pairs.length; offset += chunkSize) {
-    const slice = pairs.slice(offset, offset + chunkSize);
+    chunks.push({ offset, slice: pairs.slice(offset, offset + chunkSize) });
+  }
+
+  const chunkResults = await mapWithConcurrency(chunks, 3, async ({ offset, slice }) => {
     const mcCalldata = encodeMulticall3Aggregate3(
       slice.map(({ token, spender }) => ({
         target: token.address,
@@ -791,7 +796,10 @@ export async function scanStaleErc20Approvals(
       );
     }
 
-    const decoded = decodeMulticall3Aggregate3(resp.result);
+    return { offset, slice, decoded: decodeMulticall3Aggregate3(resp.result) };
+  });
+
+  for (const { offset, slice, decoded } of chunkResults) {
     if (decoded.length < slice.length) {
       warnings.push(
         `Multicall3 returned ${decoded.length}/${slice.length} allowance results in chunk at offset ${offset}.`

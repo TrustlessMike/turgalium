@@ -389,19 +389,25 @@ test('HTTP POST /api/defi/aave-flash-unwind-plan rejects spoofed pools fail-clos
     const body = (await res.json()) as { error: string };
     assert.match(body.error, /No audited/i);
   } finally {
+    srv.closeAllConnections?.();
     await new Promise<void>((r) => srv.close(() => r()));
   }
 });
 
-test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & valid EIP-712 sponsoredUnwind; submitSponsoredFlashUnwind verifies signature and fails closed', async () => {
+test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & valid EIP-712 sponsoredUnwind; submitSponsoredFlashUnwind enforces server-issued intents, gas pricing & fail-closed guards', async () => {
   const { secp256k1 } = await import('@noble/curves/secp256k1');
   const { deriveEvmAddressFromPrivateKey } = await import('../src/relayer/broadcaster.js');
   const {
+    clearSponsoredFlashUnwindIntentsForTest,
     computeSponsoredFlashUnwindDigest,
     FLASH_UNWIND_SELECTORS,
     hashUniversalUnwindParams,
+    LENDING_PROTOCOL_KIND,
+    quoteFlashUnwindSwap,
     submitSponsoredFlashUnwind,
   } = await import('../src/defi/flash-unwind.js');
+
+  clearSponsoredFlashUnwindIntentsForTest();
 
   const userPrivHex = '1111111111111111111111111111111111111111111111111111111111111111';
   const relayerPrivHex = '2222222222222222222222222222222222222222222222222222222222222222';
@@ -451,6 +457,16 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
   assert.equal(plan.nativeGasStatus.nativeBalanceWei, '0');
   assert.ok(plan.sponsoredUnwind, 'sponsoredUnwind payload must be generated');
   assert.ok(BigInt(plan.sponsoredUnwind.maxGasReimbursementRaw) > 0n);
+  // Gas-priced reimbursement must stay strictly bounded (~$0.525 = ~1.05 WMON, never 2% = 33.5 WMON)
+  assert.ok(
+    plan.sponsoredUnwind.maxGasReimbursementUi <= 5,
+    `Expected strictly gas-priced maxGasReimbursementUi <= 5 WMON, got ${plan.sponsoredUnwind.maxGasReimbursementUi}`
+  );
+  // Non-zero on-chain minDebtSurplus floor enforced
+  assert.ok(
+    BigInt(plan.sponsoredUnwind.universalParams.minDebtSurplus) > 0n,
+    'Sponsored unwind must enforce a non-zero on-chain minDebtSurplus floor'
+  );
 
   const sp = plan.sponsoredUnwind;
   // Sign EIP-712 digest with userPrivHex (low-s canonical)
@@ -496,6 +512,103 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
   });
   assert.equal(recomputedDigest.digest, sp.eip712Digest);
 
+  // Fail-closed: ANY client-supplied gasReimbursementRaw (including "0" or over-cap) is rejected
+  await assert.rejects(
+    submitSponsoredFlashUnwind({
+      chain: 'monad',
+      userAddress: signerUser,
+      lendingFamily: 'aave_v3',
+      universalParams: sp.universalParams,
+      maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
+      gasReimbursementRaw: '0',
+      nonce: sp.nonce,
+      signature: sigHex,
+      flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+      relayerPrivateKeyOverride: relayerPrivHex,
+      nowUnixSec: 1_800_000_050,
+    }),
+    /gasReimbursementRaw override is forbidden/i
+  );
+
+  // Fail-closed: lendingKind / lendingFamily mismatch rejected
+  await assert.rejects(
+    submitSponsoredFlashUnwind({
+      chain: 'monad',
+      userAddress: signerUser,
+      lendingFamily: 'aave_v3',
+      universalParams: { ...sp.universalParams, lendingKind: LENDING_PROTOCOL_KIND.MORPHO_BLUE },
+      maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
+      nonce: sp.nonce,
+      signature: sigHex,
+      flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+      relayerPrivateKeyOverride: relayerPrivHex,
+      nowUnixSec: 1_800_000_050,
+    }),
+    /Lending protocol kind mismatch/i
+  );
+
+  // Fail-closed: untrusted flashProvider rejected
+  await assert.rejects(
+    submitSponsoredFlashUnwind({
+      chain: 'monad',
+      userAddress: signerUser,
+      lendingFamily: 'aave_v3',
+      universalParams: { ...sp.universalParams, flashProvider: '0x1111111111111111111111111111111111111111' },
+      maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
+      nonce: sp.nonce,
+      signature: sigHex,
+      flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+      relayerPrivateKeyOverride: relayerPrivHex,
+      nowUnixSec: 1_800_000_050,
+    }),
+    /Untrusted flash provider/i
+  );
+
+  // Fail-closed: malformed raw permit (high-s malleability) rejected
+  await assert.rejects(
+    submitSponsoredFlashUnwind({
+      chain: 'monad',
+      userAddress: signerUser,
+      lendingFamily: 'aave_v3',
+      universalParams: sp.universalParams,
+      permits: [
+        {
+          token: NEVERLAND_NSMON,
+          value: '1000',
+          deadline: sp.deadline,
+          v: 27,
+          r: '0x' + '11'.repeat(32),
+          s: '0x' + 'ff'.repeat(32), // > SECP256K1_HALF_N
+        },
+      ],
+      maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
+      nonce: sp.nonce,
+      signature: sigHex,
+      flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+      relayerPrivateKeyOverride: relayerPrivHex,
+      nowUnixSec: 1_800_000_050,
+    }),
+    /high-s malleability/i
+  );
+
+  // Fail-closed: tampered recipient breaks signature verification
+  await assert.rejects(
+    submitSponsoredFlashUnwind({
+      chain: 'monad',
+      userAddress: signerUser,
+      lendingFamily: 'aave_v3',
+      universalParams: { ...sp.universalParams, recipient: '0x1111111111111111111111111111111111111111' },
+      maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
+      nonce: sp.nonce,
+      signature: sigHex,
+      flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+      relayerPrivateKeyOverride: relayerPrivHex,
+      nowUnixSec: 1_800_000_050,
+    }),
+    /Invalid EIP-712 SponsoredUnwindIntent signature/i
+  );
+
+  // Happy path: server-issued intent succeeds with server-computed gas reimbursement
   let capturedCalldata = '';
   const submitRes = await submitSponsoredFlashUnwind({
     chain: 'monad',
@@ -503,7 +616,6 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
     lendingFamily: 'aave_v3',
     universalParams: sp.universalParams,
     maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
-    gasReimbursementRaw: '1000000000000000000',
     nonce: sp.nonce,
     signature: sigHex,
     flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
@@ -527,12 +639,14 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
 
   assert.equal(submitRes.ok, true);
   assert.equal(submitRes.relayerAddress, relayerAddr);
+  assert.ok(BigInt(submitRes.gasReimbursementRaw) > 0n);
+  assert.ok(BigInt(submitRes.gasReimbursementRaw) <= BigInt(sp.maxGasReimbursementRaw));
   assert.ok(
     capturedCalldata.startsWith(FLASH_UNWIND_SELECTORS.unwindUniversalSponsored),
     `Calldata must start with unwindUniversalSponsored selector ${FLASH_UNWIND_SELECTORS.unwindUniversalSponsored}`
   );
 
-  // Fail-closed: over-cap reimbursement rejected
+  // Fail-closed: replay of consumed digest rejected immediately
   await assert.rejects(
     submitSponsoredFlashUnwind({
       chain: 'monad',
@@ -540,30 +654,81 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
       lendingFamily: 'aave_v3',
       universalParams: sp.universalParams,
       maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
-      gasReimbursementRaw: (BigInt(sp.maxGasReimbursementRaw) + 1n).toString(),
       nonce: sp.nonce,
       signature: sigHex,
       flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
       relayerPrivateKeyOverride: relayerPrivHex,
-      nowUnixSec: 1_800_000_050,
+      nowUnixSec: 1_800_000_051,
     }),
-    /exceeds user-signed maxGasReimbursement/i
+    /already been consumed/i
   );
 
-  // Fail-closed: tampered recipient breaks signature verification
+  // Fail-closed: unissued / cleared intent rejected even with a valid signature
+  clearSponsoredFlashUnwindIntentsForTest();
   await assert.rejects(
     submitSponsoredFlashUnwind({
       chain: 'monad',
       userAddress: signerUser,
       lendingFamily: 'aave_v3',
-      universalParams: { ...sp.universalParams, recipient: '0x1111111111111111111111111111111111111111' },
+      universalParams: sp.universalParams,
       maxGasReimbursementRaw: sp.maxGasReimbursementRaw,
       nonce: sp.nonce,
       signature: sigHex,
       flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
       relayerPrivateKeyOverride: relayerPrivHex,
-      nowUnixSec: 1_800_000_050,
+      nowUnixSec: 1_800_000_052,
     }),
-    /Invalid EIP-712 SponsoredUnwindIntent signature/i
+    /Unknown or unissued sponsored unwind intent digest/i
   );
+
+  // Exact buffered approval (never MAX_UINT256) on unapproved aTokens
+  const unapprovedPlan = await buildAaveFlashUnwindPlan({
+    chain: 'monad',
+    poolAddress: NEVERLAND_POOL,
+    userAddress: signerUser,
+    flashUnwindContractOverride: DEPLOYED_FLASH_CONTRACT,
+    nowUnixSec: 1_800_000_000,
+    positionInspectorFn: async () => ({ ...MOCK_NEVERLAND_POSITION, userAddress: signerUser }),
+    swapQuoterFn: async () => ({
+      provider: 'kyberswap',
+      router: CANONICAL_FLASH_SWAP_ROUTERS.kyberswapV2,
+      tokenIn: MONAD_SMON,
+      tokenInSymbol: 'sMON',
+      tokenOut: MONAD_WMON,
+      tokenOutSymbol: 'WMON',
+      amountInRaw: 75_000n * 10n ** 18n,
+      amountInUi: 75_000,
+      expectedOutRaw: 84_542n * 10n ** 18n,
+      expectedOutUi: 84_542,
+      minAmountOutRaw: 83_696n * 10n ** 18n,
+      minAmountOutUi: 83_696,
+      callData: '0xe21fd0e900000001',
+    }),
+  });
+  const approveTx = unapprovedPlan.transactions.find((t) => t.stepId === 'approve_atoken_smon');
+  assert.ok(approveTx, 'approve_atoken_smon tx must exist');
+  assert.ok(
+    !approveTx.data.toLowerCase().endsWith('f'.repeat(64)),
+    'aToken approval must use exact buffered balance, never unlimited MAX_UINT256'
+  );
+
+  // URL injection rejected fail-closed in quoteFlashUnwindSwap
+  let fetched = false;
+  const injectedQuote = await quoteFlashUnwindSwap({
+    chain: 'monad',
+    tokenIn: `${MONAD_SMON}&fee=100`,
+    tokenInSymbol: 'sMON',
+    tokenInDecimals: 18,
+    tokenOut: MONAD_WMON,
+    tokenOutSymbol: 'WMON',
+    tokenOutDecimals: 18,
+    amountInRaw: 1_000n * 10n ** 18n,
+    executorAddress: DEPLOYED_FLASH_CONTRACT,
+    fetchFn: (async () => {
+      fetched = true;
+      return new Response('{}');
+    }) as typeof fetch,
+  });
+  assert.equal(injectedQuote, null);
+  assert.equal(fetched, false, 'Invalid address must be rejected before outbound HTTP fetch');
 });

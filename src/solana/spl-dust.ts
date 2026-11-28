@@ -16,6 +16,7 @@ import {
   SOLANA_EMPTY_ATA_RENT_SOL,
   SOLANA_MAX_PACKET_BYTES,
 } from '../bridge/solana-rent.js';
+import { mapWithConcurrency } from '../lib/http.js';
 import { redactRpcUrl } from '../scanner/rpc.js';
 import {
   JUPITER_SWAP_LITE_BASE,
@@ -1660,7 +1661,16 @@ export async function buildSolanaSplDustSweepPlan(
   const items: SolanaSplDustSweepItem[] = [];
   const skipped: SolanaSplDustSkippedItem[] = [];
 
-  for (const tok of candidates) {
+  type DustWorkerOutcome =
+    | { ok: true; item: SolanaSplDustSweepItem }
+    | { ok: false; fatal?: unknown; skipped?: SolanaSplDustSkippedItem };
+
+  let fatalError: unknown = null;
+  const outcomes = await mapWithConcurrency<
+    (typeof candidates)[number],
+    DustWorkerOutcome | null
+  >(candidates, 4, async (tok) => {
+    if (fatalError) return null;
     try {
       const item = await quoteAndBuildDustItem(ownerClean, tok, target, {
         maxDustUsd,
@@ -1673,23 +1683,40 @@ export async function buildSolanaSplDustSweepPlan(
         jupiterApiKey: params.jupiterApiKey,
         timeoutMs,
       });
-      items.push(item);
-      if (item.warnings.length > 0) {
-        warnings.push(...item.warnings);
-      }
+      return { ok: true, item };
     } catch (err) {
       // Fail closed immediately on upstream tampering (feePayer/mint/amount mismatch, malformed tx)
       // or Jupiter transport outage.
       if (err instanceof UpstreamTamperingError || err instanceof UpstreamTransportError) {
-        throw err;
+        if (!fatalError) fatalError = err;
+        return { ok: false, fatal: err };
       }
       const reason = err instanceof Error ? err.message : String(err);
-      skipped.push({
-        tokenAccount: tok.tokenAccount,
-        mint: tok.mint,
-        symbol: tok.symbol,
-        reason,
-      });
+      return {
+        ok: false,
+        skipped: {
+          tokenAccount: tok.tokenAccount,
+          mint: tok.mint,
+          symbol: tok.symbol,
+          reason,
+        },
+      };
+    }
+  });
+
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.ok) {
+      items.push(outcome.item);
+      if (outcome.item.warnings.length > 0) {
+        warnings.push(...outcome.item.warnings);
+      }
+    } else if (outcome.skipped) {
+      skipped.push(outcome.skipped);
     }
   }
 

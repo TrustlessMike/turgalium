@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import {
   checkQuoteHaircutPass,
   deriveNonEvmCctpRecipientBytes32,
-  evaluateNonEvmGaslessBreakEven,
   fetchWithRetry,
   filterChainSweepableAssets,
   getNonEvmFeeRecipient,
@@ -23,6 +22,16 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  unitsToUi,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 const APTOS_REST_URLS = [
   process.env.APTOS_RPC_URL?.trim(),
@@ -209,16 +218,6 @@ async function aptosView<T>(payload: Record<string, unknown>, timeoutMs = 3500):
     if (res && res.ok) return (await res.json()) as T;
   }
   return null;
-}
-
-function unitsToUi(raw: string, decimals: number): number {
-  try {
-    const v = BigInt(raw);
-    const d = 10n ** BigInt(decimals);
-    return Number(v / d) + Number(v % d) / Number(d);
-  } catch {
-    return Number(raw) / 10 ** decimals;
-  }
 }
 
 export async function prepareAptosDirectBatch(
@@ -716,56 +715,13 @@ export const aptosAdapter: ChainFamilyAdapter = {
   },
 
   async buildGaslessIntent(params): Promise<UniversalGaslessIntent> {
-    const chainAssets = filterChainSweepableAssets('aptos', params.assets);
-    const grossUsd = Number(chainAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     // Canonical SPL USDC ATA PDA (fixes CRIT-03 for Aptos CCTP Domain 9 -> Solana Domain 5!)
     const mintRecipientBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
     const feePayerAddress =
       getNonEvmFeeRecipient('aptos') ||
       '0x00000000000000000000000000000000000000000000000000000000000051f0';
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const sponsoredGasEstUsd = 0.01;
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.985 * 1_000_000)).toString();
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
 
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const signPayload = {
-      transactionType: 'FeePayerRawTransaction',
-      sender: params.userAddress,
-      fee_payer_address: feePayerAddress,
-      max_gas_amount: '25000',
-      gas_unit_price: '100',
-      expiration_timestamp_secs: String(deadline),
-      payload: {
-        type: 'entry_function_payload',
-        function: `${feePayerAddress}::turgalium_sweep_router::atomic_sweep_and_bridge`,
-        type_arguments: [],
-        arguments: [
-          chainAssets.map((a) => a.address),
-          chainAssets.map((a) => a.rawBalance),
-          mintRecipientBytes32,
-          SOLANA_CCTP_DOMAIN,
-          feeCfg.feeBps,
-          minNetUsdcOut,
-        ],
-      },
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_aptos_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'aptos',
       mode: 'aptos_fee_payer_raw_tx',
       chain: 'aptos',
@@ -774,49 +730,50 @@ export const aptosAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
-      sponsoredGasEstUsd,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
+      sponsoredGasEstUsd: 0.01,
+      slippageFactor: 0.985,
       gasSponsorshipMechanism: 'Aptos Native Fee Payer Transaction (FeePayerRawTransaction)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
       feeRecipient: getNonEvmFeeRecipient('aptos'),
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: chainAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
       relayerConfigured: Boolean(process.env.TURGALIUM_APTOS_FEE_PAYER_KEY?.trim()),
-      sponsorEligible: breakEven.eligible,
-      sponsorRejectionReason: breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `1 Petra/Phantom signature signs a Move FeePayerRawTransaction ($0 user APT gas) routing ${chainAssets.length} asset(s) via Circle CCTP Domain 9 → Solana USDC ATA PDA.`,
-    };
+      buildSignPayload: ({ chainAssets, feeCfg, minNetUsdcOut, deadline }) => ({
+        signPayload: {
+          transactionType: 'FeePayerRawTransaction',
+          sender: params.userAddress,
+          fee_payer_address: feePayerAddress,
+          max_gas_amount: '25000',
+          gas_unit_price: '100',
+          expiration_timestamp_secs: String(deadline),
+          payload: {
+            type: 'entry_function_payload',
+            function: `${feePayerAddress}::turgalium_sweep_router::atomic_sweep_and_bridge`,
+            type_arguments: [],
+            arguments: [
+              chainAssets.map((a) => a.address),
+              chainAssets.map((a) => a.rawBalance),
+              mintRecipientBytes32,
+              SOLANA_CCTP_DOMAIN,
+              feeCfg.feeBps,
+              minNetUsdcOut,
+            ],
+          },
+        },
+        explanation: `1 Petra/Phantom signature signs a Move FeePayerRawTransaction ($0 user APT gas) routing ${chainAssets.length} asset(s) via Circle CCTP Domain 9 → Solana USDC ATA PDA.`,
+      }),
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = aptosAdapter.matchesAddress(cleanAddr);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'cctp_ata'
+    );
 
     const sweepable = filterChainSweepableAssets('aptos', params.assets);
-    const grossUsd = Number(sweepable.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const outputAsset = params.outputAsset ?? 'USDC';
 
     const [ledger, aptFaRes, aptCoinRes, usdcFaRes, solSnap, priceMap] = await Promise.all([
@@ -857,10 +814,12 @@ export const aptosAdapter: ChainFamilyAdapter = {
     const nativeBalanceUsd = Number((nativeBalanceUi * nativePriceUsd).toFixed(2));
     const estimatedGasUsd = 0.01;
     const hasEnoughNativeGas = nativeBalanceUi >= 0.05;
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.985).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: sweepable,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.985,
+    });
     const rpcReachable = blockNumber > 0;
 
     // Fail-closed live balance verification for APT & Native FA USDC
@@ -1011,35 +970,15 @@ export const aptosAdapter: ChainFamilyAdapter = {
       ? 'Aptos REST /v1/transactions/simulate unreachable; transaction was not simulated.'
       : 'High-level Aptos intent pre-flight only: /v1/transactions/simulate requires a signed/unsigned UserTransaction payload with account public key.';
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'aptos',
-            blockNumber,
-            userAddress: cleanAddr,
-            expectedBytes32,
-            simulatedLive,
-            outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_aptos_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'aptos',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: 'aptos',
       chainId: 1,
       chainName: 'Aptos',
       blockNumber,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid,
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -1050,30 +989,14 @@ export const aptosAdapter: ChainFamilyAdapter = {
       simulationEndpoint: '/v1/transactions/simulate',
       simulatedLive,
       simulationNote,
-      outflows: sweepable.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: 'move_sweep_router_5_to_10_pct',
-      },
+      sweepable,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: 'move_sweep_router_5_to_10_pct',
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks: [
         {
           stepId: 'aptos_simulate_tx',
@@ -1122,7 +1045,16 @@ export const aptosAdapter: ChainFamilyAdapter = {
       ],
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'aptos',
+        blockNumber,
+        userAddress: cleanAddr,
+        expectedBytes32,
+        simulatedLive,
+        outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -1139,14 +1071,9 @@ export const aptosAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep:
-          'Sponsored relayer submission is not enabled for Aptos (requires server-issued intent verification and Aptos Ed25519 BCS signature validation). Use Direct Mode (Petra/Phantom) for immediate CCTP Domain 9 wallet broadcast.',
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        'Sponsored relayer submission is not enabled for Aptos (requires server-issued intent verification and Aptos Ed25519 BCS signature validation). Use Direct Mode (Petra/Phantom) for immediate CCTP Domain 9 wallet broadcast.'
+      );
     }
 
     if (params.txHash) {
@@ -1159,68 +1086,37 @@ export const aptosAdapter: ChainFamilyAdapter = {
 
       const found = Boolean(txInfo);
       const succeeded = txInfo?.success === true;
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
 
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
-      const proofDigestSha256 =
-        '0x' +
-        crypto
-          .createHash('sha256')
-          .update(JSON.stringify({ family: 'aptos', txHash: params.txHash, succeeded, solanaDeltaProof }))
-          .digest('hex');
-
-      out.proof = {
-        verified: Boolean(succeeded && positiveSolanaDelta),
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'aptos',
-        proofDigestSha256,
-        verifiedAt: new Date().toISOString(),
         chain: 'aptos',
         chainName: 'Aptos',
         txHash: params.txHash,
         explorerUrl: `https://explorer.aptoslabs.com/txn/${params.txHash}?network=mainnet`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txInfo?.version ? Number(txInfo.version) : undefined,
-          gasUsed: txInfo?.gas_used,
-          nativeSymbol: 'APT',
-        },
-        decodedTransfers: [],
+        found,
+        succeeded,
+        blockOrHeight: txInfo?.version ? Number(txInfo.version) : undefined,
+        gasUsed: txInfo?.gas_used,
+        nativeSymbol: 'APT',
         bridgeProof: {
           provider: 'Circle CCTP (Aptos Domain 9 → Solana USDC ATA)',
           status: positiveSolanaDelta ? 'success' : succeeded ? 'attesting_cctp' : found ? 'failed' : 'pending',
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? 'Aptos transaction not yet indexed.'
           : succeeded
           ? `Verified on Aptos version #${txInfo?.version ?? '—'} · Circle CCTP → Solana tracked.`
           : 'Aptos transaction aborted.',
-      };
+        digestPayload: { family: 'aptos', txHash: params.txHash, succeeded, solanaDeltaProof },
+      });
     }
 
     return out;

@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import { solanaAddressToBytes32 } from '../bridge/cctp.js';
 import {
   checkQuoteHaircutPass,
-  evaluateNonEvmGaslessBreakEven,
   filterChainSweepableAssets,
   getNonEvmFeeRecipient,
   LIFI_TRON_CHAIN_ID,
@@ -11,6 +10,7 @@ import {
   RELAY_TRON_CHAIN_ID,
   RELAY_TRON_NATIVE_CURRENCY,
 } from '../execution/non-evm-converter.js';
+import { fetchWithTimeout, mapWithConcurrency } from '../lib/http.js';
 import { getProtocolFeeConfig } from '../scanner/chains.js';
 import { fetchSolanaWalletBalances } from '../scanner/discovery.js';
 import { fetchLiveUsdPrices } from '../scanner/prices.js';
@@ -25,6 +25,16 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  unitsToUi,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 const TRONGRID_BASE = 'https://api.trongrid.io';
 
@@ -99,34 +109,24 @@ export const TRON_FAMILY_META: ChainFamilyMeta = {
 
 async function tronFetch<T>(path: string, init?: RequestInit, timeoutMs = 4200): Promise<T | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const headers: Record<string, string> = { Accept: 'application/json' };
     if (process.env.TRONGRID_API_KEY?.trim()) {
       headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY.trim();
     }
     if (init?.body) headers['Content-Type'] = 'application/json';
-    const res = await fetch(`${TRONGRID_BASE}${path}`, {
-      ...init,
-      headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(
+      `${TRONGRID_BASE}${path}`,
+      {
+        ...init,
+        headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
+      },
+      timeoutMs
+    );
     if (res.ok) return (await res.json()) as T;
   } catch {
     // caller handles fallback
   }
   return null;
-}
-
-function unitsToUi(raw: string, decimals: number): number {
-  try {
-    const v = BigInt(raw);
-    const d = 10n ** BigInt(decimals);
-    return Number(v / d) + Number(v % d) / Number(d);
-  } catch {
-    return Number(raw) / 10 ** decimals;
-  }
 }
 
 export const tronAdapter: ChainFamilyAdapter = {
@@ -407,11 +407,9 @@ export const tronAdapter: ChainFamilyAdapter = {
     let maxSeconds = 30;
     let liveExecutable = false;
 
-    for (const asset of sweepable) {
+    const quotedAssets = await mapWithConcurrency(sweepable, 4, async (asset) => {
       const originCurrency =
         asset.address === 'native' ? RELAY_TRON_NATIVE_CURRENCY : asset.address;
-
-      // 1. Primary: Live Relay Tron TVM quote (returns ready-to-sign approve + deposit TVM contract calls!)
       const relayQuote =
         params.bridgePreference !== 'lifi'
           ? await quoteRelayNonEvm({
@@ -424,7 +422,19 @@ export const tronAdapter: ChainFamilyAdapter = {
               protocolFeeBps: feeCfg.feeBps,
             })
           : null;
+      if (relayQuote) return { asset, relayQuote, lifiQuote: null };
+      const lifiQuote = await quoteLifiNonEvm({
+        fromChainId: LIFI_TRON_CHAIN_ID,
+        fromToken: asset.address === 'native' ? 'TRX' : asset.address,
+        fromAmount: asset.rawBalance,
+        fromAddress: params.userAddress,
+        solanaDestination: params.solanaDestination,
+        outputAsset,
+      });
+      return { asset, relayQuote: null, lifiQuote };
+    });
 
+    for (const { asset, relayQuote, lifiQuote } of quotedAssets) {
       if (relayQuote) {
         const haircut = checkQuoteHaircutPass({
           grossUsd: asset.grossUsd,
@@ -465,16 +475,6 @@ export const tronAdapter: ChainFamilyAdapter = {
         });
         continue;
       }
-
-      // 2. Fallback: Live LI.FI TVM quote
-      const lifiQuote = await quoteLifiNonEvm({
-        fromChainId: LIFI_TRON_CHAIN_ID,
-        fromToken: asset.address === 'native' ? 'TRX' : asset.address,
-        fromAmount: asset.rawBalance,
-        fromAddress: params.userAddress,
-        solanaDestination: params.solanaDestination,
-        outputAsset,
-      });
 
       if (lifiQuote) {
         const haircut = checkQuoteHaircutPass({
@@ -561,59 +561,13 @@ export const tronAdapter: ChainFamilyAdapter = {
   },
 
   async buildGaslessIntent(params): Promise<UniversalGaslessIntent> {
-    const chainAssets = filterChainSweepableAssets('tron', params.assets);
-    const grossUsd = Number(chainAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
+    const chainAssetsCount = filterChainSweepableAssets('tron', params.assets).length;
     const mintRecipientBytes32 = solanaAddressToBytes32(params.solanaDestination);
     const tronRouter =
       getNonEvmFeeRecipient('tron') || 'TTurgaliumTronRouterEnergyDelegat000';
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const sponsoredGasEstUsd = Number(Math.max(0.35, chainAssets.length * 0.35).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.98 * 1_000_000)).toString();
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
+    const sponsoredGasEstUsd = Number(Math.max(0.35, chainAssetsCount * 0.35).toFixed(2));
 
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const signPayload = {
-      standard: 'TIP-712',
-      domain: { name: 'TurgaliumTronRouter', version: '1', chainId: '0x2b6653dc', verifyingContract: tronRouter },
-      relayerPreStep: {
-        contractType: 'DelegateResourceContract',
-        resources: ['ENERGY', 'BANDWIDTH'],
-        resource: 'ENERGY',
-        receiverAddress: params.userAddress,
-        energyAmount: 130_000 * Math.max(1, chainAssets.length),
-        bandwidthAmount: 500 * Math.max(1, chainAssets.length),
-        ensureAccountActivated: true,
-        lock: false,
-      },
-      gasFreeNote:
-        'TRC-20 USDT does not implement EIP-2612 permit(); relayer delegates both ENERGY & BANDWIDTH (and activates account if needed) so user signs normal TVM tx with $0 TRX, or routes via GasFree smart wallet.',
-      message: {
-        owner: params.userAddress,
-        tokens: chainAssets.map((a) => ({ token: a.address, amount: a.rawBalance })),
-        solanaRecipient: mintRecipientBytes32,
-        bridgeProvider: 'Relay / Allbridge Core / LI.FI',
-        feeBps: feeCfg.feeBps,
-        minNetUsdcOut,
-        nonce,
-        deadline,
-      },
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_tron_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'tron',
       mode: 'tron_energy_delegated_tip712',
       chain: 'tron',
@@ -622,49 +576,55 @@ export const tronAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
       sponsoredGasEstUsd,
+      slippageFactor: 0.98,
       gasSponsorshipMechanism: 'Tron Dual Energy + Bandwidth Delegation (DelegateResourceContract) or GasFree ($0 TRX)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
       feeRecipient: getNonEvmFeeRecipient('tron'),
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: chainAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
       relayerConfigured: Boolean(process.env.TURGALIUM_TRON_RELAYER_KEY?.trim()),
-      sponsorEligible: breakEven.eligible,
-      sponsorRejectionReason: breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `Relayer delegates both ENERGY & BANDWIDTH via DelegateResourceContract (plus account activation if needed) so TronLink sweeps trapped TRC-20 USDT with $0 TRX → Relay/Allbridge → Solana.`,
-    };
+      buildSignPayload: ({ chainAssets, feeCfg, minNetUsdcOut, deadline, nonce }) => ({
+        signPayload: {
+          standard: 'TIP-712',
+          domain: { name: 'TurgaliumTronRouter', version: '1', chainId: '0x2b6653dc', verifyingContract: tronRouter },
+          relayerPreStep: {
+            contractType: 'DelegateResourceContract',
+            resources: ['ENERGY', 'BANDWIDTH'],
+            resource: 'ENERGY',
+            receiverAddress: params.userAddress,
+            energyAmount: 130_000 * Math.max(1, chainAssets.length),
+            bandwidthAmount: 500 * Math.max(1, chainAssets.length),
+            ensureAccountActivated: true,
+            lock: false,
+          },
+          gasFreeNote:
+            'TRC-20 USDT does not implement EIP-2612 permit(); relayer delegates both ENERGY & BANDWIDTH (and activates account if needed) so user signs normal TVM tx with $0 TRX, or routes via GasFree smart wallet.',
+          message: {
+            owner: params.userAddress,
+            tokens: chainAssets.map((a) => ({ token: a.address, amount: a.rawBalance })),
+            solanaRecipient: mintRecipientBytes32,
+            bridgeProvider: 'Relay / Allbridge Core / LI.FI',
+            feeBps: feeCfg.feeBps,
+            minNetUsdcOut,
+            nonce,
+            deadline,
+          },
+        },
+        explanation: `Relayer delegates both ENERGY & BANDWIDTH via DelegateResourceContract (plus account activation if needed) so TronLink sweeps trapped TRC-20 USDT with $0 TRX → Relay/Allbridge → Solana.`,
+      }),
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = tronAdapter.matchesAddress(cleanAddr);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = solanaAddressToBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'raw_pubkey'
+    );
 
     const sweepable = filterChainSweepableAssets('tron', params.assets);
-    const grossUsd = Number(sweepable.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const outputAsset = params.outputAsset ?? 'USDC';
 
     const [acctRes, nowBlock, resources, solSnap, priceMap] = await Promise.all([
@@ -723,10 +683,12 @@ export const tronAdapter: ChainFamilyAdapter = {
       Math.max(0, Number(resources?.NetLimit ?? 0) - Number(resources?.NetUsed ?? 0));
     const estimatedGasUsd = Number(Math.max(0.35, sweepable.length * 0.35).toFixed(2));
     const hasEnoughNativeGas = (availEnergy >= 65_000 && availBandwidth >= 350) || nativeBalanceUi >= 15;
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.98).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: sweepable,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.98,
+    });
     const tronReachable = blockNumber > 0;
 
     // Fail-closed live TRX & TRC-20 balance check
@@ -780,8 +742,6 @@ export const tronAdapter: ChainFamilyAdapter = {
 
     if (triggerPayload && userAddressValid && solanaRecipientValid && !insufficientBalanceDetail) {
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4200);
         const headers: Record<string, string> = {
           'Content-Type': 'application/json',
           Accept: 'application/json',
@@ -789,17 +749,19 @@ export const tronAdapter: ChainFamilyAdapter = {
         if (process.env.TRONGRID_API_KEY?.trim()) {
           headers['TRON-PRO-API-KEY'] = process.env.TRONGRID_API_KEY.trim();
         }
-        const res = await fetch(`${TRONGRID_BASE}/wallet/triggerconstantcontract`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            owner_address: cleanAddr,
-            visible: true,
-            ...triggerPayload,
-          }),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
+        const res = await fetchWithTimeout(
+          `${TRONGRID_BASE}/wallet/triggerconstantcontract`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              owner_address: cleanAddr,
+              visible: true,
+              ...triggerPayload,
+            }),
+          },
+          4200
+        );
         const json = (await res.json().catch(() => ({}))) as {
           result?: { result?: boolean; code?: string; message?: string };
           energy_used?: number;
@@ -883,35 +845,15 @@ export const tronAdapter: ChainFamilyAdapter = {
       ? 'TronGrid /wallet/triggerconstantcontract unreachable; TVM call was not simulated.'
       : 'High-level Tron intent pre-flight only: /wallet/triggerconstantcontract requires target contract_address, function_selector, and parameter.';
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'tron',
-            blockNumber,
-            userAddress: cleanAddr,
-            expectedBytes32,
-            simulatedLive,
-            outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_tron_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'tron',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: 'tron',
       chainId: '0x2b6653dc',
       chainName: 'Tron',
       blockNumber,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid,
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -922,30 +864,14 @@ export const tronAdapter: ChainFamilyAdapter = {
       simulationEndpoint: '/wallet/getaccountresource + /wallet/triggerconstantcontract',
       simulatedLive,
       simulationNote,
-      outflows: sweepable.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: 'tron_router_fee_5_to_10_pct',
-      },
+      sweepable,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: 'tron_router_fee_5_to_10_pct',
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks: [
         {
           stepId: 'tron_triggerconstantcontract',
@@ -994,7 +920,16 @@ export const tronAdapter: ChainFamilyAdapter = {
       ],
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'tron',
+        blockNumber,
+        userAddress: cleanAddr,
+        expectedBytes32,
+        simulatedLive,
+        outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -1011,14 +946,9 @@ export const tronAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep:
-          'Sponsored relayer submission is not enabled for Tron (requires server-issued intent verification and TVM secp256k1 signature validation). Use Direct Mode (TronLink) to sign and broadcast directly from your wallet.',
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        'Sponsored relayer submission is not enabled for Tron (requires server-issued intent verification and TVM secp256k1 signature validation). Use Direct Mode (TronLink) to sign and broadcast directly from your wallet.'
+      );
     }
 
     if (params.txHash) {
@@ -1047,68 +977,39 @@ export const tronAdapter: ChainFamilyAdapter = {
       const retFailed = Boolean(contractRet && contractRet !== 'SUCCESS');
       const succeeded = found && !topFailed && !receiptFailed && !retFailed;
 
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
 
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
-      out.proof = {
-        verified: Boolean(succeeded && positiveSolanaDelta),
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'tron',
-        proofDigestSha256:
-          '0x' +
-          crypto
-            .createHash('sha256')
-            .update(JSON.stringify({ family: 'tron', txHash: params.txHash, succeeded, solanaDeltaProof }))
-            .digest('hex'),
-        verifiedAt: new Date().toISOString(),
         chain: 'tron',
         chainName: 'Tron',
         txHash: params.txHash,
         explorerUrl: `https://tronscan.org/#/transaction/${params.txHash}`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txInfo?.blockNumber,
-          gasUsed: txInfo?.receipt?.energy_usage_total
-            ? `${txInfo.receipt.energy_usage_total} energy`
-            : undefined,
-          nativeSymbol: 'TRX',
-        },
-        decodedTransfers: [],
+        found,
+        succeeded,
+        blockOrHeight: txInfo?.blockNumber,
+        gasUsed: txInfo?.receipt?.energy_usage_total
+          ? `${txInfo.receipt.energy_usage_total} energy`
+          : undefined,
+        nativeSymbol: 'TRX',
         bridgeProof: {
           provider: params.provider === 'relay' ? 'Relay (Tron → Solana)' : 'Relay / LI.FI / Allbridge → Solana',
           status: positiveSolanaDelta ? 'success' : succeeded ? 'relaying' : found ? 'failed' : 'pending',
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? 'Tron transaction not yet indexed on TronGrid.'
           : succeeded
           ? `Verified on Tron block #${txInfo?.blockNumber ?? '—'} · Solana settlement tracked.`
           : `Tron transaction failed (${txInfo?.receipt?.result || contractRet || txInfo?.result || 'REVERT'}).`,
-      };
+        digestPayload: { family: 'tron', txHash: params.txHash, succeeded, solanaDeltaProof },
+      });
     }
 
     return out;

@@ -155,6 +155,7 @@ const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvw
 const BASE58_MAP = new Map(Array.from(BASE58_ALPHABET).map((ch, i) => [ch, BigInt(i)]));
 const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 const ZERO_EVM_ADDR = '0x0000000000000000000000000000000000000000';
+const SENTINEL_PLACEHOLDER_EVM_ADDR = '0x00000000000000000000000000000000000051f0';
 const ZERO_BYTES32 = '0x' + '00'.repeat(32);
 
 export function solanaBase58ToBytes32Hex(addr) {
@@ -298,6 +299,15 @@ const JUPITER_FLOW_ALLOWED_PROGRAMS = new Set([
   SOLANA_MEMO_V1_PROGRAM_STR,
   SOLANA_MEMO_V2_PROGRAM_STR,
 ]);
+
+const RELAY_DEPOSITORY_SOLANA_PROGRAM_STR = '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2';
+const RELAY_GAS_REFUEL_ALLOWED_PROGRAMS = new Set([
+  SOLANA_SYSTEM_PROGRAM_STR,
+  SOLANA_COMPUTE_BUDGET_PROGRAM_STR,
+  RELAY_DEPOSITORY_SOLANA_PROGRAM_STR,
+]);
+const DEFAULT_MAX_RELAY_REFUEL_LAMPORTS = 500_000_000n; // 0.5 SOL default ceiling
+const HARD_MAX_RELAY_REFUEL_LAMPORTS = 2_000_000_000n; // 2.0 SOL absolute ceiling
 
 let cachedNodeSolanaWeb3 = null;
 
@@ -616,11 +626,14 @@ export function preloadWalletSdks() {
 }
 
 export async function loadWalletConnectorConfig() {
+  let configDeclaredPaymaster = false;
   try {
     const res = await fetch('/api/config');
     if (res.ok) {
       const data = await res.json();
       if (data && typeof data === 'object') {
+        configDeclaredPaymaster =
+          Object.hasOwn(data, 'paymasterUrl') || Object.hasOwn(data, 'paymasterUrls');
         walletSdkConfig = {
           ...walletSdkConfig,
           ...data,
@@ -634,7 +647,7 @@ export async function loadWalletConnectorConfig() {
   } catch {
     // keep defaults
   }
-  if (!walletSdkConfig.paymasterUrl && !walletSdkConfig.paymasterUrls) {
+  if (!configDeclaredPaymaster && !walletSdkConfig.paymasterUrl && !walletSdkConfig.paymasterUrls) {
     try {
       const healthRes = await fetch('/api/health');
       if (healthRes.ok) {
@@ -1508,6 +1521,46 @@ export async function signGaslessTypedData(typedData, chainId, opts = {}) {
       );
     }
     await ensureEvmChain(targetId);
+  }
+
+  const rawVerifyingContract = parsed?.domain?.verifyingContract;
+  if (rawVerifyingContract !== undefined && rawVerifyingContract !== null && rawVerifyingContract !== '') {
+    const vc = String(rawVerifyingContract).trim();
+    if (
+      !EVM_ADDR_RE.test(vc) ||
+      vc.toLowerCase() === ZERO_EVM_ADDR ||
+      vc.toLowerCase() === SENTINEL_PLACEHOLDER_EVM_ADDR
+    ) {
+      throw new Error(`Pre-sign check failed: invalid EIP-712 domain.verifyingContract (${vc}).`);
+    }
+  }
+  if (opts?.expectedVerifyingContract) {
+    const expectedVc = assertValidEvmAddress(opts.expectedVerifyingContract, 'expectedVerifyingContract');
+    const actualVc = String(rawVerifyingContract || '').trim();
+    if (!EVM_ADDR_RE.test(actualVc) || actualVc.toLowerCase() !== expectedVc.toLowerCase()) {
+      throw new Error(
+        `Pre-sign check failed: EIP-712 verifyingContract (${actualVc || 'missing'}) !== expected (${expectedVc}).`
+      );
+    }
+  }
+  if (opts?.primaryType && String(parsed?.primaryType || '') !== String(opts.primaryType)) {
+    throw new Error(
+      `Pre-sign check failed: EIP-712 primaryType (${parsed?.primaryType || 'missing'}) !== expected (${opts.primaryType}).`
+    );
+  }
+  if (opts?.expectedRecipient) {
+    const expectedRecip = assertValidEvmAddress(opts.expectedRecipient, 'expectedRecipient').toLowerCase();
+    const msgObj = parsed?.message && typeof parsed.message === 'object' ? parsed.message : null;
+    const candidateRecip = msgObj?.recipient ?? msgObj?.user ?? msgObj?.owner ?? null;
+    if (
+      typeof candidateRecip !== 'string' ||
+      !EVM_ADDR_RE.test(candidateRecip.trim()) ||
+      candidateRecip.trim().toLowerCase() !== expectedRecip
+    ) {
+      throw new Error(
+        `Pre-sign check failed: EIP-712 message recipient/user/owner (${candidateRecip || 'missing'}) does not match expected recipient.`
+      );
+    }
   }
 
   const witnessRecipient =
@@ -2388,7 +2441,14 @@ async function deserializeAndInspectSolanaTx(txBytes, { allowLegacyFallback = fa
 
 function validateDeserializedSolanaTx(
   inspected,
-  { connectedAddress, expectedFeePayer = null, flow = null, allowedProgramIds = null, expectedRecipientAta = null } = {}
+  {
+    connectedAddress,
+    expectedFeePayer = null,
+    flow = null,
+    allowedProgramIds = null,
+    expectedRecipientAta = null,
+    maxLamports = null,
+  } = {}
 ) {
   if (!inspected?.feePayer) {
     throw new Error('Pre-sign check failed: deserialized Solana transaction is missing a fee payer.');
@@ -2639,6 +2699,76 @@ function validateDeserializedSolanaTx(
     if (!hasAllowedExecutionProgram) {
       throw new Error(
         `Pre-sign check failed: ${flow} transaction contains no allowlisted Jupiter or protocol execution instruction.`
+      );
+    }
+  } else if (flow === 'relay_gas_refuel') {
+    if (inspected.addressTableLookups.length !== 0) {
+      throw new Error(
+        'Pre-sign check failed: relay_gas_refuel transaction must not use Address Lookup Tables (ALTs).'
+      );
+    }
+    let hasRelayDepository = false;
+    let totalTransferLamports = 0n;
+    for (const ix of inspected.compiledInstructions) {
+      if (!RELAY_GAS_REFUEL_ALLOWED_PROGRAMS.has(ix.programId)) {
+        throw new Error(
+          `Pre-sign check failed: relay_gas_refuel transaction invokes disallowed program ${ix.programId}.`
+        );
+      }
+      if (ix.programId === RELAY_DEPOSITORY_SOLANA_PROGRAM_STR) {
+        hasRelayDepository = true;
+      }
+      if (ix.programId === SOLANA_SYSTEM_PROGRAM_STR) {
+        if (!ix.data || ix.data.length < 12) {
+          throw new Error(
+            'Pre-sign check failed: malformed SystemProgram instruction in relay_gas_refuel transaction.'
+          );
+        }
+        const sysOpcode =
+          (ix.data[0] | (ix.data[1] << 8) | (ix.data[2] << 16) | (ix.data[3] << 24)) >>> 0;
+        if (sysOpcode !== 2) {
+          throw new Error(
+            `Pre-sign check failed: blocked disallowed SystemProgram instruction (opcode ${sysOpcode}) in relay_gas_refuel transaction.`
+          );
+        }
+        if (ix.accountKeyIndexes.length < 2) {
+          throw new Error(
+            'Pre-sign check failed: SystemProgram.transfer in relay_gas_refuel is missing required accounts.'
+          );
+        }
+        const fromKey = inspected.staticKeys[ix.accountKeyIndexes[0]];
+        const destKey = inspected.staticKeys[ix.accountKeyIndexes[1]];
+        if (fromKey !== connectedAddress || !destKey) {
+          throw new Error(
+            'Pre-sign check failed: SystemProgram.transfer source must match connected Solana wallet in relay_gas_refuel.'
+          );
+        }
+        let ixLamports = 0n;
+        for (let b = 0; b < 8; b += 1) {
+          ixLamports |= BigInt(ix.data[4 + b]) << BigInt(b * 8);
+        }
+        totalTransferLamports += ixLamports;
+      }
+    }
+    if (!hasRelayDepository) {
+      throw new Error(
+        'Pre-sign check failed: relay_gas_refuel transaction is missing Relay Depository instruction.'
+      );
+    }
+    let lamportCap = DEFAULT_MAX_RELAY_REFUEL_LAMPORTS;
+    if (maxLamports !== null && maxLamports !== undefined) {
+      try {
+        const parsedCap = typeof maxLamports === 'bigint' ? maxLamports : BigInt(String(maxLamports));
+        if (parsedCap > 0n) {
+          lamportCap = parsedCap < HARD_MAX_RELAY_REFUEL_LAMPORTS ? parsedCap : HARD_MAX_RELAY_REFUEL_LAMPORTS;
+        }
+      } catch {
+        lamportCap = DEFAULT_MAX_RELAY_REFUEL_LAMPORTS;
+      }
+    }
+    if (totalTransferLamports > lamportCap) {
+      throw new Error(
+        `Pre-sign check failed: relay_gas_refuel SOL transfer (${totalTransferLamports.toString()} lamports) exceeds allowed cap (${lamportCap.toString()} lamports).`
       );
     }
   }
@@ -2906,8 +3036,11 @@ export async function signAndSendSolanaVersionedTx(base64Tx, options = {}) {
     connectedAddress: connectedSolanaAddress,
     expectedFeePayer: options.expectedFeePayer || null,
     flow: options.flow || null,
-    allowedProgramIds: options.allowedProgramIds || null,
+    // Never trust caller/API-supplied allowedProgramIds on hardcoded security flows
+    allowedProgramIds:
+      options.flow === 'relay_gas_refuel' ? null : options.allowedProgramIds || null,
     expectedRecipientAta,
+    maxLamports: options.maxLamports ?? null,
   });
 
   const walletName = connectedSolanaWalletName || 'Solana Wallet';
@@ -4518,15 +4651,8 @@ function uint8ToBase64(bytes) {
 }
 
 function base64ToUint8(b64) {
-  const clean = String(b64 || '').trim();
-  if (!clean) return null;
   try {
-    const bin = atob(clean);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      out[i] = bin.charCodeAt(i);
-    }
-    return out;
+    return base64ToUint8Array(b64);
   } catch {
     return null;
   }

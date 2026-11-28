@@ -3,7 +3,6 @@ import { solanaAddressToBytes32 } from '../bridge/cctp.js';
 import {
   checkQuoteHaircutPass,
   decodeBech32,
-  evaluateNonEvmGaslessBreakEven,
   filterChainSweepableAssets,
   LIFI_BITCOIN_CHAIN_ID,
   quoteLifiNonEvm,
@@ -12,6 +11,7 @@ import {
   RELAY_BTC_NATIVE_CURRENCY,
 } from '../execution/non-evm-converter.js';
 import type { RouteAuctionFetcher } from '../execution/route-auction.js';
+import { fetchWithTimeout, mapWithConcurrency } from '../lib/http.js';
 import { getProtocolFeeConfig } from '../scanner/chains.js';
 import { fetchSolanaWalletBalances } from '../scanner/discovery.js';
 import { fetchLiveUsdPrices } from '../scanner/prices.js';
@@ -26,6 +26,15 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 const MEMPOOL_API = 'https://mempool.space/api';
 const ORDINALS_POSTAGE_FLOOR_SATS = 10_000;
@@ -58,10 +67,7 @@ export const BTC_FAMILY_META: ChainFamilyMeta = {
 
 async function mempoolGet<T>(path: string, timeoutMs = 4200): Promise<T | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(`${MEMPOOL_API}${path}`, { signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(`${MEMPOOL_API}${path}`, undefined, timeoutMs);
     if (res.ok) {
       const text = await res.text();
       try {
@@ -275,11 +281,10 @@ export async function prepareBtcDirectBatch(
   let maxSeconds = 600;
   let liveExecutable = false;
 
-  for (const asset of sweepable) {
+  const quotedAssets = await mapWithConcurrency(sweepable, 4, async (asset) => {
     const utxoCountMatch = asset.defiPositionType?.match(/^utxos:(\d+)$/);
     const fallbackUtxoCount = utxoCountMatch ? Math.max(1, Number(utxoCountMatch[1])) : 1;
 
-    // 1. Primary: Live Relay Bitcoin quote -> returns REAL ready-to-sign BIP-174 hex PSBT!
     const relayQuote =
       params.bridgePreference !== 'lifi'
         ? await quoteRelayNonEvm({
@@ -293,7 +298,21 @@ export async function prepareBtcDirectBatch(
             fetcher: params.fetcher,
           })
         : null;
+    if (relayQuote) return { asset, fallbackUtxoCount, relayQuote, lifiQuote: null };
 
+    const lifiQuote = await quoteLifiNonEvm({
+      fromChainId: LIFI_BITCOIN_CHAIN_ID,
+      fromToken: 'bitcoin',
+      fromAmount: asset.rawBalance,
+      fromAddress: params.userAddress,
+      solanaDestination: params.solanaDestination,
+      outputAsset,
+      fetcher: params.fetcher,
+    });
+    return { asset, fallbackUtxoCount, relayQuote: null, lifiQuote };
+  });
+
+  for (const { asset, fallbackUtxoCount, relayQuote, lifiQuote } of quotedAssets) {
     if (relayQuote) {
       const haircut = checkQuoteHaircutPass({
         grossUsd: asset.grossUsd,
@@ -344,17 +363,6 @@ export async function prepareBtcDirectBatch(
       });
       continue;
     }
-
-    // 2. Fallback: Live LI.FI UTXO quote
-    const lifiQuote = await quoteLifiNonEvm({
-      fromChainId: LIFI_BITCOIN_CHAIN_ID,
-      fromToken: 'bitcoin',
-      fromAmount: asset.rawBalance,
-      fromAddress: params.userAddress,
-      solanaDestination: params.solanaDestination,
-      outputAsset,
-      fetcher: params.fetcher,
-    });
 
     if (lifiQuote) {
       const haircut = checkQuoteHaircutPass({
@@ -658,8 +666,6 @@ export const btcAdapter: ChainFamilyAdapter = {
     const mintRecipientBytes32 = solanaAddressToBytes32(params.solanaDestination);
     const spendableAssets = filterChainSweepableAssets('btc', params.assets);
     const totalInputSats = spendableAssets.reduce((s, a) => s + BigInt(a.rawBalance || '0'), 0n);
-    const grossUsd = Number(spendableAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const fees = await mempoolGet<{ halfHourFee?: number }>('/v1/fees/recommended');
     const satPerVbyte = Number(fees?.halfHourFee ?? 12);
 
@@ -673,61 +679,9 @@ export const btcAdapter: ChainFamilyAdapter = {
     const vaultOutputSats = totalInputSats > minerFeeSats ? totalInputSats - minerFeeSats : 0n;
 
     const outputCode = params.outputAsset === 'SOL' ? 'SOL.SOL' : 'SOL.USDC';
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
     const sponsoredGasEstUsd = Number(spendableAssets.reduce((s, a) => s + a.batchedGasUsd, 0).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.98 * 1_000_000)).toString();
-    // Include non-zero slippage limit and enforce <= 80-byte OP_RETURN relay standardness
-    const limBaseUnits = minNetUsdcOut;
-    const candidateMemo = `=:${outputCode}:${params.solanaDestination}:${limBaseUnits}:turgalium:${feeCfg.feeBps}`;
-    const affiliateMemo =
-      Buffer.byteLength(candidateMemo, 'utf8') <= 80
-        ? candidateMemo
-        : `=:${outputCode}:${params.solanaDestination}::turgalium:${feeCfg.feeBps}`;
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
 
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const signPayload = {
-      standard: 'PSBT-BIP174',
-      network: 'bitcoin-mainnet',
-      swapProtocol: 'Relay / Chainflip / THORChain Vault',
-      sourceAddress: params.userAddress,
-      inputUtxoCount: Math.max(1, utxoCount),
-      totalInputSats: totalInputSats.toString(),
-      feeRateSatVb: satPerVbyte,
-      estimatedVbytes,
-      minerFeeSats: minerFeeSats.toString(),
-      outputs: [
-        {
-          type: 'vault_deposit',
-          provider: 'Relay / Chainflip / THORChain Vault',
-          amountSats: vaultOutputSats.toString(),
-        },
-        {
-          type: 'op_return_memo',
-          amountSats: '0',
-          memo: affiliateMemo,
-          memoBytes: Buffer.byteLength(affiliateMemo, 'utf8'),
-          affiliateFeeBps: feeCfg.feeBps,
-        },
-      ],
-      dustUtxosExcluded: true,
-      ordinalsProtected: true,
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_btc_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'btc',
       mode: 'btc_single_psbt_vault_swap',
       chain: 'btc',
@@ -736,48 +690,68 @@ export const btcAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
       sponsoredGasEstUsd,
+      slippageFactor: 0.98,
       gasSponsorshipMechanism: 'Single PSBT — miner fee & 5–10% affiliate fee bps deducted from swap output (sub-fee dust auto-skipped)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
-      feeRecipient: `turgalium:${feeCfg.feeBps}bps`,
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: spendableAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
+      feeRecipient: null,
       relayerConfigured: true,
-      sponsorEligible: breakEven.eligible && vaultOutputSats >= 546n,
-      sponsorRejectionReason:
-        vaultOutputSats < 546n
-          ? 'Bitcoin output after miner fee is below 546-sat dust relay limit.'
-          : breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `1 UniSat/Xverse/Phantom PSBT signature sweeps ${Math.max(1, utxoCount)} confirmed UTXO(s) into Relay/Chainflip/THORChain with Ordinals & dust protection.`,
-    };
+      buildSignPayload: ({ feeCfg, minNetUsdcOut, breakEven }) => {
+        // Include non-zero slippage limit and enforce <= 80-byte OP_RETURN relay standardness
+        const candidateMemo = `=:${outputCode}:${params.solanaDestination}:${minNetUsdcOut}:turgalium:${feeCfg.feeBps}`;
+        const affiliateMemo =
+          Buffer.byteLength(candidateMemo, 'utf8') <= 80
+            ? candidateMemo
+            : `=:${outputCode}:${params.solanaDestination}::turgalium:${feeCfg.feeBps}`;
+        return {
+          feeRecipientOverride: `turgalium:${feeCfg.feeBps}bps`,
+          sponsorEligibleOverride: breakEven.eligible && vaultOutputSats >= 546n,
+          sponsorRejectionReasonOverride:
+            vaultOutputSats < 546n
+              ? 'Bitcoin output after miner fee is below 546-sat dust relay limit.'
+              : breakEven.rejectionReason,
+          signPayload: {
+            standard: 'PSBT-BIP174',
+            network: 'bitcoin-mainnet',
+            swapProtocol: 'Relay / Chainflip / THORChain Vault',
+            sourceAddress: params.userAddress,
+            inputUtxoCount: Math.max(1, utxoCount),
+            totalInputSats: totalInputSats.toString(),
+            feeRateSatVb: satPerVbyte,
+            estimatedVbytes,
+            minerFeeSats: minerFeeSats.toString(),
+            outputs: [
+              {
+                type: 'vault_deposit',
+                provider: 'Relay / Chainflip / THORChain Vault',
+                amountSats: vaultOutputSats.toString(),
+              },
+              {
+                type: 'op_return_memo',
+                amountSats: '0',
+                memo: affiliateMemo,
+                memoBytes: Buffer.byteLength(affiliateMemo, 'utf8'),
+                affiliateFeeBps: feeCfg.feeBps,
+              },
+            ],
+            dustUtxosExcluded: true,
+            ordinalsProtected: true,
+          },
+          explanation: `1 UniSat/Xverse/Phantom PSBT signature sweeps ${Math.max(1, utxoCount)} confirmed UTXO(s) into Relay/Chainflip/THORChain with Ordinals & dust protection.`,
+        };
+      },
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = btcAdapter.matchesAddress(cleanAddr);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = solanaAddressToBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'raw_pubkey'
+    );
 
     const [tipHeight, fees, liveUtxos, solSnap, priceMap] = await Promise.all([
       mempoolGet<number | string>('/blocks/tip/height'),
@@ -821,12 +795,12 @@ export const btcAdapter: ChainFamilyAdapter = {
     const estimatedGasUsd = classified
       ? classified.spendableFeeUsd
       : Number(spendableAssets.reduce((s, a) => s + a.batchedGasUsd, 0).toFixed(2));
-    const grossUsd = Number(spendableAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.98).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: spendableAssets,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.98,
+    });
     const outputAsset = params.outputAsset ?? 'USDC';
     const outputCode = outputAsset === 'SOL' ? 'SOL.SOL' : 'SOL.USDC';
     const expectedMemo = `=:${outputCode}:${params.solanaDestination}::turgalium:${feeCfg.feeBps}`;
@@ -946,36 +920,15 @@ export const btcAdapter: ChainFamilyAdapter = {
 
     const allChecksSafe = Boolean(simulatedLive && !failClosedTx && !failClosedRecipient);
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'btc',
-            blockNumber,
-            satPerVbyte,
-            userAddress: cleanAddr,
-            expectedMemo,
-            simulatedLive,
-            outflows: spendableAssets.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_btc_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'btc',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: 'btc',
       chainId: 'bitcoin-mainnet',
       chainName: 'Bitcoin',
       blockNumber,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid && expectedMemo.includes(params.solanaDestination),
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -986,30 +939,14 @@ export const btcAdapter: ChainFamilyAdapter = {
       simulationEndpoint: 'mempool.space UTXO/fee/Ordinals check + BIP-174 PSBT validator',
       simulatedLive,
       simulationNote,
-      outflows: spendableAssets.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: `relay_psbt_or_affiliate_${feeCfg.feeBps}bps`,
-      },
+      sweepable: spendableAssets,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: `relay_psbt_or_affiliate_${feeCfg.feeBps}bps`,
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks: [
         {
           stepId: 'btc_psbt_outputs',
@@ -1058,7 +995,17 @@ export const btcAdapter: ChainFamilyAdapter = {
       ],
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'btc',
+        blockNumber,
+        satPerVbyte,
+        userAddress: cleanAddr,
+        expectedMemo,
+        simulatedLive,
+        outflows: spendableAssets.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -1075,14 +1022,9 @@ export const btcAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep:
-          'Sponsored relayer submission is not enabled for Bitcoin (requires server-issued intent verification and BIP-174 PSBT cryptographic signature validation). Use Direct Mode to sign and broadcast the live Relay PSBT directly from UniSat/Xverse/Phantom.',
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        'Sponsored relayer submission is not enabled for Bitcoin (requires server-issued intent verification and BIP-174 PSBT cryptographic signature validation). Use Direct Mode to sign and broadcast the live Relay PSBT directly from UniSat/Xverse/Phantom.'
+      );
     }
 
     if (params.txHash) {
@@ -1098,67 +1040,38 @@ export const btcAdapter: ChainFamilyAdapter = {
 
       const found = Boolean(txInfo?.txid);
       const succeeded = Boolean(txInfo?.status?.confirmed);
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
 
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
-      out.proof = {
-        verified: Boolean(succeeded && positiveSolanaDelta),
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'btc',
-        proofDigestSha256:
-          '0x' +
-          crypto
-            .createHash('sha256')
-            .update(JSON.stringify({ family: 'btc', txid: params.txHash, confirmed: succeeded, solanaDeltaProof }))
-            .digest('hex'),
-        verifiedAt: new Date().toISOString(),
         chain: 'btc',
         chainName: 'Bitcoin',
         txHash: params.txHash,
         explorerUrl: `https://mempool.space/tx/${params.txHash}`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txInfo?.status?.block_height,
-          gasUsed: txInfo?.weight ? `${Math.ceil(txInfo.weight / 4)} vB` : undefined,
-          gasCostNative: txInfo?.fee !== undefined ? Number((txInfo.fee / 1e8).toFixed(8)) : undefined,
-          nativeSymbol: 'BTC',
-        },
-        decodedTransfers: [],
+        found,
+        succeeded,
+        blockOrHeight: txInfo?.status?.block_height,
+        gasUsed: txInfo?.weight ? `${Math.ceil(txInfo.weight / 4)} vB` : undefined,
+        gasCostNative: txInfo?.fee !== undefined ? Number((txInfo.fee / 1e8).toFixed(8)) : undefined,
+        nativeSymbol: 'BTC',
         bridgeProof: {
           provider: params.provider === 'relay' ? 'Relay (Bitcoin → Solana)' : 'Chainflip / THORChain / LI.FI → Solana',
           status: positiveSolanaDelta ? 'success' : succeeded ? 'inbound_confirmed_swapping' : found ? 'mempool_unconfirmed' : 'pending',
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? 'Bitcoin txid not yet visible in Mempool.space.'
           : succeeded
           ? `Confirmed in Bitcoin block #${txInfo?.status?.block_height ?? '—'} · inbound/outbound Solana swap tracked.`
           : 'Bitcoin tx seen in mempool · awaiting block confirmation.',
-      };
+        digestPayload: { family: 'btc', txid: params.txHash, confirmed: succeeded, solanaDeltaProof },
+      });
     }
 
     return out;

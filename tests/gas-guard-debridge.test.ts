@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import {
+  CANONICAL_RELAY_EVM_TARGETS,
   fetchDeBridgeDlnQuote,
+  fetchMayanSwiftQuote,
   runLiveParallelRouteAuction,
+  validateRouterCallTarget,
   type AuctionExecutableTx,
 } from '../src/execution/route-auction.js';
 import {
@@ -341,6 +344,7 @@ test('Wave 24: evaluateChainNativeGasStatus and buildGasRefuelQuote + HTTP /api/
   }
 });
 
+
 test('Auto-Gas Unifier: buildGasRefuelQuote supports Solana SOL -> Monad EVM refuel & cross-wallet recipientAddress, rejecting rogue Solana programs', async () => {
   const { Keypair } = await import('@solana/web3.js');
   const solPayer = Keypair.generate().publicKey.toBase58();
@@ -560,4 +564,316 @@ test('Auto-Gas Unifier auction: selectBestGasRefuelQuote picks highest gas at lo
   } finally {
     await new Promise<void>((r) => srv.close(() => r()));
   }
+});
+
+// =========================================================================
+// 7. S2 & S3 Security Hardening: Solana SystemProgram + EVM Router Allowlists
+// =========================================================================
+
+test('S2: Solana gas-refuel rejects SystemProgram.Assign, arbitrary drain destination, over-cap lamports, extra signer, and ALTs; accepts bounded Transfer to Relay Depository', async () => {
+  const RELAY_DEPOSITORY = '99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2';
+  const ATTACKER_SOL = '11111111111111111111111111111112';
+  const SYSTEM_PROG = '11111111111111111111111111111111';
+  const FAKE_BLOCKHASH = '11111111111111111111111111111111';
+
+  const encodeSystemTransfer = (lamports: bigint): string => {
+    const buf = Buffer.alloc(12);
+    buf.writeUInt32LE(2, 0);
+    buf.writeBigUInt64LE(lamports, 4);
+    return buf.toString('hex');
+  };
+
+  const makeRelaySolanaResponse = (itemData: Record<string, unknown>) =>
+    new Response(
+      JSON.stringify({
+        steps: [
+          {
+            id: 'deposit',
+            kind: 'transaction',
+            requestId: 'req_sol_s2',
+            items: [{ data: itemData }],
+          },
+        ],
+        details: {
+          currencyOut: { amountFormatted: '3.0', amountUsd: '0.75' },
+          timeEstimate: 12,
+        },
+        fees: {
+          gas: { amountUsd: '0.001' },
+          relayer: { amountUsd: '0.02' },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+
+  const runSolRefuel = (itemData: Record<string, unknown>) =>
+    buildGasRefuelQuote({
+      fromChain: 'solana',
+      toChain: 'polygon',
+      userAddress: SOL_DEST,
+      recipientAddress: USER_ADDR,
+      amountUsd: 1.0,
+      nativePrices: { 'coingecko:solana': 100, 'coingecko:matic-network': 0.25 },
+      solanaBlockhashFn: async () => FAKE_BLOCKHASH,
+      fetcher: async () => makeRelaySolanaResponse(itemData),
+    });
+
+  // 1. Valid bounded SystemProgram.Transfer (0.01 SOL = 10_000_000 lamports) to Relay Depository + depository instruction succeeds
+  const valid = await runSolRefuel({
+    instructions: [
+      {
+        programId: SYSTEM_PROG,
+        keys: [
+          { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+          { pubkey: RELAY_DEPOSITORY, isSigner: false, isWritable: true },
+        ],
+        data: encodeSystemTransfer(10_000_000n),
+      },
+      {
+        programId: RELAY_DEPOSITORY,
+        keys: [{ pubkey: SOL_DEST, isSigner: true, isWritable: true }],
+        data: '01020304',
+      },
+    ],
+  });
+  assert.ok(valid.solanaTransaction?.serializedTransactionBase64);
+
+  // 2. SystemProgram.Assign (opcode 1, 36B) and 12-byte non-Transfer opcode MUST be rejected
+  const assignBuf = Buffer.alloc(36);
+  assignBuf.writeUInt32LE(1, 0);
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [{ pubkey: SOL_DEST, isSigner: true, isWritable: true }],
+            data: assignBuf.toString('hex'),
+          },
+          {
+            programId: RELAY_DEPOSITORY,
+            keys: [{ pubkey: SOL_DEST, isSigner: true, isWritable: true }],
+            data: '01020304',
+          },
+        ],
+      }),
+    /12-byte Transfer/i
+  );
+
+  const badOpcode12 = Buffer.alloc(12);
+  badOpcode12.writeUInt32LE(1, 0);
+  badOpcode12.writeBigUInt64LE(10_000_000n, 4);
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [
+              { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+              { pubkey: RELAY_DEPOSITORY, isSigner: false, isWritable: true },
+            ],
+            data: badOpcode12.toString('hex'),
+          },
+          {
+            programId: RELAY_DEPOSITORY,
+            keys: [{ pubkey: SOL_DEST, isSigner: true, isWritable: true }],
+            data: '01020304',
+          },
+        ],
+      }),
+    /forbidden SystemProgram opcode 1/i
+  );
+
+  // 3. SystemProgram.Transfer to non-allowlisted attacker pubkey MUST be rejected
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [
+              { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+              { pubkey: ATTACKER_SOL, isSigner: false, isWritable: true },
+            ],
+            data: encodeSystemTransfer(10_000_000n),
+          },
+        ],
+      }),
+    /not a canonical Relay depository\/vault/i
+  );
+
+  // 4. SystemProgram.Transfer exceeding cap (amountInUnits*2 + 5_000_000) MUST be rejected
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [
+              { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+              { pubkey: RELAY_DEPOSITORY, isSigner: false, isWritable: true },
+            ],
+            data: encodeSystemTransfer(500_000_000n), // 0.5 SOL >> 0.01 SOL quote!
+          },
+        ],
+      }),
+    /exceeds budget/i
+  );
+
+  // 5. Extra unexpected signer MUST be rejected
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [
+              { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+              { pubkey: RELAY_DEPOSITORY, isSigner: true, isWritable: true },
+            ],
+            data: encodeSystemTransfer(10_000_000n),
+          },
+        ],
+      }),
+    /unexpected extra Solana signer/i
+  );
+
+  // 6. Address Lookup Tables MUST be rejected
+  await assert.rejects(
+    () =>
+      runSolRefuel({
+        addressLookupTableAddresses: [RELAY_DEPOSITORY],
+        instructions: [
+          {
+            programId: SYSTEM_PROG,
+            keys: [
+              { pubkey: SOL_DEST, isSigner: true, isWritable: true },
+              { pubkey: RELAY_DEPOSITORY, isSigner: false, isWritable: true },
+            ],
+            data: encodeSystemTransfer(10_000_000n),
+          },
+        ],
+      }),
+    /lookup table/i
+  );
+});
+
+test('S3: EVM gas-refuel, validateRouterCallTarget allowlist, and Mayan pre-swap reject non-canonical targets', async () => {
+  const ATTACKER_EVM = '0x1234567890abcdef1234567890abcdef12345678';
+
+  // 1. validateRouterCallTarget fail-closed allowlist check
+  const badCheck = validateRouterCallTarget({
+    to: ATTACKER_EVM,
+    data: '0x12345678',
+    userAddress: USER_ADDR,
+    allowedTargets: CANONICAL_RELAY_EVM_TARGETS,
+  });
+  assert.equal(badCheck.valid, false);
+  assert.match(badCheck.reason ?? '', /canonical router allowlist/i);
+
+  const okCheck = validateRouterCallTarget({
+    to: RELAY_ROUTER,
+    data: '0x12345678',
+    userAddress: USER_ADDR,
+    allowedTargets: CANONICAL_RELAY_EVM_TARGETS,
+  });
+  assert.equal(okCheck.valid, true);
+
+  // 2. EVM gas-refuel rejects attacker EOA target even with non-empty calldata
+  await assert.rejects(
+    () =>
+      buildGasRefuelQuote({
+        fromChain: 'base',
+        toChain: 'polygon',
+        userAddress: USER_ADDR,
+        recipientAddress: USER_ADDR,
+        amountUsd: 1.0,
+        nativePrices: { 'coingecko:ethereum': 2500, 'coingecko:matic-network': 0.25 },
+        fetcher: async () =>
+          new Response(
+            JSON.stringify({
+              steps: [
+                {
+                  id: 'deposit',
+                  kind: 'transaction',
+                  items: [
+                    {
+                      data: {
+                        to: ATTACKER_EVM,
+                        data: '0xdeadbeef',
+                        value: '400000000000000',
+                        chainId: 8453,
+                      },
+                    },
+                  ],
+                },
+              ],
+              details: { currencyOut: { amountFormatted: '3.5', amountUsd: '0.90' } },
+              fees: { gas: { amountUsd: '0.01' }, relayer: { amountUsd: '0.05' } },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          ),
+      }),
+    /canonical router allowlist/i
+  );
+
+  // 3. Mayan Swift pre-swap rejects spoofed swapRouterAddress not in CANONICAL_MAYAN_PRESWAP_ROUTERS
+  const POLYGON_WETH_ASSET: ScannedAsset = {
+    ...POLYGON_ASSET,
+    id: 'polygon:weth',
+    address: '0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619',
+    symbol: 'WETH',
+    name: 'Wrapped Ether',
+    decimals: 18,
+    rawBalance: (10n ** 17n).toString(),
+    uiBalance: 0.1,
+    priceUsd: 2500,
+    grossUsd: 250,
+    action: 'SELL_AND_BRIDGE',
+  };
+  await assert.rejects(
+    () =>
+      fetchMayanSwiftQuote({
+        asset: POLYGON_WETH_ASSET,
+        userAddress: USER_ADDR,
+        solanaDestination: SOL_DEST,
+        outputAsset: 'USDC',
+        feeConfig: getProtocolFeeConfig({ feeBps: 500, grossUsd: 250 }),
+        allowanceCheckFn: async () => 10n ** 24n,
+        fetcher: async (url) => {
+          if (url.includes('/quote')) {
+            return new Response(
+              JSON.stringify([
+                {
+                  type: 'SWIFT',
+                  expectedAmountOut: '248.0',
+                  minAmountOut: '246.0',
+                  minMiddleAmount: 247.0,
+                  swiftInputContract: POLYGON_USDC,
+                  swiftInputDecimals: 6,
+                  swiftMayanContract: '0xC38e4e6A15593f908255214653d3D947CA1c2338',
+                  cancelRelayerFee64: '100000',
+                  refundRelayerFee64: '100000',
+                  swiftAuctionMode: 1,
+                  quoteId: '0x' + '11'.repeat(32),
+                  deadline64: String(Math.floor(Date.now() / 1000) + 600),
+                  etaSeconds: 15,
+                  toToken: { decimals: 6 },
+                },
+              ]),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              swapRouterAddress: ATTACKER_EVM,
+              swapRouterCalldata: '0xdeadbeef',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        },
+      }),
+    /Mayan Swift pre-swap security validation failed.*canonical router allowlist/i
+  );
 });

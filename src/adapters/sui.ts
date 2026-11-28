@@ -3,7 +3,6 @@ import {
   checkQuoteHaircutPass,
   DEFAULT_NON_EVM_AUCTION_TIMEOUT_MS,
   deriveNonEvmCctpRecipientBytes32,
-  evaluateNonEvmGaslessBreakEven,
   fetchWithRetry,
   filterChainSweepableAssets,
   getNonEvmFeeRecipient,
@@ -30,6 +29,16 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  unitsToUi,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 const SUI_GRAPHQL_URLS = [
   process.env.SUI_GRAPHQL_URL?.trim(),
@@ -176,16 +185,6 @@ async function suiRpc<T>(method: string, params: unknown[], timeoutMs = 4200): P
     }
   }
   return null;
-}
-
-function unitsToUi(raw: string, decimals: number): number {
-  try {
-    const v = BigInt(raw);
-    const d = 10n ** BigInt(decimals);
-    return Number(v / d) + Number(v % d) / Number(d);
-  } catch {
-    return Number(raw) / 10 ** decimals;
-  }
 }
 
 const SUI_CCTP_SOLANA_CLAIM_COST_USD = 0.25;
@@ -959,78 +958,13 @@ export const suiAdapter: ChainFamilyAdapter = {
   },
 
   async buildGaslessIntent(params): Promise<UniversalGaslessIntent> {
-    const chainAssets = filterChainSweepableAssets('sui', params.assets);
-    const grossUsd = Number(chainAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     // Canonical SPL USDC ATA PDA (never raw Solana owner pubkey!)
     const mintRecipientBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
     const sponsorAddress =
       getNonEvmFeeRecipient('sui') ||
       '0x00000000000000000000000000000000000000000000000000000000000051f0';
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const sponsoredGasEstUsd = 0.01;
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.985 * 1_000_000)).toString();
-    const feeUsdcRaw = BigInt(Math.round(protocolFeeUsd * 1_000_000)).toString();
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
 
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const commands: Array<Record<string, unknown>> = [];
-    if (chainAssets.some((a) => a.kind === 'defi_position' && a.id === 'sui:native_stake')) {
-      commands.push({ moveCall: '0x3::sui_system::request_withdraw_stake', args: ['0x5', 'StakedSuiObjects'] });
-    }
-    for (const a of chainAssets.filter((x) => x.action === 'SELL_AND_BRIDGE')) {
-      commands.push({
-        moveCall: 'cetus_aggregator::swap_to_usdc',
-        coinType: normalizeMoveCoinType(a.address),
-        amountIn: a.rawBalance,
-        targetCoinType: SUI_NATIVE_USDC_TYPE,
-      });
-    }
-    commands.push({
-      splitAndTransferFee: {
-        feeBps: feeCfg.feeBps,
-        feeUsdcRaw,
-        recipient: sponsorAddress,
-      },
-    });
-    commands.push({
-      moveCall: 'cctp::token_messenger_minter::deposit_for_burn',
-      sourceDomain: SUI_CCTP_DOMAIN,
-      destinationDomain: SOLANA_CCTP_DOMAIN,
-      mintRecipient: mintRecipientBytes32,
-      burnCoinType: SUI_NATIVE_USDC_TYPE,
-      minNetUsdcOut,
-    });
-
-    const signPayload = {
-      kind: 'ProgrammableTransaction',
-      sender: params.userAddress,
-      gasData: {
-        owner: sponsorAddress,
-        budget: '50000000',
-        price: '1000',
-        sponsored: true,
-      },
-      commands,
-      expirationEpochOffset: 2,
-      expiration: deadline,
-      nonce,
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_sui_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'sui',
       mode: 'sui_sponsored_ptb',
       chain: 'sui',
@@ -1039,49 +973,73 @@ export const suiAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
-      sponsoredGasEstUsd,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
+      sponsoredGasEstUsd: 0.01,
+      slippageFactor: 0.985,
       gasSponsorshipMechanism: 'Sui Native Sponsored Transaction (gasData.owner = Turgalium Relayer)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
       feeRecipient: getNonEvmFeeRecipient('sui'),
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: chainAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
       relayerConfigured: Boolean(process.env.TURGALIUM_SUI_SPONSOR_PRIVATE_KEY?.trim()),
-      sponsorEligible: breakEven.eligible,
-      sponsorRejectionReason: breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `1 Slush/Phantom signature authorizes an atomic ${commands.length}-command Sui PTB with gasData.owner = Turgalium Relayer ($0 user SUI) → Circle CCTP Domain 8 → Solana USDC ATA PDA.`,
-    };
+      buildSignPayload: ({ chainAssets, feeCfg, protocolFeeUsd, minNetUsdcOut, deadline, nonce }) => {
+        const feeUsdcRaw = BigInt(Math.round(protocolFeeUsd * 1_000_000)).toString();
+        const commands: Array<Record<string, unknown>> = [];
+        if (chainAssets.some((a) => a.kind === 'defi_position' && a.id === 'sui:native_stake')) {
+          commands.push({ moveCall: '0x3::sui_system::request_withdraw_stake', args: ['0x5', 'StakedSuiObjects'] });
+        }
+        for (const a of chainAssets.filter((x) => x.action === 'SELL_AND_BRIDGE')) {
+          commands.push({
+            moveCall: 'cetus_aggregator::swap_to_usdc',
+            coinType: normalizeMoveCoinType(a.address),
+            amountIn: a.rawBalance,
+            targetCoinType: SUI_NATIVE_USDC_TYPE,
+          });
+        }
+        commands.push({
+          splitAndTransferFee: {
+            feeBps: feeCfg.feeBps,
+            feeUsdcRaw,
+            recipient: sponsorAddress,
+          },
+        });
+        commands.push({
+          moveCall: 'cctp::token_messenger_minter::deposit_for_burn',
+          sourceDomain: SUI_CCTP_DOMAIN,
+          destinationDomain: SOLANA_CCTP_DOMAIN,
+          mintRecipient: mintRecipientBytes32,
+          burnCoinType: SUI_NATIVE_USDC_TYPE,
+          minNetUsdcOut,
+        });
+        return {
+          signPayload: {
+            kind: 'ProgrammableTransaction',
+            sender: params.userAddress,
+            gasData: {
+              owner: sponsorAddress,
+              budget: '50000000',
+              price: '1000',
+              sponsored: true,
+            },
+            commands,
+            expirationEpochOffset: 2,
+            expiration: deadline,
+            nonce,
+          },
+          explanation: `1 Slush/Phantom signature authorizes an atomic ${commands.length}-command Sui PTB with gasData.owner = Turgalium Relayer ($0 user SUI) → Circle CCTP Domain 8 → Solana USDC ATA PDA.`,
+        };
+      },
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = suiAdapter.matchesAddress(cleanAddr);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'cctp_ata'
+    );
 
     const sweepable = filterChainSweepableAssets('sui', params.assets);
-    const grossUsd = Number(sweepable.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const outputAsset = params.outputAsset ?? 'USDC';
     const escapedAddr = cleanAddr.replace(/[^0-9a-fA-Fx]/g, '');
 
@@ -1139,10 +1097,12 @@ export const suiAdapter: ChainFamilyAdapter = {
     const nativeBalanceUsd = Number((nativeBalanceUi * nativePriceUsd).toFixed(2));
     const estimatedGasUsd = 0.01;
     const hasEnoughNativeGas = nativeBalanceUi >= 0.05;
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.985).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: sweepable,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.985,
+    });
     const rpcReachable = blockNumber > 0;
 
     // Fail-closed live balance verification for liquid Sui coins
@@ -1281,35 +1241,15 @@ export const suiAdapter: ChainFamilyAdapter = {
       ? 'Sui GraphQL/RPC dry-run endpoint unreachable; transaction was not simulated.'
       : 'High-level Sui PTB intent pre-flight only: sui_dryRunTransactionBlock requires BCS-serialized txBytes from wallet/SDK.';
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'sui',
-            checkpoint: blockNumber,
-            userAddress: cleanAddr,
-            expectedBytes32,
-            simulatedLive,
-            outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_sui_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'sui',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: 'sui',
       chainId: 'sui:mainnet',
       chainName: 'Sui',
       blockNumber,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid,
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -1320,30 +1260,14 @@ export const suiAdapter: ChainFamilyAdapter = {
       simulationEndpoint: 'graphql.mainnet.sui.io + sui_dryRunTransactionBlock',
       simulatedLive,
       simulationNote,
-      outflows: sweepable.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: 'sui_ptb_split_coins_5_to_10_pct',
-      },
+      sweepable,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: 'sui_ptb_split_coins_5_to_10_pct',
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks: [
         {
           stepId: 'sui_dry_run_ptb',
@@ -1392,7 +1316,16 @@ export const suiAdapter: ChainFamilyAdapter = {
       ],
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'sui',
+        checkpoint: blockNumber,
+        userAddress: cleanAddr,
+        expectedBytes32,
+        simulatedLive,
+        outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -1409,14 +1342,9 @@ export const suiAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep:
-          'Sponsored relayer submission is not enabled for Sui (requires server-issued intent verification and Sui Ed25519/Secp256k1 PTB signature validation). Use Direct Mode to sign and broadcast directly from your Slush/Phantom wallet.',
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        'Sponsored relayer submission is not enabled for Sui (requires server-issued intent verification and Sui Ed25519/Secp256k1 PTB signature validation). Use Direct Mode to sign and broadcast directly from your Slush/Phantom wallet.'
+      );
     }
 
     if (params.txHash) {
@@ -1434,57 +1362,25 @@ export const suiAdapter: ChainFamilyAdapter = {
 
       const found = Boolean(txBlock);
       const succeeded = txBlock?.effects?.status?.status === 'success';
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
-
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
-      const proofDigestSha256 =
-        '0x' +
-        crypto
-          .createHash('sha256')
-          .update(JSON.stringify({ family: 'sui', digest: params.txHash, succeeded, solanaDeltaProof }))
-          .digest('hex');
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
 
       const userLower = params.userAddress.toLowerCase();
-      out.proof = {
-        verified: Boolean(succeeded && positiveSolanaDelta),
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'sui',
-        proofDigestSha256,
-        verifiedAt: new Date().toISOString(),
         chain: 'sui',
         chainName: 'Sui',
         txHash: params.txHash,
         explorerUrl: `https://suiscan.xyz/mainnet/tx/${params.txHash}`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txBlock?.checkpoint ? Number(txBlock.checkpoint) : undefined,
-          gasUsed: txBlock?.effects?.gasUsed?.computationCost,
-          nativeSymbol: 'SUI',
-        },
+        found,
+        succeeded,
+        blockOrHeight: txBlock?.checkpoint ? Number(txBlock.checkpoint) : undefined,
+        gasUsed: txBlock?.effects?.gasUsed?.computationCost,
+        nativeSymbol: 'SUI',
         decodedTransfers: (txBlock?.balanceChanges ?? [])
           .filter((bc) => !userLower || bc.owner?.AddressOwner?.toLowerCase() === userLower)
           .map((bc) => {
@@ -1505,12 +1401,14 @@ export const suiAdapter: ChainFamilyAdapter = {
           status: positiveSolanaDelta ? 'success' : succeeded ? 'relaying' : found ? 'failed' : 'pending',
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? 'Sui transaction digest not yet indexed.'
           : succeeded
           ? `Verified on Sui checkpoint #${txBlock?.checkpoint ?? '—'} · Solana settlement tracked.`
           : 'Sui PTB execution failed.',
-      };
+        digestPayload: { family: 'sui', digest: params.txHash, succeeded, solanaDeltaProof },
+      });
     }
 
     return out;

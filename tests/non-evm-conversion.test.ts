@@ -123,6 +123,18 @@ test('Non-EVM CCTP adapters (Cosmos, Sui, Aptos) target canonical Solana USDC AT
 });
 
 test('Bitcoin Ordinals/Runes guard, P2WSH vBytes, TON address validation, and Tron dual-resource delegation', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('mempool.space/api/v1/fees/recommended')) {
+      return new Response(JSON.stringify({ fastestFee: 12, halfHourFee: 8, hourFee: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+  try {
   // P2WPKH (42-char) = 68 vB vs P2WSH (62-char) = 105 vB vs Taproot = 58 vB
   assert.equal(estimateInputVbytes('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'), 68);
   assert.equal(estimateInputVbytes('bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97'), 105);
@@ -182,9 +194,177 @@ test('Bitcoin Ordinals/Runes guard, P2WSH vBytes, TON address validation, and Tr
   const preStep = tronIntent.signPayload.relayerPreStep as { resources: string[]; bandwidthAmount: number };
   assert.deepEqual(preStep.resources, ['ENERGY', 'BANDWIDTH']);
   assert.ok(preStep.bandwidthAmount >= 500);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('Unified POST /api/tx/prepare-chain-batch executes real non-EVM direct conversion routing across all 6 families', async () => {
+  const origFetch = globalThis.fetch;
+  const mockBtcPsbt = buildMockUnsignedPsbtHex(1);
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) {
+      return origFetch(input, init);
+    }
+    if (url.includes('api.relay.link/quote')) {
+      const reqBody = typeof init?.body === 'string' ? (JSON.parse(init.body) as { originChainId?: number }) : {};
+      const originId = Number(reqBody.originChainId ?? 0);
+      if (originId === 8253038) {
+        return new Response(
+          JSON.stringify({
+            requestId: 'relay_btc_mock_1',
+            details: { currencyOut: { amountFormatted: '598.20', amountUsd: '598.20' }, timeEstimate: 45 },
+            fees: { gas: { amountUsd: '1.20' } },
+            steps: [
+              {
+                id: 'deposit',
+                action: 'Sign PSBT',
+                description: 'Relay BTC PSBT',
+                kind: 'transaction',
+                items: [{ data: { psbt: mockBtcPsbt, depositAddress: 'bc1qdeposit' } }],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (originId === 728126428) {
+        return new Response(
+          JSON.stringify({
+            requestId: 'relay_tron_mock_1',
+            details: { currencyOut: { amountFormatted: '49.60', amountUsd: '49.60' }, timeEstimate: 20 },
+            fees: { gas: { amountUsd: '0.25' } },
+            steps: [
+              {
+                id: 'deposit',
+                action: 'Sign Tron TVM tx',
+                description: 'Relay Tron TriggerSmartContract',
+                kind: 'transaction',
+                items: [
+                  {
+                    data: {
+                      type: 'TriggerSmartContract',
+                      parameter: {
+                        value: {
+                          contract_address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+                          owner_address: 'TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL',
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      // TON (originChainId 239) or fallback
+      return new Response(
+        JSON.stringify({
+          requestId: 'relay_ton_mock_1',
+          details: { currencyOut: { amountFormatted: '4.62', amountUsd: '4.62' }, timeEstimate: 20 },
+          fees: { gas: { amountUsd: '0.05' } },
+          steps: [
+            {
+              id: 'deposit',
+              action: 'Sign TonConnect batch',
+              description: 'Relay TON transfer',
+              kind: 'transaction',
+              items: [
+                {
+                  data: {
+                    validUntil: Math.floor(Date.now() / 1000) + 600,
+                    messages: [{ address: 'EQDtFpEwcFAEcRe5mLVh2N6C0x-_hJEM7W61_JLnSF74p4q2', amount: '5000000000' }],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('api.relay.link/intents/status')) {
+      return new Response(JSON.stringify({ status: 'pending', inTxHashes: [], txHashes: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('api.skip.build/v2/fungible/route')) {
+      return new Response(
+        JSON.stringify({
+          source_asset_denom: 'uatom',
+          source_asset_chain_id: 'cosmoshub-4',
+          dest_asset_denom: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+          dest_asset_chain_id: 'solana',
+          amount_in: '10000000',
+          amount_out: '14850000',
+          usd_amount_out: '14.85',
+          estimated_route_duration_seconds: 30,
+          txs_required: 1,
+          chain_ids: ['cosmoshub-4', 'noble-1', 'solana'],
+          required_chain_addresses: ['cosmoshub-4', 'noble-1', 'solana'],
+          operations: [{ transfer: {} }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('api.skip.build/v2/fungible/msgs')) {
+      return new Response(
+        JSON.stringify({
+          txs: [
+            {
+              cosmos_tx: {
+                chain_id: 'cosmoshub-4',
+                signer_address: 'cosmos1fl48vsnmsdzcv85q5d2q4z5ajdha8yu34mf0eh',
+                msgs: [{ msg_type_url: '/ibc.applications.transfer.v1.MsgTransfer', msg: '{}' }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/cosmos/auth/v1beta1/accounts/')) {
+      return new Response(
+        JSON.stringify({ account: { '@type': '/cosmos.auth.v1beta1.BaseAccount', account_number: '42', sequence: '7' } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('graphql.mainnet.sui.io/graphql')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            checkpoint: { sequenceNumber: 120_500_000 },
+            address: { balances: { nodes: [] }, objects: { nodes: [] } },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('coins.llama.fi/prices/current/')) {
+      return new Response(JSON.stringify({ coins: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('mempool.space/api/v1/fees/recommended')) {
+      return new Response(JSON.stringify({ fastestFee: 12, halfHourFee: 8, hourFee: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('tonapi.io/v2/gasless/config')) {
+      return new Response(
+        JSON.stringify({ relay_address: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c', gas_jettons: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
   const { server } = createTurgaliumServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address();
@@ -431,6 +611,7 @@ test('Unified POST /api/tx/prepare-chain-batch executes real non-EVM direct conv
     });
     assert.equal(statusRes.status, 200);
   } finally {
+    globalThis.fetch = origFetch;
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

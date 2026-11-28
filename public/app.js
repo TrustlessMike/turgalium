@@ -1,4 +1,4 @@
-import { renderConvergenceSvg, mountTurgaliumHeroSvg } from './turgalium-svg.js?v=6';
+import { renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=6';
 import {
   claimCctpOnSolana,
   connectCoinbaseSmartWallet,
@@ -87,7 +87,6 @@ let adminSessionToken = (() => {
 })();
 
 const ADMIN_SESSION_STORAGE_KEY = 'turgalium_admin_session';
-const FEE_RECIPIENT_STORAGE_KEY = 'turgalium_fee_recipient_evm';
 const INFLIGHT_BRIDGES_STORAGE_KEY = 'turgalium_inflight_bridges_v1';
 const LOCAL_SWEEP_JOBS_STORAGE_KEY = 'turgalium_local_jobs_v1';
 const LOCAL_SWEEP_JOBS_MAX_ITEMS = 20;
@@ -400,70 +399,9 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function hasExtendedLogos() {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      (typeof window.renderTurgaliumUiIcon === 'function' ||
-        typeof window.renderUiIcon === 'function')
-  );
-}
-
-function resolveLogo(preferred, fallback) {
-  return hasExtendedLogos() ? preferred : fallback;
-}
-
-function needsLightLogoBacking(str) {
-  if (hasExtendedLogos()) return false;
-  const s = String(str || '').toLowerCase();
-  return (
-    s.includes('aptos') ||
-    s.includes('linea') ||
-    s.includes('sonic') ||
-    s.includes('worldchain') ||
-    s.includes('ledger') ||
-    s.includes('okx')
-  );
-}
-
-const LOCAL_UI_ICONS = {
-  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
-  'refresh-cw':
-    '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
-  'shield-alert':
-    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
-  'shield-check':
-    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
-  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
-  lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-  ban: '<circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>',
-  'alert-triangle':
-    '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
-  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
-  'x-circle':
-    '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
-  check: '<polyline points="20 6 9 17 4 12"/>',
-  'check-circle':
-    '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
-  'activity-dot': '<circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="9"/>',
-  circle: '<circle cx="12" cy="12" r="8"/>',
-  'external-link':
-    '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
-};
-
 function uiIcon(name, size = 13) {
   if (!name) return '';
-  if (typeof window !== 'undefined') {
-    if (typeof window.renderTurgaliumUiIcon === 'function') {
-      return window.renderTurgaliumUiIcon(name, size);
-    }
-    if (typeof window.renderUiIcon === 'function') {
-      return window.renderUiIcon(name, size);
-    }
-  }
-  const paths = LOCAL_UI_ICONS[name];
-  if (!paths) return '';
-  const s = Number(size) || 13;
-  return `<span class="ui-icon" aria-hidden="true"><svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
+  return renderTurgaliumUiIcon(name, size);
 }
 
 function detectAddressFamily(raw) {
@@ -509,7 +447,7 @@ function getWalletLogoPath(name, rdns = '') {
   if (s.includes('ledger')) return '/logos/ledger.svg';
   if (s.includes('keplr')) return '/logos/keplr.svg';
   if (s.includes('leap')) return '/logos/leap.svg';
-  if (s.includes('cosmostation')) return resolveLogo('/logos/cosmostation.svg', '/logos/cosmos.svg');
+  if (s.includes('cosmostation')) return '/logos/cosmostation.svg';
   if (s.includes('slush') || s.includes('sui')) return '/logos/slush.svg';
   if (s.includes('petra')) return '/logos/petra.svg';
   if (s.includes('tonkeeper') || s.includes('openmask')) return '/logos/tonkeeper.svg';
@@ -529,9 +467,6 @@ function getFamilyLogoPath(family) {
 function getChainLogoPath(chain) {
   const c = String(chain || '').toLowerCase();
   if (c === 'cosmoshub') return '/logos/cosmos.svg';
-  if (['celestia', 'noble', 'injective', 'neutron'].includes(c)) {
-    return resolveLogo(`/logos/${c}.svg`, '/logos/cosmos.svg');
-  }
   if (
     [
       'ethereum',
@@ -554,6 +489,10 @@ function getChainLogoPath(chain) {
       'ink',
       'gnosis',
       'monad',
+      'celestia',
+      'noble',
+      'injective',
+      'neutron',
       'osmosis',
       'sui',
       'aptos',
@@ -578,19 +517,19 @@ function getProtocolLogoPath(protocol) {
   if (p.includes('uniswap')) return '/logos/uniswap.svg';
   if (p.includes('curve')) return '/logos/curve.svg';
   if (p.includes('spark')) return '/logos/spark.svg';
-  if (p.includes('ethena')) return resolveLogo('/logos/ethena.svg', '/logos/vault.svg');
-  if (p.includes('sky') || p.includes('maker')) return resolveLogo('/logos/sky.svg', '/logos/vault.svg');
-  if (p.includes('yearn')) return resolveLogo('/logos/yearn.svg', '/logos/vault.svg');
-  if (p.includes('aerodrome')) return resolveLogo('/logos/aerodrome.svg', '/logos/vault.svg');
+  if (p.includes('ethena')) return '/logos/ethena.svg';
+  if (p.includes('sky') || p.includes('maker')) return '/logos/sky.svg';
+  if (p.includes('yearn')) return '/logos/yearn.svg';
+  if (p.includes('aerodrome')) return '/logos/aerodrome.svg';
   if (p.includes('velodrome')) return '/logos/vault.svg';
-  if (p.includes('hyperlend')) return resolveLogo('/logos/hyperlend.svg', '/logos/hyperevm.svg');
-  if (p.includes('kodiak')) return resolveLogo('/logos/kodiak.svg', '/logos/berachain.svg');
-  if (p.includes('bex') || p.includes('balancer')) return resolveLogo('/logos/bex.svg', '/logos/berachain.svg');
-  if (p.includes('moonwell')) return resolveLogo('/logos/moonwell.svg', '/logos/base.svg');
+  if (p.includes('hyperlend')) return '/logos/hyperlend.svg';
+  if (p.includes('kodiak')) return '/logos/kodiak.svg';
+  if (p.includes('bex') || p.includes('balancer')) return '/logos/bex.svg';
+  if (p.includes('moonwell')) return '/logos/moonwell.svg';
   if (p.includes('pendle')) return '/logos/vault.svg';
-  if (p.includes('jupiter')) return resolveLogo('/logos/jupiter.svg', '/logos/solana.svg');
-  if (p.includes('kamino')) return resolveLogo('/logos/kamino.svg', '/logos/vault.svg');
-  if (p.includes('sanctum')) return resolveLogo('/logos/sanctum.svg', '/logos/solana.svg');
+  if (p.includes('jupiter')) return '/logos/jupiter.svg';
+  if (p.includes('kamino')) return '/logos/kamino.svg';
+  if (p.includes('sanctum')) return '/logos/sanctum.svg';
   if (p.includes('osmosis')) return '/logos/osmosis.svg';
   if (p.includes('cosmos')) return '/logos/cosmos.svg';
   if (p.includes('sui')) return '/logos/sui.svg';
@@ -603,16 +542,12 @@ function getTokenLogoPath(symbol, chain) {
   const chainLogo = getChainLogoPath(chain);
   if (!sym) return chainLogo;
   if (sym === 'USDC' || sym === 'USDBC' || sym === 'USDC.E' || sym === 'USDCE') return '/logos/usdc.svg';
-  if (sym === 'USDT' || sym === 'USDT0' || sym === 'USD₮0') return resolveLogo('/logos/usdt.svg', chainLogo);
-  if (sym === 'WBTC' || sym === 'BTCB' || sym === 'CBBTC' || sym === 'BTC') {
-    return resolveLogo('/logos/wbtc.svg', '/logos/btc.svg');
-  }
-  if (sym === 'DAI' || sym === 'SDAI' || sym === 'USDS' || sym === 'SUSDS') {
-    return resolveLogo('/logos/dai.svg', '/logos/ethereum.svg');
-  }
-  if (sym === 'JUPSOL') return resolveLogo('/logos/jupsol.svg', '/logos/solana.svg');
-  if (sym === 'WSTETH' || sym === 'STETH') return resolveLogo('/logos/wsteth.svg', '/logos/lido.svg');
-  if (sym === 'USDE' || sym === 'SUSDE') return resolveLogo('/logos/usde.svg', '/logos/vault.svg');
+  if (sym === 'USDT' || sym === 'USDT0' || sym === 'USD₮0') return '/logos/usdt.svg';
+  if (sym === 'WBTC' || sym === 'BTCB' || sym === 'CBBTC' || sym === 'BTC') return '/logos/wbtc.svg';
+  if (sym === 'DAI' || sym === 'SDAI' || sym === 'USDS' || sym === 'SUSDS') return '/logos/dai.svg';
+  if (sym === 'JUPSOL') return '/logos/jupsol.svg';
+  if (sym === 'WSTETH' || sym === 'STETH') return '/logos/wsteth.svg';
+  if (sym === 'USDE' || sym === 'SUSDE') return '/logos/usde.svg';
   if (sym === 'ETH' || sym === 'WETH') return '/logos/ethereum.svg';
   if (sym === 'SOL' || sym === 'WSOL') return '/logos/solana.svg';
   if (sym === 'ARB') return '/logos/arbitrum.svg';
@@ -629,10 +564,10 @@ function getTokenLogoPath(symbol, chain) {
   if (sym === 'BERA' || sym === 'WBERA') return '/logos/berachain.svg';
   if (sym === 'S' || sym === 'WS') return '/logos/sonic.svg';
   if (sym === 'WLD') return '/logos/worldchain.svg';
-  if (sym === 'AERO') return resolveLogo('/logos/aerodrome.svg', chainLogo);
-  if (sym === 'TIA') return resolveLogo('/logos/celestia.svg', '/logos/cosmos.svg');
-  if (sym === 'INJ') return resolveLogo('/logos/injective.svg', '/logos/cosmos.svg');
-  if (sym === 'NTRN') return resolveLogo('/logos/neutron.svg', '/logos/cosmos.svg');
+  if (sym === 'AERO') return '/logos/aerodrome.svg';
+  if (sym === 'TIA') return '/logos/celestia.svg';
+  if (sym === 'INJ') return '/logos/injective.svg';
+  if (sym === 'NTRN') return '/logos/neutron.svg';
   if (sym === 'OSMO') return '/logos/osmosis.svg';
   if (sym === 'ATOM') return '/logos/cosmos.svg';
   if (sym === 'SUI') return '/logos/sui.svg';
@@ -648,13 +583,13 @@ function getBridgeProviderLogosHtml(pref) {
   if (p === 'lifi') return `<img src="/logos/lifi.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
   if (p === 'relay') return `<img src="/logos/relay.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
   if (p === 'mayan' || p === 'mayan_swift') {
-    return `<img src="${resolveLogo('/logos/mayan.svg', '/logos/relay.svg')}" width="14" height="14" alt="" class="chain-logo-xs" />`;
+    return `<img src="/logos/mayan.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
   }
   if (p === 'debridge' || p === 'debridge_dln') {
-    return `<img src="${resolveLogo('/logos/debridge.svg', '/logos/lifi.svg')}" width="14" height="14" alt="" class="chain-logo-xs" />`;
+    return `<img src="/logos/debridge.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
   }
   if (p === 'skip') {
-    return `<img src="${resolveLogo('/logos/skip.svg', '/logos/cosmos.svg')}" width="14" height="14" alt="" class="chain-logo-xs" />`;
+    return `<img src="/logos/skip.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
   }
   return `<img src="/logos/relay.svg" width="14" height="14" alt="" class="chain-logo-xs" /><img src="/logos/lifi.svg" width="14" height="14" alt="" class="chain-logo-xs" />`;
 }
@@ -723,11 +658,6 @@ function setUiMode(mode, { persist = true, silent = false } = {}) {
       burnEl.checked = false;
       needPlanRecompute = true;
     }
-    const feeSel = document.getElementById('protocolFeeSelect');
-    if (feeSel && feeSel.value !== 'tiered') {
-      feeSel.value = 'tiered';
-      needPlanRecompute = true;
-    }
     if (currentScan?.assets) {
       for (const a of currentScan.assets) {
         if (a.action === 'BURN_ZERO_LIQUIDITY' && selectedAssetIds.has(a.id)) {
@@ -768,10 +698,56 @@ function setUiMode(mode, { persist = true, silent = false } = {}) {
 }
 
 let heroScenePromise = null;
+let preservationPromise = null;
 let preservationToolsPromise = null;
+let familiesLoadedPromise = null;
 let latestSolanaOverview = null;
 let pendingBatchSummary = null;
 let isPreparingOneClickBatch = false;
+
+function ensureFamiliesLoaded() {
+  if (familiesLoadedPromise) return familiesLoadedPromise;
+  familiesLoadedPromise = api('/api/families')
+    .then((res) => {
+      for (const f of res.families || []) {
+        familyMetas[f.family] = f;
+      }
+      updateFamilyChrome();
+      const modal = document.getElementById('walletModalBackdrop');
+      if (modal && !modal.classList.contains('hidden')) {
+        renderWalletModalContent();
+      }
+      return familyMetas;
+    })
+    .catch(() => {
+      familiesLoadedPromise = null;
+      return familyMetas;
+    });
+  return familiesLoadedPromise;
+}
+
+function ensurePreservationLoaded() {
+  if (typeof document !== 'undefined' && !document.querySelector('link[data-turgalium-preservation-css]')) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/preservation.css?v=8';
+    link.dataset.turgaliumPreservationCss = '1';
+    document.head.appendChild(link);
+  }
+  if (preservationPromise) return preservationPromise;
+  preservationPromise = import('./preservation.js?v=7')
+    .then((mod) => {
+      if (currentScan && !window.__turgaliumPreservation?.getLatest?.()) {
+        window.__turgaliumPreservation?.runPreservationOptimization?.(currentScan);
+      }
+      return mod;
+    })
+    .catch((err) => {
+      preservationPromise = null;
+      throw err;
+    });
+  return preservationPromise;
+}
 
 function ensureHeroScene() {
   if (heroScene) return Promise.resolve(heroScene);
@@ -829,6 +805,8 @@ function openApp(viewName = 'scanner') {
   document.getElementById('siteShell').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
   heroScene?.setPaused(true);
+  ensureFamiliesLoaded();
+  ensurePreservationLoaded().catch(() => {});
   ensurePreservationToolsLoaded().catch(() => {});
   switchView(mapped);
   renderInflightBridgeBanner();
@@ -1145,6 +1123,7 @@ function getScanAddressForSession(family, session) {
 
 function selectFamily(family, { autoScanConnected = true } = {}) {
   activeFamily = family || 'evm';
+  ensureFamiliesLoaded();
   // Default to Direct conversion mode across all families (matches Rabby/EVM UX; users can still toggle Gasless)
   executionMode = 'direct';
   document.querySelectorAll('.mode-opt[data-exec-mode]').forEach((b) => {
@@ -1364,6 +1343,9 @@ async function runScan({
   };
 
   try {
+    // Ensure preservation.js fetch observer is installed before hydrate/scan fires so it consumes hydrated.preservation directly
+    await ensurePreservationLoaded().catch(() => {});
+    if (seq !== scanSeq) return;
     // 1-round-trip hydration via POST /api/workspace/hydrate (scan + plan + preservation + Solana overview)
     let hydrated = null;
     let fallbackToScan = false;
@@ -1672,8 +1654,8 @@ function renderAll() {
       totals: {
         ...t,
         effectiveProtocolFeeUsd: fin.useTiered ? fin.tieredInfo.feeUsd : safeNum(t.protocolFeeUsd),
-        effectiveNetSolanaUsdc: fin.netUsdc,
-        effectiveNetSolanaSol: fin.netSol,
+        effectiveNetSolanaUsdc: fin.effectiveNetUsdc,
+        effectiveNetSolanaSol: fin.effectiveNetSol,
       },
     };
     svgHost.innerHTML = renderConvergenceSvg(svgPlan, currentScan);
@@ -2362,7 +2344,6 @@ function renderDefiUnwindPanel() {
           pos.debtUsd > 0 && pos.netUsd !== null
             ? `Net $${pos.netUsd.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
             : a.chainName;
-        const chainLogoCls = needsLightLogoBacking(a.chain) ? ' logo-light-backing' : '';
 
         const techDetailsRows = [
           `<div class="defi-tech-kv"><span>Protocol contract</span><code class="mono">${escHtml(pos.contractAddress)}</code></div>`,
@@ -2386,7 +2367,7 @@ function renderDefiUnwindPanel() {
               </label>
               <div class="defi-pos-body">
                 <div class="defi-pos-route-line">
-                  <img src="${escHtml(pos.chainLogo)}" width="15" height="15" alt="" class="chain-logo-xs${chainLogoCls}" />
+                  <img src="${escHtml(pos.chainLogo)}" width="15" height="15" alt="" class="chain-logo-xs" />
                   <span class="defi-route-text">${escHtml(pos.routeLine)}</span>
                 </div>
                 <div class="defi-pos-badges">
@@ -2627,6 +2608,8 @@ async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aa
         }
         const permSig = await signGaslessTypedData(permReq.typedData, plan.chainId, {
           expectedFrom: connectedEvm,
+          expectedVerifyingContract: permReq.token,
+          expectedRecipient: connectedEvm,
         });
         signedPermits.push({
           token: permReq.token,
@@ -2641,6 +2624,8 @@ async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aa
       }
       const intentSig = await signGaslessTypedData(sp.typedData, plan.chainId, {
         expectedFrom: connectedEvm,
+        expectedVerifyingContract: plan.flashUnwindContract || plan.contractAddress || undefined,
+        expectedRecipient: connectedEvm,
       });
 
       if (triggerBtn) {
@@ -2924,8 +2909,6 @@ function renderAssetList() {
       const tokenLogo = getTokenLogoPath(a.symbol, a.chain);
       const mainLogo = protoLogo || tokenLogo;
       const showSubLogo = Boolean(mainLogo !== chainLogo);
-      const mainLightCls = needsLightLogoBacking(mainLogo) ? ' logo-light-backing' : '';
-      const subLightCls = needsLightLogoBacking(a.chain) ? ' logo-light-backing' : '';
       const usdStr =
         a.action === 'BURN_ZERO_LIQUIDITY'
           ? '$0.00'
@@ -2958,8 +2941,8 @@ function renderAssetList() {
           <input type="checkbox" class="asset-chk" data-asset-id="${escHtml(a.id)}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} aria-label="Select ${escHtml(a.symbol)} on ${escHtml(a.chainName)}" />
           <div class="asset-row-id">
             <span class="asset-logo-wrap">
-              <img src="${escHtml(mainLogo)}" width="19" height="19" alt="" class="asset-logo-main${mainLightCls}" />
-              ${showSubLogo ? `<img src="${escHtml(chainLogo)}" width="14" height="14" alt="" class="asset-logo-sub${subLightCls}" />` : ''}
+              <img src="${escHtml(mainLogo)}" width="19" height="19" alt="" class="asset-logo-main" />
+              ${showSubLogo ? `<img src="${escHtml(chainLogo)}" width="14" height="14" alt="" class="asset-logo-sub" />` : ''}
             </span>
             <div class="asset-row-name-col">
               <div class="asset-row-sym">
@@ -3678,7 +3661,9 @@ async function syncBackgroundJobs() {
 
     const hasActive = backgroundJobs.some((j) => j.status === 'active');
     if (hasActive && !bgPollTimer) {
-      bgPollTimer = setInterval(syncBackgroundJobs, 3000);
+      bgPollTimer = setInterval(() => {
+        if (!document.hidden) syncBackgroundJobs();
+      }, 3000);
     } else if (!hasActive && bgPollTimer) {
       clearInterval(bgPollTimer);
       bgPollTimer = null;
@@ -4951,9 +4936,14 @@ async function ensureChainGasAutomatically({
       if (onStatus) {
         onStatus(`Confirm ~$${amountUsd.toFixed(2)} SOL gas drop (${sourceLabel} → ${targetChainName})…`);
       }
+      const refuelMaxLamports =
+        quote.amountInWei && /^\d+$/.test(String(quote.amountInWei))
+          ? BigInt(quote.amountInWei) * 2n + 5_000_000n
+          : undefined;
       await signAndSendSolanaVersionedTx(quote.solanaTransaction.serializedTransactionBase64, {
         expectedFeePayer: matchedSource.userAddress || quote.solanaTransaction.feePayer,
-        allowedProgramIds: quote.solanaTransaction.allowedProgramIds,
+        flow: 'relay_gas_refuel',
+        maxLamports: refuelMaxLamports,
       });
       if (solanaBalances && typeof solanaBalances.solBalance === 'number') {
         solanaBalances.solBalance = Math.max(0, solanaBalances.solBalance - safeNum(quote.amountInUi));
@@ -5044,9 +5034,14 @@ async function executeOneClickGasRefuel(fromChain, toChain, triggerBtn) {
     });
     if (isSolSource && quote?.solanaTransaction?.serializedTransactionBase64) {
       if (triggerBtn) triggerBtn.textContent = 'Confirm SOL gas drop in Solana wallet…';
+      const refuelMaxLamports =
+        quote.amountInWei && /^\d+$/.test(String(quote.amountInWei))
+          ? BigInt(quote.amountInWei) * 2n + 5_000_000n
+          : undefined;
       await signAndSendSolanaVersionedTx(quote.solanaTransaction.serializedTransactionBase64, {
         expectedFeePayer: solAddr,
-        allowedProgramIds: quote.solanaTransaction.allowedProgramIds,
+        flow: 'relay_gas_refuel',
+        maxLamports: refuelMaxLamports,
       });
     } else {
       const tx = quote?.transaction;
@@ -5862,7 +5857,7 @@ function renderWalletModalContent() {
         {
           id: 'cosmostation',
           name: 'Cosmostation',
-          logo: resolveLogo('/logos/cosmostation.svg', '/logos/cosmos.svg'),
+          logo: '/logos/cosmostation.svg',
           installUrl: 'https://www.cosmostation.io/wallet',
           sub: 'Cosmostation browser extension',
         },
@@ -6170,21 +6165,27 @@ function renderWalletModalContent() {
     });
   });
 
-  listEl.querySelector('[data-pick-coinbase]')?.addEventListener('click', async () => {
-    const connectPromise = connectCoinbaseSmartWallet(evmCallbacks);
-    walletModalError = null;
-    walletModalConnecting = 'coinbase';
-    renderWalletModalContent();
-    try {
-      const res = await connectPromise;
-      await handleEvmConnected(res);
-    } catch (err) {
-      walletModalConnecting = null;
-      walletModalError = err?.message || 'Coinbase Smart Wallet connection cancelled.';
+  const coinbaseBtn = listEl.querySelector('[data-pick-coinbase]');
+  if (coinbaseBtn) {
+    const warmCoinbase = () => preloadWalletSdks();
+    coinbaseBtn.addEventListener('pointerenter', warmCoinbase, { once: true });
+    coinbaseBtn.addEventListener('focus', warmCoinbase, { once: true });
+    coinbaseBtn.addEventListener('click', async () => {
+      const connectPromise = connectCoinbaseSmartWallet(evmCallbacks);
+      walletModalError = null;
+      walletModalConnecting = 'coinbase';
       renderWalletModalContent();
-      showToast(walletModalError);
-    }
-  });
+      try {
+        const res = await connectPromise;
+        await handleEvmConnected(res);
+      } catch (err) {
+        walletModalConnecting = null;
+        walletModalError = err?.message || 'Coinbase Smart Wallet connection cancelled.';
+        renderWalletModalContent();
+        showToast(walletModalError);
+      }
+    });
+  }
 
   listEl.querySelector('[data-pick-wc]')?.addEventListener('click', async () => {
     if (!getEffectiveWalletConnectProjectId()) {
@@ -6417,7 +6418,7 @@ function renderWalletModalContent() {
 
 function openWalletModal(kind = 'evm') {
   refreshInstalledWallets();
-  preloadWalletSdks();
+  ensureFamiliesLoaded();
   walletModalError = null;
   walletModalErrorAction = null;
   walletModalConnecting = null;
@@ -6595,20 +6596,6 @@ function wireEvents() {
     recomputePlan();
   });
   document.getElementById('bridgePrefSelect')?.addEventListener('change', recomputePlan);
-  document.getElementById('protocolFeeSelect')?.addEventListener('change', recomputePlan);
-  document.getElementById('feeRecipientInput')?.addEventListener('change', (e) => {
-    const val = e.target.value.trim();
-    try {
-      if (val && /^0x[0-9a-fA-F]{40}$/.test(val)) {
-        window.localStorage?.setItem(FEE_RECIPIENT_STORAGE_KEY, val);
-      } else if (!val) {
-        window.localStorage?.removeItem(FEE_RECIPIENT_STORAGE_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-    recomputePlan();
-  });
 
   document.querySelectorAll('.contract-tab').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -6910,30 +6897,17 @@ function wireEvents() {
   });
 }
 
+// Activate non-blocking Google Fonts stylesheet without inline onload handler (strict CSP script-src 'self')
+const googleFontsLinkEl = document.getElementById('googleFontsLink');
+if (googleFontsLinkEl && googleFontsLinkEl.media === 'print') {
+  googleFontsLinkEl.media = 'all';
+}
+
 initUiMode();
 wireEvents();
-api('/api/families')
-  .then((res) => {
-    for (const f of res.families || []) {
-      familyMetas[f.family] = f;
-    }
-    updateFamilyChrome();
-  })
-  .catch(() => {});
 loadWalletConnectorConfig().then((cfg) => {
   adminSessionRequired = Boolean(cfg?.adminSessionRequired);
   adminSessionLoaded = true;
-  const feeInput = document.getElementById('feeRecipientInput');
-  if (feeInput) {
-    let saved = null;
-    try {
-      saved = window.localStorage?.getItem(FEE_RECIPIENT_STORAGE_KEY);
-    } catch {
-      saved = null;
-    }
-    const initial = cfg?.protocolFee?.feeRecipientEvm || saved || '';
-    if (initial && !feeInput.value) feeInput.value = initial;
-  }
   syncDestinationUiState();
   window.dispatchEvent(
     new CustomEvent('turgalium:config-loaded', {
@@ -6942,11 +6916,45 @@ loadWalletConnectorConfig().then((cfg) => {
   );
   if (canAccessAdminRoutes()) {
     syncBackgroundJobs();
-    loadAgentsAndPlugins();
+    if (activeView === 'agents') {
+      loadAgentsAndPlugins();
+    }
   } else {
     renderAgentsLockedState();
   }
 });
+
+const primarySweepCtaEl = document.getElementById('runLiveQueueBtn');
+if (primarySweepCtaEl && typeof window.IntersectionObserver === 'function') {
+  const ctaIo = new window.IntersectionObserver(
+    (entries) => {
+      primaryCtaInView = Boolean(entries[0]?.isIntersecting);
+      syncMobileStickySweepBar();
+    },
+    { threshold: 0.1 }
+  );
+  ctaIo.observe(primarySweepCtaEl);
+}
+document.getElementById('mobileStickySweepBtn')?.addEventListener('click', () => {
+  document.getElementById('runLiveQueueBtn')?.click();
+});
+window.addEventListener('resize', () => syncMobileStickySweepBar());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (bgPollTimer) syncBackgroundJobs();
+  if (inFlightPollTimer) pollInflightBridgesFinality({ manual: false });
+});
+renderEmptyScanState();
+let zeroKeyAiAgent = 'ChatGPT';
+let zeroKeyAiOutput = 'USDC';
+let zeroKeyAiInitialized = false;
+
+initInflightBridgeTracker();
+registerServiceWorker();
+initZeroKeyAiLaunchpad();
+// Hydrate ?wallet= / ?view=ai deep links BEFORE mounting hero SVG so deep links skip downloading gsap.js
+hydrateFromReviewLink();
+
 const heroCanvasEl = document.getElementById('turgaliumHeroCanvas');
 if (heroCanvasEl) {
   if (!document.getElementById('siteShell')?.classList.contains('hidden')) {
@@ -6969,31 +6977,6 @@ if (heroCanvasEl) {
   }
 }
 
-const primarySweepCtaEl = document.getElementById('runLiveQueueBtn');
-if (primarySweepCtaEl && typeof window.IntersectionObserver === 'function') {
-  const ctaIo = new window.IntersectionObserver(
-    (entries) => {
-      primaryCtaInView = Boolean(entries[0]?.isIntersecting);
-      syncMobileStickySweepBar();
-    },
-    { threshold: 0.1 }
-  );
-  ctaIo.observe(primarySweepCtaEl);
-}
-document.getElementById('mobileStickySweepBtn')?.addEventListener('click', () => {
-  document.getElementById('runLiveQueueBtn')?.click();
-});
-window.addEventListener('resize', () => syncMobileStickySweepBar());
-renderEmptyScanState();
-let zeroKeyAiAgent = 'ChatGPT';
-let zeroKeyAiOutput = 'USDC';
-let zeroKeyAiInitialized = false;
-
-initInflightBridgeTracker();
-registerServiceWorker();
-initZeroKeyAiLaunchpad();
-hydrateFromReviewLink();
-
 async function runUnifiedScan() {
   if (!unifiedWallets.length) return;
   const btn = document.getElementById('unifiedAddSubmitBtn');
@@ -7002,6 +6985,7 @@ async function runUnifiedScan() {
     btn.textContent = 'Unifying…';
   }
   try {
+    await ensurePreservationLoaded().catch(() => {});
     const scan = await api('/api/scan/unified', {
       method: 'POST',
       body: JSON.stringify({
@@ -7634,7 +7618,7 @@ function ensureInflightPolling() {
   );
   if (hasPending && !inFlightPollTimer) {
     inFlightPollTimer = setInterval(() => {
-      pollInflightBridgesFinality({ manual: false });
+      if (!document.hidden) pollInflightBridgesFinality({ manual: false });
     }, 12000);
   } else if (!hasPending && inFlightPollTimer) {
     clearInterval(inFlightPollTimer);
@@ -8831,8 +8815,8 @@ function hydrateFromReviewLink() {
 
   if (rawOutput === 'SOL' || rawOutput === 'USDC') {
     outputAsset = rawOutput;
-    document.querySelectorAll('.out-btn[data-output]').forEach((b) => {
-      b.classList.toggle('active', b.dataset.output === outputAsset);
+    document.querySelectorAll('.seg-opt[data-out-asset]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.outAsset === outputAsset);
     });
   }
   if (rawDest && isValidSolanaBase58(rawDest)) {

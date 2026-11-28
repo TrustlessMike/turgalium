@@ -140,96 +140,109 @@ describe('Wave 10 Cross-Lane Integration Tie-Ups', () => {
     assert.equal(nobleFlat.feeBreakdown.feeBps, 700);
 
     // Verify all 6 non-EVM adapters' buildGaslessIntent default to $0.00 (0 bps) on $10,000
-    const cosmosIntent = await cosmosAdapter.buildGaslessIntent({
-      chain: 'noble',
-      userAddress: 'noble1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5h568l',
-      solanaDestination: SOL_DEST,
-      assets: [nobleUsdc],
-      outputAsset: 'USDC',
-    });
-    assert.equal(cosmosIntent.protocolFeeUsd, 0);
-    assert.equal(cosmosIntent.protocolFeeBps, 0);
+    // Mock slow external fee-lookup endpoints deterministically while running all 6 adapters in parallel.
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('mempool.space/api/v1/fees/recommended')) {
+        return new Response(JSON.stringify({ fastestFee: 12, halfHourFee: 8, hourFee: 5 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('tonapi.io/v2/gasless/config')) {
+        return new Response(
+          JSON.stringify({ relay_address: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c', gas_jettons: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
 
-    const suiIntent = await suiAdapter.buildGaslessIntent({
-      chain: 'sui',
-      userAddress: '0x' + '11'.repeat(32),
-      solanaDestination: SOL_DEST,
-      assets: [makeAsset({ chain: 'sui', chainName: 'Sui', grossUsd: 10_000 })],
-      outputAsset: 'USDC',
-    });
-    assert.equal(suiIntent.protocolFeeUsd, 0);
-    assert.equal(suiIntent.protocolFeeBps, 0);
-
-    const aptosIntent = await aptosAdapter.buildGaslessIntent({
-      chain: 'aptos',
-      userAddress: '0x' + '22'.repeat(32),
-      solanaDestination: SOL_DEST,
-      assets: [makeAsset({ chain: 'aptos', chainName: 'Aptos', grossUsd: 10_000 })],
-      outputAsset: 'USDC',
-    });
-    assert.equal(aptosIntent.protocolFeeUsd, 0);
-    assert.equal(aptosIntent.protocolFeeBps, 0);
-
-    const btcIntent = await btcAdapter.buildGaslessIntent({
-      chain: 'btc',
-      userAddress: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
-      solanaDestination: SOL_DEST,
-      assets: [
-        makeAsset({
+    try {
+      const [cosmosIntent, suiIntent, aptosIntent, btcIntent, tonIntent, tronIntent] = await Promise.all([
+        cosmosAdapter.buildGaslessIntent({
+          chain: 'noble',
+          userAddress: 'noble1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq5h568l',
+          solanaDestination: SOL_DEST,
+          assets: [nobleUsdc],
+          outputAsset: 'USDC',
+        }),
+        suiAdapter.buildGaslessIntent({
+          chain: 'sui',
+          userAddress: '0x' + '11'.repeat(32),
+          solanaDestination: SOL_DEST,
+          assets: [makeAsset({ chain: 'sui', chainName: 'Sui', grossUsd: 10_000 })],
+          outputAsset: 'USDC',
+        }),
+        aptosAdapter.buildGaslessIntent({
+          chain: 'aptos',
+          userAddress: '0x' + '22'.repeat(32),
+          solanaDestination: SOL_DEST,
+          assets: [makeAsset({ chain: 'aptos', chainName: 'Aptos', grossUsd: 10_000 })],
+          outputAsset: 'USDC',
+        }),
+        btcAdapter.buildGaslessIntent({
           chain: 'btc',
-          chainName: 'Bitcoin',
-          address: 'native',
-          symbol: 'BTC',
-          decimals: 8,
-          rawBalance: '11627907',
-          uiBalance: 0.11627907,
-          grossUsd: 10_000,
-          action: 'SELL_AND_BRIDGE',
+          userAddress: 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
+          solanaDestination: SOL_DEST,
+          assets: [
+            makeAsset({
+              chain: 'btc',
+              chainName: 'Bitcoin',
+              address: 'native',
+              symbol: 'BTC',
+              decimals: 8,
+              rawBalance: '11627907',
+              uiBalance: 0.11627907,
+              grossUsd: 10_000,
+              action: 'SELL_AND_BRIDGE',
+            }),
+          ],
+          outputAsset: 'USDC',
         }),
-      ],
-      outputAsset: 'USDC',
-    });
-    assert.equal(btcIntent.protocolFeeUsd, 0);
-    assert.equal(btcIntent.protocolFeeBps, 0);
-
-    const tonIntent = await tonAdapter.buildGaslessIntent({
-      chain: 'ton',
-      userAddress: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c',
-      solanaDestination: SOL_DEST,
-      assets: [
-        makeAsset({
+        tonAdapter.buildGaslessIntent({
           chain: 'ton',
-          chainName: 'TON',
-          address: 'native',
-          symbol: 'TON',
-          decimals: 9,
-          grossUsd: 10_000,
-          action: 'SELL_AND_BRIDGE',
+          userAddress: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c',
+          solanaDestination: SOL_DEST,
+          assets: [
+            makeAsset({
+              chain: 'ton',
+              chainName: 'TON',
+              address: 'native',
+              symbol: 'TON',
+              decimals: 9,
+              grossUsd: 10_000,
+              action: 'SELL_AND_BRIDGE',
+            }),
+          ],
+          outputAsset: 'USDC',
         }),
-      ],
-      outputAsset: 'USDC',
-    });
-    assert.equal(tonIntent.protocolFeeUsd, 0);
-    assert.equal(tonIntent.protocolFeeBps, 0);
-
-    const tronIntent = await tronAdapter.buildGaslessIntent({
-      chain: 'tron',
-      userAddress: 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7',
-      solanaDestination: SOL_DEST,
-      assets: [
-        makeAsset({
+        tronAdapter.buildGaslessIntent({
           chain: 'tron',
-          chainName: 'Tron',
-          address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
-          symbol: 'USDT',
-          grossUsd: 10_000,
-          action: 'SELL_AND_BRIDGE',
+          userAddress: 'TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7',
+          solanaDestination: SOL_DEST,
+          assets: [
+            makeAsset({
+              chain: 'tron',
+              chainName: 'Tron',
+              address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+              symbol: 'USDT',
+              grossUsd: 10_000,
+              action: 'SELL_AND_BRIDGE',
+            }),
+          ],
+          outputAsset: 'USDC',
         }),
-      ],
-      outputAsset: 'USDC',
-    });
-    assert.equal(tronIntent.protocolFeeUsd, 0);
-    assert.equal(tronIntent.protocolFeeBps, 0);
+      ]);
+
+      for (const intent of [cosmosIntent, suiIntent, aptosIntent, btcIntent, tonIntent, tronIntent]) {
+        assert.equal(intent.protocolFeeUsd, 0);
+        assert.equal(intent.protocolFeeBps, 0);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('removes dead solana-rpc.publicnode.com from all Solana RPC lists and keeps live endpoints', () => {

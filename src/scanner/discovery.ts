@@ -1,23 +1,21 @@
 import { PublicKey } from '@solana/web3.js';
-import {
-  decodeAaveV3ReserveData,
-  decodeAbiUint256Word,
-  DEFI_SELECTORS,
-  encodeAaveGetReserveData,
-  encodeErc4626ConvertToAssets,
-  isAllowedAaveV3Pool,
-  isCuratedDefiVault,
-  pad32Hex,
-} from '../defi/extractors.js';
+import { decodeAbiUint256Word } from '../defi/extractors.js';
+import { fetchWithTimeout } from '../lib/http.js';
 import { DEAD_BURN_ADDRESS, EVM_CHAINS } from './chains.js';
 import {
   decodeMulticall3Aggregate3,
   encodeMulticall3Aggregate3,
+  evmJsonRpcBatch,
   evmJsonRpcCall,
   isEvmExecutionRevertError,
 } from './rpc.js';
 import { sanitizeTokenName, sanitizeTokenSymbol } from './sanitize.js';
 import type { EvmChainId } from './types.js';
+
+const NATIVE_FETCH = globalThis.fetch;
+function isUsingNativeFetch(): boolean {
+  return globalThis.fetch === NATIVE_FETCH;
+}
 
 export const SOLANA_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 export const SOLANA_RPC_URLS = [
@@ -92,870 +90,6 @@ export function getL2IndexerProvider(): 'sim' | 'alchemy' | 'moralis' | 'none' {
   if (process.env.ALCHEMY_API_KEY?.trim()) return 'alchemy';
   if (process.env.MORALIS_API_KEY?.trim()) return 'moralis';
   return 'none';
-}
-
-export interface DetectedDefiReceipt {
-  kind: 'aave_v3' | 'erc4626';
-  protocol: string;
-  protocolAddress: string;
-  underlyingAddress: string;
-}
-
-function decodeAbiAddressWord(hex: string): string | null {
-  const clean = hex.replace(/^0x/, '');
-  if (clean.length < 64) return null;
-  const addr = '0x' + clean.slice(24, 64).toLowerCase();
-  if (addr === '0x0000000000000000000000000000000000000000') return null;
-  return addr;
-}
-
-/**
- * Probes arbitrary discovered ERC-20 contracts in Multicall3 batches to automatically detect:
- *  - Verified Aave v3 aTokens via `UNDERLYING_ASSET_ADDRESS()` (0xb16a19de) + `POOL()` (0x7535d246),
- *    checked against the per-chain Aave v3 Pool allowlist AND authenticated via
- *    `POOL.getReserveData(underlying)` (`0x35ea6a75`) confirming `aTokenAddress === tokenAddr`
- *    (explicitly rejecting `variableDebt*`, `stableDebt*`, and spoofed airdrop contracts).
- *  - Verified ERC-4626 Vaults via `asset()` (0x38d52e0f) + onchain backing checks for non-curated vaults.
- */
-export async function probeDefiReceiptContracts(
-  chain: EvmChainId,
-  tokenAddresses: string[],
-  rawBalances?: Map<string, bigint>
-): Promise<Map<string, DetectedDefiReceipt>> {
-  const detected = new Map<string, DetectedDefiReceipt>();
-  const cfg = EVM_CHAINS[chain];
-  const unique = Array.from(
-    new Set(tokenAddresses.filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a)).map((a) => a.toLowerCase()))
-  ).slice(0, 20);
-  if (!cfg || !unique.length) return detected;
-
-  // Pass 1 — 3 probes per token: [0] UNDERLYING_ASSET_ADDRESS(), [1] POOL(), [2] asset()
-  const calls = unique.flatMap((target) => [
-    { target, allowFailure: true, callData: DEFI_SELECTORS.aaveUnderlyingAsset },
-    { target, allowFailure: true, callData: DEFI_SELECTORS.aaveV3Pool },
-    { target, allowFailure: true, callData: DEFI_SELECTORS.asset },
-  ]);
-
-  try {
-    const mcData = encodeMulticall3Aggregate3(calls);
-    const json = await evmJsonRpcCall<string>(
-      cfg.rpcUrls,
-      'eth_call',
-      [{ to: cfg.multicall3, data: mcData }, 'latest'],
-      3500
-    );
-    if (!json.result || json.result === '0x') return detected;
-    const results = decodeMulticall3Aggregate3(json.result);
-
-    const aaveCandidates: Array<{
-      tokenAddress: string;
-      poolAddress: string;
-      underlyingAddress: string;
-    }> = [];
-    const erc4626Candidates: Array<{
-      vaultAddress: string;
-      underlyingAddress: string;
-      userShares: bigint;
-    }> = [];
-
-    for (let i = 0; i < unique.length; i++) {
-      const addr = unique[i];
-      const rUnderlying = results[i * 3];
-      const rPool = results[i * 3 + 1];
-      const rAsset = results[i * 3 + 2];
-
-      const aaveUnderlying = rUnderlying?.success ? decodeAbiAddressWord(rUnderlying.returnData) : null;
-      const aavePool = rPool?.success ? decodeAbiAddressWord(rPool.returnData) : null;
-      if (aaveUnderlying && aavePool) {
-        if (isAllowedAaveV3Pool(chain, aavePool)) {
-          aaveCandidates.push({
-            tokenAddress: addr,
-            poolAddress: aavePool,
-            underlyingAddress: aaveUnderlying,
-          });
-        }
-        // Never fall through to ERC-4626 on Aave-shaped contracts (including debt tokens or spoofed pools)
-        continue;
-      }
-
-      const erc4626Asset = rAsset?.success ? decodeAbiAddressWord(rAsset.returnData) : null;
-      if (erc4626Asset && erc4626Asset.toLowerCase() !== addr.toLowerCase()) {
-        if (isCuratedDefiVault(chain, addr)) {
-          detected.set(addr, {
-            kind: 'erc4626',
-            protocol: 'ERC-4626 Vault',
-            protocolAddress: addr,
-            underlyingAddress: erc4626Asset,
-          });
-        } else {
-          erc4626Candidates.push({
-            vaultAddress: addr,
-            underlyingAddress: erc4626Asset,
-            userShares: rawBalances?.get(addr) ?? 0n,
-          });
-        }
-      }
-    }
-
-    // Pass 2 — Authenticate Aave v3 candidates via POOL.getReserveData(underlying) (`0x35ea6a75`)
-    // and verify non-curated ERC-4626 vaults hold real redeemable underlying tokens.
-    if (aaveCandidates.length > 0 || erc4626Candidates.length > 0) {
-      const verifyCalls: Array<{ target: string; allowFailure: boolean; callData: string }> = [];
-      for (const c of aaveCandidates) {
-        verifyCalls.push({
-          target: c.poolAddress,
-          allowFailure: true,
-          callData: encodeAaveGetReserveData(c.underlyingAddress),
-        });
-      }
-      for (const v of erc4626Candidates) {
-        const probeShares = v.userShares > 0n ? v.userShares : 1n;
-        verifyCalls.push(
-          { target: v.vaultAddress, allowFailure: true, callData: DEFI_SELECTORS.erc4626TotalAssets },
-          { target: v.vaultAddress, allowFailure: true, callData: encodeErc4626ConvertToAssets(probeShares) },
-          {
-            target: v.underlyingAddress,
-            allowFailure: true,
-            callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(v.vaultAddress)}`,
-          }
-        );
-      }
-
-      const verifyMc = encodeMulticall3Aggregate3(verifyCalls);
-      const verifyJson = await evmJsonRpcCall<string>(
-        cfg.rpcUrls,
-        'eth_call',
-        [{ to: cfg.multicall3, data: verifyMc }, 'latest'],
-        3500
-      );
-      if (verifyJson.result && verifyJson.result !== '0x') {
-        const verifyDecoded = decodeMulticall3Aggregate3(verifyJson.result);
-        for (let i = 0; i < aaveCandidates.length; i++) {
-          const c = aaveCandidates[i];
-          const r = verifyDecoded[i];
-          if (!r?.success) continue;
-          const reserve = decodeAaveV3ReserveData(r.returnData);
-          if (!reserve?.aTokenAddress) continue;
-          const tokenLower = c.tokenAddress.toLowerCase();
-          if (
-            reserve.variableDebtTokenAddress?.toLowerCase() === tokenLower ||
-            reserve.stableDebtTokenAddress?.toLowerCase() === tokenLower
-          ) {
-            continue;
-          }
-          if (reserve.aTokenAddress.toLowerCase() === tokenLower) {
-            detected.set(tokenLower, {
-              kind: 'aave_v3',
-              protocol: 'Aave v3',
-              protocolAddress: c.poolAddress,
-              underlyingAddress: c.underlyingAddress,
-            });
-          }
-        }
-
-        const ercOffset = aaveCandidates.length;
-        for (let i = 0; i < erc4626Candidates.length; i++) {
-          const v = erc4626Candidates[i];
-          const baseIdx = ercOffset + i * 3;
-          const rTotalAssets = verifyDecoded[baseIdx];
-          const rConvert = verifyDecoded[baseIdx + 1];
-          const rUnderlyingBal = verifyDecoded[baseIdx + 2];
-
-          const totalAssets = rTotalAssets?.success ? decodeAbiUint256Word(rTotalAssets.returnData) : null;
-          const convertAssets = rConvert?.success ? decodeAbiUint256Word(rConvert.returnData) : null;
-          const underlyingBal = rUnderlyingBal?.success
-            ? decodeAbiUint256Word(rUnderlyingBal.returnData)
-            : null;
-
-          if (
-            totalAssets === null ||
-            totalAssets <= 0n ||
-            convertAssets === null ||
-            convertAssets <= 0n ||
-            underlyingBal === null ||
-            underlyingBal <= 0n
-          ) {
-            continue;
-          }
-          if (v.userShares > 0n && underlyingBal < convertAssets) {
-            continue;
-          }
-          detected.set(v.vaultAddress.toLowerCase(), {
-            kind: 'erc4626',
-            protocol: 'ERC-4626 Vault',
-            protocolAddress: v.vaultAddress,
-            underlyingAddress: v.underlyingAddress,
-          });
-        }
-      }
-    }
-  } catch {
-    // non-fatal probe (fails closed)
-  }
-  return detected;
-}
-
-/**
- * Cryptographically verified 4-byte keccak256 ABI selectors for expanded DeFi receipt detection:
- * Morpho Blue / MetaMorpho ERC-4626 vaults, Fluid fTokens, Beefy mooTokens,
- * Pendle SY/PT/YT receipts, and Curve / Convex gauge staking tokens.
- */
-export const EXPANDED_DEFI_SELECTORS = {
-  // Morpho Blue / MetaMorpho ERC-4626
-  morphoSingleton: '0x3acb5624', // MORPHO()
-  morphoCurator: '0xe66f53b7', // curator()
-
-  // Fluid fTokens (Instadapp Fluid ERC-4626)
-  fluidLiquidity: '0x1a686502', // liquidity()
-
-  // Beefy Finance mooTokens (Vault V6/V7)
-  beefyWant: '0x1f1fcd51', // want()
-  beefyPricePerFullShare: '0x77c7b8fc', // getPricePerFullShare()
-  beefyStrategy: '0xa8c62e76', // strategy()
-  beefyStrategyVault: '0xfbfa77cf', // vault()
-  beefyBalance: '0xb69ef8a8', // balance()
-
-  // Pendle SY / PT / YT receipts
-  pendleSy: '0xafd27bf5', // SY()
-  pendlePt: '0xd94073d4', // PT()
-  pendleYt: '0x781c18db', // YT()
-  pendleExpiry: '0xe184c9be', // expiry()
-  pendleYieldToken: '0x76d5de85', // yieldToken()
-  pendleAssetInfo: '0xa40bee50', // assetInfo()
-
-  // Curve LiquidityGauge & Convex BaseRewardPool
-  curveLpToken: '0x82c63066', // lp_token()
-  curveWorkingSupply: '0x17e28089', // working_supply()
-  convexStakingToken: '0x72f702f3', // stakingToken()
-  convexOperator: '0x570ca735', // operator()
-  convexPid: '0xf1068454', // pid()
-  convexRewardToken: '0xf7c618c1', // rewardToken()
-} as const;
-
-/** Canonical Morpho Blue singleton contracts by EVM chain (fail-closed allowlist). */
-export const MORPHO_BLUE_SINGLETONS: Partial<Record<EvmChainId, string>> = {
-  ethereum: '0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb',
-  base: '0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb',
-  arbitrum: '0x6c247b1F6182318877311737BaC0844bAa518F5e',
-  optimism: '0xce95AfbB8EA029495c66020883F87aaE8864AF92',
-  polygon: '0x1bF0c2541F820E775182832f06c0B7Fc27A25f67',
-  unichain: '0x8f5ae9CddB9f68de460C77730b018Ae7E04a140A',
-  worldchain: '0xE741BC7c34758b4caE05062794E8Ae24978AF432',
-  scroll: '0x2dB5a9056cF113342E9C06a26C255c24A19f59d7',
-  ink: '0x857f37517a5f32d1239c58958f14c3f41a2b1f26',
-};
-
-/** Canonical Instadapp Fluid Liquidity Layer singletons by EVM chain (fail-closed allowlist). */
-export const FLUID_LIQUIDITY_SINGLETONS: Partial<Record<EvmChainId, string>> = {
-  ethereum: '0x52Aa899454998Be5b000Ad077a46Bbe360F4e497',
-  arbitrum: '0x52Aa899454998Be5b000Ad077a46Bbe360F4e497',
-  base: '0x52Aa899454998Be5b000Ad077a46Bbe360F4e497',
-  polygon: '0x52Aa899454998Be5b000Ad077a46Bbe360F4e497',
-};
-
-/** Canonical Convex Booster contracts by EVM chain (fail-closed allowlist). */
-export const CONVEX_BOOSTER_CONTRACTS: Partial<Record<EvmChainId, string>> = {
-  ethereum: '0xF403C135812408BFbE8713b5A23a04b3D48AAE31',
-  arbitrum: '0xF403C135812408BFbE8713b5A23a04b3D48AAE31',
-  polygon: '0xF403C135812408BFbE8713b5A23a04b3D48AAE31',
-  optimism: '0xF403C135812408BFbE8713b5A23a04b3D48AAE31',
-};
-
-export type ExpandedDefiProtocolKind =
-  | 'morpho_vault'
-  | 'fluid_ftoken'
-  | 'beefy_mootoken'
-  | 'pendle_sy'
-  | 'pendle_pt'
-  | 'pendle_yt'
-  | 'curve_gauge'
-  | 'convex_gauge';
-
-export interface ExpandedDefiDetection {
-  kind: ExpandedDefiProtocolKind;
-  protocol: string;
-  protocolAddress: string;
-  underlyingAddress: string;
-  /** Optional secondary protocol contract (e.g. Morpho Blue singleton, Fluid Liquidity, Beefy strategy, Pendle SY) */
-  controllerAddress?: string;
-  /** True when the receipt is ERC-4626 redeem()-compatible */
-  erc4626Compatible: boolean;
-  /** Optional Pendle maturity timestamp (epoch seconds) */
-  expiryTimestamp?: number;
-  /** Optional Beefy pricePerFullShare (1e18 scaled) */
-  pricePerFullShare?: bigint;
-  /** Optional Convex pool id */
-  poolId?: number;
-}
-
-export interface ExpandedDefiProbeSignals {
-  chain: EvmChainId;
-  tokenAddress: string;
-  erc4626Asset?: string | null;
-  morphoSingleton?: string | null;
-  fluidLiquidity?: string | null;
-  beefyWant?: string | null;
-  beefyPricePerFullShare?: bigint | null;
-  beefyStrategy?: string | null;
-  beefyBalance?: bigint | null;
-  pendleSy?: string | null;
-  pendlePt?: string | null;
-  pendleYt?: string | null;
-  pendleExpiry?: bigint | null;
-  pendleYieldToken?: string | null;
-  curveLpToken?: string | null;
-  curveWorkingSupply?: bigint | null;
-  convexStakingToken?: string | null;
-  convexOperator?: string | null;
-  convexPid?: bigint | null;
-  // Pass-2 onchain authentication & backing signals
-  totalAssets?: bigint | null;
-  convertToAssets?: bigint | null;
-  vaultUnderlyingBalance?: bigint | null;
-  controllerUnderlyingBalance?: bigint | null;
-  beefyStrategyVault?: string | null;
-  pendleCrossRefMatch?: boolean;
-  pendleSyYieldToken?: string | null;
-  totalSupply?: bigint | null;
-  userShares?: bigint;
-}
-
-/**
- * Pure, strictly fail-closed classifier for expanded DeFi protocol receipts:
- *  - Morpho Blue / MetaMorpho ERC-4626 vaults (verified against MORPHO_BLUE_SINGLETONS + onchain backing)
- *  - Fluid fTokens (verified against FLUID_LIQUIDITY_SINGLETONS + onchain backing)
- *  - Beefy mooTokens (verified via want() + strategy() + strategy.vault() === token + getPricePerFullShare() > 0 + balance() > 0)
- *  - Pendle PT / YT / SY receipts (verified via SY/PT/YT cross-references + non-zero expiry/yieldToken/totalSupply)
- *  - Convex BaseRewardPool gauges (verified against CONVEX_BOOSTER_CONTRACTS + stakingToken backing)
- *  - Curve LiquidityGauge tokens (verified via lp_token() + working_supply() > 0 + lp_token.balanceOf(gauge) > 0)
- */
-export function classifyExpandedDefiProbeResult(
-  signals: ExpandedDefiProbeSignals
-): ExpandedDefiDetection | null {
-  const addrLower = signals.tokenAddress.toLowerCase();
-  const userShares = signals.userShares ?? 0n;
-
-  // 1. Morpho Blue / MetaMorpho ERC-4626 Vault
-  const expectedMorpho = MORPHO_BLUE_SINGLETONS[signals.chain]?.toLowerCase();
-  if (
-    expectedMorpho &&
-    signals.morphoSingleton?.toLowerCase() === expectedMorpho &&
-    signals.erc4626Asset &&
-    signals.erc4626Asset.toLowerCase() !== addrLower
-  ) {
-    const backedByVault =
-      signals.vaultUnderlyingBalance !== null &&
-      signals.vaultUnderlyingBalance !== undefined &&
-      signals.vaultUnderlyingBalance > 0n &&
-      (userShares <= 0n ||
-        (signals.convertToAssets !== null &&
-          signals.convertToAssets !== undefined &&
-          signals.vaultUnderlyingBalance >= signals.convertToAssets));
-    const backedByMorpho =
-      signals.controllerUnderlyingBalance !== null &&
-      signals.controllerUnderlyingBalance !== undefined &&
-      signals.controllerUnderlyingBalance > 0n &&
-      (userShares <= 0n ||
-        (signals.convertToAssets !== null &&
-          signals.convertToAssets !== undefined &&
-          signals.controllerUnderlyingBalance >= signals.convertToAssets));
-
-    if (
-      signals.totalAssets !== null &&
-      signals.totalAssets !== undefined &&
-      signals.totalAssets > 0n &&
-      signals.convertToAssets !== null &&
-      signals.convertToAssets !== undefined &&
-      signals.convertToAssets > 0n &&
-      (backedByVault || backedByMorpho)
-    ) {
-      return {
-        kind: 'morpho_vault',
-        protocol: 'Morpho Vault (MetaMorpho)',
-        protocolAddress: addrLower,
-        underlyingAddress: signals.erc4626Asset.toLowerCase(),
-        controllerAddress: expectedMorpho,
-        erc4626Compatible: true,
-      };
-    }
-    return null;
-  }
-
-  // 2. Fluid fTokens (Instadapp Fluid ERC-4626)
-  const expectedFluid = FLUID_LIQUIDITY_SINGLETONS[signals.chain]?.toLowerCase();
-  if (
-    expectedFluid &&
-    signals.fluidLiquidity?.toLowerCase() === expectedFluid &&
-    signals.erc4626Asset &&
-    signals.erc4626Asset.toLowerCase() !== addrLower
-  ) {
-    const backedByVault =
-      signals.vaultUnderlyingBalance !== null &&
-      signals.vaultUnderlyingBalance !== undefined &&
-      signals.vaultUnderlyingBalance > 0n;
-    const backedByFluid =
-      signals.controllerUnderlyingBalance !== null &&
-      signals.controllerUnderlyingBalance !== undefined &&
-      signals.controllerUnderlyingBalance > 0n &&
-      (userShares <= 0n ||
-        (signals.convertToAssets !== null &&
-          signals.convertToAssets !== undefined &&
-          signals.controllerUnderlyingBalance >= signals.convertToAssets));
-
-    if (
-      signals.totalAssets !== null &&
-      signals.totalAssets !== undefined &&
-      signals.totalAssets > 0n &&
-      signals.convertToAssets !== null &&
-      signals.convertToAssets !== undefined &&
-      signals.convertToAssets > 0n &&
-      (backedByVault || backedByFluid)
-    ) {
-      return {
-        kind: 'fluid_ftoken',
-        protocol: 'Fluid fToken',
-        protocolAddress: addrLower,
-        underlyingAddress: signals.erc4626Asset.toLowerCase(),
-        controllerAddress: expectedFluid,
-        erc4626Compatible: true,
-      };
-    }
-    return null;
-  }
-
-  // 3. Beefy mooTokens (Vault V6/V7)
-  if (
-    signals.beefyWant &&
-    signals.beefyWant.toLowerCase() !== addrLower &&
-    signals.beefyStrategy &&
-    signals.beefyStrategy.toLowerCase() !== addrLower &&
-    signals.beefyPricePerFullShare !== null &&
-    signals.beefyPricePerFullShare !== undefined &&
-    signals.beefyPricePerFullShare > 0n &&
-    signals.beefyBalance !== null &&
-    signals.beefyBalance !== undefined &&
-    signals.beefyBalance > 0n
-  ) {
-    // Fail-closed: strategy.vault() MUST point back to this vault contract
-    if (signals.beefyStrategyVault?.toLowerCase() === addrLower) {
-      return {
-        kind: 'beefy_mootoken',
-        protocol: 'Beefy Vault',
-        protocolAddress: addrLower,
-        underlyingAddress: signals.beefyWant.toLowerCase(),
-        controllerAddress: signals.beefyStrategy.toLowerCase(),
-        erc4626Compatible: false,
-        pricePerFullShare: signals.beefyPricePerFullShare,
-      };
-    }
-    return null;
-  }
-
-  // 4. Pendle PT / YT / SY receipts
-  if (
-    signals.pendleSy &&
-    signals.pendleSy.toLowerCase() !== addrLower &&
-    signals.pendleExpiry !== null &&
-    signals.pendleExpiry !== undefined &&
-    signals.pendleExpiry > 0n &&
-    signals.pendleExpiry < 10_000_000_000n
-  ) {
-    const expiryNum = Number(signals.pendleExpiry);
-    if (signals.pendleYt && signals.pendleYt.toLowerCase() !== addrLower && !signals.pendlePt) {
-      if (signals.pendleCrossRefMatch && signals.pendleSyYieldToken) {
-        return {
-          kind: 'pendle_pt',
-          protocol: 'Pendle PT',
-          protocolAddress: addrLower,
-          underlyingAddress: signals.pendleSyYieldToken.toLowerCase(),
-          controllerAddress: signals.pendleSy.toLowerCase(),
-          erc4626Compatible: false,
-          expiryTimestamp: expiryNum,
-        };
-      }
-      return null;
-    }
-    if (signals.pendlePt && signals.pendlePt.toLowerCase() !== addrLower && !signals.pendleYt) {
-      if (signals.pendleCrossRefMatch && signals.pendleSyYieldToken) {
-        return {
-          kind: 'pendle_yt',
-          protocol: 'Pendle YT',
-          protocolAddress: addrLower,
-          underlyingAddress: signals.pendleSyYieldToken.toLowerCase(),
-          controllerAddress: signals.pendleSy.toLowerCase(),
-          erc4626Compatible: false,
-          expiryTimestamp: expiryNum,
-        };
-      }
-      return null;
-    }
-  }
-
-  if (
-    signals.pendleYieldToken &&
-    signals.pendleYieldToken.toLowerCase() !== addrLower &&
-    signals.totalSupply !== null &&
-    signals.totalSupply !== undefined &&
-    signals.totalSupply > 0n &&
-    signals.vaultUnderlyingBalance !== null &&
-    signals.vaultUnderlyingBalance !== undefined &&
-    signals.vaultUnderlyingBalance > 0n
-  ) {
-    return {
-      kind: 'pendle_sy',
-      protocol: 'Pendle SY',
-      protocolAddress: addrLower,
-      underlyingAddress: signals.pendleYieldToken.toLowerCase(),
-      erc4626Compatible: false,
-    };
-  }
-
-  // 5. Convex BaseRewardPool gauge (operator === canonical Convex Booster)
-  const expectedConvexBooster = CONVEX_BOOSTER_CONTRACTS[signals.chain]?.toLowerCase();
-  if (
-    expectedConvexBooster &&
-    signals.convexOperator?.toLowerCase() === expectedConvexBooster &&
-    signals.convexStakingToken &&
-    signals.convexStakingToken.toLowerCase() !== addrLower &&
-    signals.convexPid !== null &&
-    signals.convexPid !== undefined &&
-    signals.convexPid < 100_000n &&
-    signals.totalSupply !== null &&
-    signals.totalSupply !== undefined &&
-    signals.totalSupply > 0n
-  ) {
-    return {
-      kind: 'convex_gauge',
-      protocol: 'Convex Gauge',
-      protocolAddress: addrLower,
-      underlyingAddress: signals.convexStakingToken.toLowerCase(),
-      controllerAddress: expectedConvexBooster,
-      erc4626Compatible: false,
-      poolId: Number(signals.convexPid),
-    };
-  }
-
-  // 6. Curve LiquidityGauge (lp_token() + working_supply() > 0 + lp_token.balanceOf(gauge) > 0)
-  if (
-    signals.curveLpToken &&
-    signals.curveLpToken.toLowerCase() !== addrLower &&
-    signals.curveWorkingSupply !== null &&
-    signals.curveWorkingSupply !== undefined &&
-    signals.curveWorkingSupply > 0n &&
-    signals.vaultUnderlyingBalance !== null &&
-    signals.vaultUnderlyingBalance !== undefined &&
-    signals.vaultUnderlyingBalance > 0n
-  ) {
-    return {
-      kind: 'curve_gauge',
-      protocol: 'Curve Gauge',
-      protocolAddress: addrLower,
-      underlyingAddress: signals.curveLpToken.toLowerCase(),
-      erc4626Compatible: false,
-    };
-  }
-
-  return null;
-}
-
-/**
- * Lightweight symbol/name metadata hint matcher for expanded DeFi receipt protocols.
- * Never authorizes onchain execution by itself — used only as a fast classification hint
- * alongside onchain verification in `probeExpandedDefiContracts`.
- */
-export function identifyDefiProtocolByMetadata(params: {
-  symbol?: string | null;
-  name?: string | null;
-}): { kind: ExpandedDefiProtocolKind; protocol: string } | null {
-  const sym = (params.symbol ?? '').trim();
-  const name = (params.name ?? '').trim().toLowerCase();
-  const symLower = sym.toLowerCase();
-
-  if (
-    /^gt[a-z0-9]{2,}$/i.test(sym) ||
-    /^steak[a-z0-9]{2,}$/i.test(sym) ||
-    /^bb[a-z0-9]{2,}$/i.test(sym) ||
-    name.includes('metamorpho') ||
-    name.includes('morpho vault') ||
-    name.includes('morpho blue')
-  ) {
-    return { kind: 'morpho_vault', protocol: 'Morpho Vault (MetaMorpho)' };
-  }
-  if (/^f(usdc|usdt|weth|eth|wsteth|wbtc|dai|usds|susde)$/i.test(sym) || name.includes('fluid ')) {
-    return { kind: 'fluid_ftoken', protocol: 'Fluid fToken' };
-  }
-  if (/^moo[A-Za-z0-9_-]{2,}$/.test(sym) || name.includes('beefy')) {
-    return { kind: 'beefy_mootoken', protocol: 'Beefy Vault' };
-  }
-  if (/^PT-[A-Za-z0-9._-]+/i.test(sym) || name.startsWith('pt ')) {
-    return { kind: 'pendle_pt', protocol: 'Pendle PT' };
-  }
-  if (/^YT-[A-Za-z0-9._-]+/i.test(sym) || name.startsWith('yt ')) {
-    return { kind: 'pendle_yt', protocol: 'Pendle YT' };
-  }
-  if (/^SY-[A-Za-z0-9._-]+/i.test(sym) || name.startsWith('sy ')) {
-    return { kind: 'pendle_sy', protocol: 'Pendle SY' };
-  }
-  if (/^cvx[a-z0-9._-]*-f$/i.test(sym) || name.includes('convex') || symLower.includes('cvxcrv')) {
-    return { kind: 'convex_gauge', protocol: 'Convex Gauge' };
-  }
-  if (/-gauge$/i.test(sym) || name.includes('curve') && name.includes('gauge')) {
-    return { kind: 'curve_gauge', protocol: 'Curve Gauge' };
-  }
-  return null;
-}
-
-/**
- * Probes arbitrary discovered ERC-20 contracts in 2 fail-closed Multicall3 passes to identify
- * expanded DeFi receipt tokens:
- *  - Morpho Blue / MetaMorpho ERC-4626 vaults (`MORPHO()` + `asset()` + backing)
- *  - Fluid fTokens (`liquidity()` + `asset()` + backing)
- *  - Beefy mooTokens (`want()` + `getPricePerFullShare()` + `strategy()` + `balance()` + `strategy.vault() === token`)
- *  - Pendle SY / PT / YT receipts (`SY()`, `PT()`, `YT()`, `expiry()`, `yieldToken()` + cross-reference)
- *  - Curve / Convex gauge tokens (`lp_token()` + `working_supply()` / `stakingToken()` + `operator()` + `pid()`)
- *
- * Strictly fail-closed: RPC errors, spoofed singletons, unbacked vaults, or mismatched cross-references
- * are always rejected silently without throwing.
- */
-export async function probeExpandedDefiContracts(params: {
-  chain: EvmChainId;
-  tokenAddresses: string[];
-  rawBalances?: Map<string, bigint>;
-}): Promise<Map<string, ExpandedDefiDetection>> {
-  const detected = new Map<string, ExpandedDefiDetection>();
-  const cfg = EVM_CHAINS[params.chain];
-  const unique = Array.from(
-    new Set(
-      params.tokenAddresses
-        .filter((a) => /^0x[0-9a-fA-F]{40}$/.test(a))
-        .map((a) => a.toLowerCase())
-    )
-  ).slice(0, 16);
-  if (!cfg || !unique.length) return detected;
-
-  // Pass 1 — 16 probes per token in 1 Multicall3 batch
-  const PROBES_PER_TOKEN = 16;
-  const calls = unique.flatMap((target) => [
-    { target, allowFailure: true, callData: DEFI_SELECTORS.asset }, // 0
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.morphoSingleton }, // 1
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.fluidLiquidity }, // 2
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.beefyWant }, // 3
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.beefyPricePerFullShare }, // 4
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.beefyStrategy }, // 5
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.beefyBalance }, // 6
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleSy }, // 7
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendlePt }, // 8
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleYt }, // 9
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleExpiry }, // 10
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleYieldToken }, // 11
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.curveLpToken }, // 12
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.curveWorkingSupply }, // 13
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.convexStakingToken }, // 14
-    { target, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.convexOperator }, // 15
-  ]);
-
-  try {
-    const mcData = encodeMulticall3Aggregate3(calls);
-    const json = await evmJsonRpcCall<string>(
-      cfg.rpcUrls,
-      'eth_call',
-      [{ to: cfg.multicall3, data: mcData }, 'latest'],
-      4000
-    );
-    if (!json.result || json.result === '0x') return detected;
-    const results = decodeMulticall3Aggregate3(json.result);
-
-    type VerifyPlan = {
-      signals: ExpandedDefiProbeSignals;
-      kindHint:
-        | 'morpho'
-        | 'fluid'
-        | 'beefy'
-        | 'pendle_pt'
-        | 'pendle_yt'
-        | 'pendle_sy'
-        | 'convex'
-        | 'curve';
-      callStartIndex: number;
-      callCount: number;
-    };
-
-    const verifyCalls: Array<{ target: string; allowFailure: boolean; callData: string }> = [];
-    const plans: VerifyPlan[] = [];
-    const expectedMorpho = MORPHO_BLUE_SINGLETONS[params.chain]?.toLowerCase();
-    const expectedFluid = FLUID_LIQUIDITY_SINGLETONS[params.chain]?.toLowerCase();
-    const expectedConvex = CONVEX_BOOSTER_CONTRACTS[params.chain]?.toLowerCase();
-
-    for (let i = 0; i < unique.length; i++) {
-      const addr = unique[i];
-      const base = i * PROBES_PER_TOKEN;
-      const userShares = params.rawBalances?.get(addr) ?? 0n;
-      const probeShares = userShares > 0n ? userShares : 1n;
-
-      const erc4626Asset = results[base]?.success ? decodeAbiAddressWord(results[base].returnData) : null;
-      const morphoSingleton = results[base + 1]?.success ? decodeAbiAddressWord(results[base + 1].returnData) : null;
-      const fluidLiquidity = results[base + 2]?.success ? decodeAbiAddressWord(results[base + 2].returnData) : null;
-      const beefyWant = results[base + 3]?.success ? decodeAbiAddressWord(results[base + 3].returnData) : null;
-      const beefyPps = results[base + 4]?.success ? decodeAbiUint256Word(results[base + 4].returnData) : null;
-      const beefyStrategy = results[base + 5]?.success ? decodeAbiAddressWord(results[base + 5].returnData) : null;
-      const beefyBalance = results[base + 6]?.success ? decodeAbiUint256Word(results[base + 6].returnData) : null;
-      const pendleSy = results[base + 7]?.success ? decodeAbiAddressWord(results[base + 7].returnData) : null;
-      const pendlePt = results[base + 8]?.success ? decodeAbiAddressWord(results[base + 8].returnData) : null;
-      const pendleYt = results[base + 9]?.success ? decodeAbiAddressWord(results[base + 9].returnData) : null;
-      const pendleExpiry = results[base + 10]?.success ? decodeAbiUint256Word(results[base + 10].returnData) : null;
-      const pendleYieldToken = results[base + 11]?.success ? decodeAbiAddressWord(results[base + 11].returnData) : null;
-      const curveLpToken = results[base + 12]?.success ? decodeAbiAddressWord(results[base + 12].returnData) : null;
-      const curveWorkingSupply = results[base + 13]?.success ? decodeAbiUint256Word(results[base + 13].returnData) : null;
-      const convexStakingToken = results[base + 14]?.success ? decodeAbiAddressWord(results[base + 14].returnData) : null;
-      const convexOperator = results[base + 15]?.success ? decodeAbiAddressWord(results[base + 15].returnData) : null;
-
-      const baseSignals: ExpandedDefiProbeSignals = {
-        chain: params.chain,
-        tokenAddress: addr,
-        erc4626Asset,
-        morphoSingleton,
-        fluidLiquidity,
-        beefyWant,
-        beefyPricePerFullShare: beefyPps,
-        beefyStrategy,
-        beefyBalance,
-        pendleSy,
-        pendlePt,
-        pendleYt,
-        pendleExpiry,
-        pendleYieldToken,
-        curveLpToken,
-        curveWorkingSupply,
-        convexStakingToken,
-        convexOperator,
-        userShares,
-      };
-
-      const start = verifyCalls.length;
-      if (expectedMorpho && morphoSingleton?.toLowerCase() === expectedMorpho && erc4626Asset && erc4626Asset !== addr) {
-        verifyCalls.push(
-          { target: addr, allowFailure: true, callData: DEFI_SELECTORS.erc4626TotalAssets },
-          { target: addr, allowFailure: true, callData: encodeErc4626ConvertToAssets(probeShares) },
-          { target: erc4626Asset, allowFailure: true, callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(addr)}` },
-          { target: erc4626Asset, allowFailure: true, callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(expectedMorpho)}` }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'morpho', callStartIndex: start, callCount: 4 });
-        continue;
-      }
-
-      if (expectedFluid && fluidLiquidity?.toLowerCase() === expectedFluid && erc4626Asset && erc4626Asset !== addr) {
-        verifyCalls.push(
-          { target: addr, allowFailure: true, callData: DEFI_SELECTORS.erc4626TotalAssets },
-          { target: addr, allowFailure: true, callData: encodeErc4626ConvertToAssets(probeShares) },
-          { target: erc4626Asset, allowFailure: true, callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(addr)}` },
-          { target: erc4626Asset, allowFailure: true, callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(expectedFluid)}` }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'fluid', callStartIndex: start, callCount: 4 });
-        continue;
-      }
-
-      if (beefyWant && beefyWant !== addr && beefyStrategy && beefyStrategy !== addr && beefyPps && beefyPps > 0n && beefyBalance && beefyBalance > 0n) {
-        verifyCalls.push({
-          target: beefyStrategy,
-          allowFailure: true,
-          callData: EXPANDED_DEFI_SELECTORS.beefyStrategyVault,
-        });
-        plans.push({ signals: baseSignals, kindHint: 'beefy', callStartIndex: start, callCount: 1 });
-        continue;
-      }
-
-      if (pendleSy && pendleSy !== addr && pendleExpiry && pendleExpiry > 0n && pendleYt && pendleYt !== addr && !pendlePt) {
-        verifyCalls.push(
-          { target: pendleYt, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendlePt },
-          { target: pendleSy, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleYieldToken }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'pendle_pt', callStartIndex: start, callCount: 2 });
-        continue;
-      }
-
-      if (pendleSy && pendleSy !== addr && pendleExpiry && pendleExpiry > 0n && pendlePt && pendlePt !== addr && !pendleYt) {
-        verifyCalls.push(
-          { target: pendlePt, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleYt },
-          { target: pendleSy, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.pendleYieldToken }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'pendle_yt', callStartIndex: start, callCount: 2 });
-        continue;
-      }
-
-      if (pendleYieldToken && pendleYieldToken !== addr) {
-        verifyCalls.push(
-          { target: addr, allowFailure: true, callData: DEFI_SELECTORS.totalSupply },
-          { target: pendleYieldToken, allowFailure: true, callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(addr)}` }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'pendle_sy', callStartIndex: start, callCount: 2 });
-        continue;
-      }
-
-      if (expectedConvex && convexOperator?.toLowerCase() === expectedConvex && convexStakingToken && convexStakingToken !== addr) {
-        verifyCalls.push(
-          { target: addr, allowFailure: true, callData: EXPANDED_DEFI_SELECTORS.convexPid },
-          { target: addr, allowFailure: true, callData: DEFI_SELECTORS.totalSupply }
-        );
-        plans.push({ signals: baseSignals, kindHint: 'convex', callStartIndex: start, callCount: 2 });
-        continue;
-      }
-
-      if (curveLpToken && curveLpToken !== addr && curveWorkingSupply && curveWorkingSupply > 0n) {
-        verifyCalls.push({
-          target: curveLpToken,
-          allowFailure: true,
-          callData: `${DEFI_SELECTORS.balanceOf}${pad32Hex(addr)}`,
-        });
-        plans.push({ signals: baseSignals, kindHint: 'curve', callStartIndex: start, callCount: 1 });
-      }
-    }
-
-    if (verifyCalls.length > 0) {
-      const verifyMc = encodeMulticall3Aggregate3(verifyCalls);
-      const verifyJson = await evmJsonRpcCall<string>(
-        cfg.rpcUrls,
-        'eth_call',
-        [{ to: cfg.multicall3, data: verifyMc }, 'latest'],
-        4000
-      );
-      if (verifyJson.result && verifyJson.result !== '0x') {
-        const vRes = decodeMulticall3Aggregate3(verifyJson.result);
-        for (const plan of plans) {
-          const idx = plan.callStartIndex;
-          const s = plan.signals;
-          if (plan.kindHint === 'morpho' || plan.kindHint === 'fluid') {
-            s.totalAssets = vRes[idx]?.success ? decodeAbiUint256Word(vRes[idx].returnData) : null;
-            s.convertToAssets = vRes[idx + 1]?.success ? decodeAbiUint256Word(vRes[idx + 1].returnData) : null;
-            s.vaultUnderlyingBalance = vRes[idx + 2]?.success ? decodeAbiUint256Word(vRes[idx + 2].returnData) : null;
-            s.controllerUnderlyingBalance = vRes[idx + 3]?.success ? decodeAbiUint256Word(vRes[idx + 3].returnData) : null;
-          } else if (plan.kindHint === 'beefy') {
-            s.beefyStrategyVault = vRes[idx]?.success ? decodeAbiAddressWord(vRes[idx].returnData) : null;
-          } else if (plan.kindHint === 'pendle_pt' || plan.kindHint === 'pendle_yt') {
-            const crossRefAddr = vRes[idx]?.success ? decodeAbiAddressWord(vRes[idx].returnData) : null;
-            s.pendleCrossRefMatch = crossRefAddr?.toLowerCase() === s.tokenAddress.toLowerCase();
-            s.pendleSyYieldToken = vRes[idx + 1]?.success ? decodeAbiAddressWord(vRes[idx + 1].returnData) : null;
-          } else if (plan.kindHint === 'pendle_sy') {
-            s.totalSupply = vRes[idx]?.success ? decodeAbiUint256Word(vRes[idx].returnData) : null;
-            s.vaultUnderlyingBalance = vRes[idx + 1]?.success ? decodeAbiUint256Word(vRes[idx + 1].returnData) : null;
-          } else if (plan.kindHint === 'convex') {
-            s.convexPid = vRes[idx]?.success ? decodeAbiUint256Word(vRes[idx].returnData) : null;
-            s.totalSupply = vRes[idx + 1]?.success ? decodeAbiUint256Word(vRes[idx + 1].returnData) : null;
-          } else if (plan.kindHint === 'curve') {
-            s.vaultUnderlyingBalance = vRes[idx]?.success ? decodeAbiUint256Word(vRes[idx].returnData) : null;
-          }
-
-          const classified = classifyExpandedDefiProbeResult(s);
-          if (classified) {
-            detected.set(s.tokenAddress.toLowerCase(), classified);
-          }
-        }
-      }
-    }
-  } catch {
-    // non-fatal probe (strictly fail-closed)
-  }
-
-  return detected;
 }
 
 export interface AaveAccountSafety {
@@ -1128,12 +262,9 @@ export async function fetchDexLiquidityBatchWithStatus(
     return { liquidity: out, ok: true, queriedAddresses };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
   try {
     const url = `https://api.dexscreener.com/tokens/v1/${slug}/${unique.join(',')}`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(url, undefined, 3500);
     if (!res.ok) {
       return {
         liquidity: out,
@@ -1210,7 +341,6 @@ export async function fetchDexLiquidityBatchWithStatus(
     }
     return { liquidity: out, ok: true, queriedAddresses };
   } catch (err) {
-    clearTimeout(timer);
     return {
       liquidity: out,
       ok: false,
@@ -1335,19 +465,17 @@ export interface DiscoveredEthToken {
  * Discovers arbitrary ERC-20 tokens (including long-tail dust & zero-liquidity dead tokens)
  * held by an Ethereum Mainnet address via Ethplorer's free public API.
  */
-export async function discoverEthereumTokens(
+async function discoverEthereumTokensWithStatus(
   walletAddress: string,
   maxTokens = 30
-): Promise<DiscoveredEthToken[]> {
+): Promise<{ ok: boolean; tokens: DiscoveredEthToken[] }> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
     const url = `https://api.ethplorer.io/getAddressInfo/${encodeURIComponent(walletAddress)}?apiKey=freekey`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return [];
+    const res = await fetchWithTimeout(url, undefined, 4500);
+    if (!res.ok) return { ok: false, tokens: [] };
 
     const json = (await res.json()) as {
+      error?: unknown;
       tokens?: Array<{
         rawBalance?: string;
         tokenInfo?: {
@@ -1359,6 +487,7 @@ export async function discoverEthereumTokens(
         };
       }>;
     };
+    if (json.error) return { ok: false, tokens: [] };
 
     const items = json.tokens ?? [];
     const out: DiscoveredEthToken[] = [];
@@ -1396,10 +525,17 @@ export async function discoverEthereumTokens(
     const deadCap = Math.min(6, Math.floor(maxTokens / 4));
     const dead = out.filter((t) => t.ethplorerPriceUsd === 0).slice(0, deadCap);
     const valued = out.filter((t) => t.ethplorerPriceUsd > 0).slice(0, maxTokens - dead.length);
-    return [...valued, ...dead];
+    return { ok: true, tokens: [...valued, ...dead] };
   } catch {
-    return [];
+    return { ok: false, tokens: [] };
   }
+}
+
+export async function discoverEthereumTokens(
+  walletAddress: string,
+  maxTokens = 30
+): Promise<DiscoveredEthToken[]> {
+  return (await discoverEthereumTokensWithStatus(walletAddress, maxTokens)).tokens;
 }
 
 /**
@@ -1423,22 +559,20 @@ const BLOCKSCOUT_V2_HOSTS: Partial<Record<EvmChainId, string>> = {
  * Zero-key public Blockscout v2 token-balances discovery covering Ethereum + major L2s
  * (Base, Optimism, Arbitrum, Polygon, Scroll, Unichain, World Chain) without needing paid API keys.
  */
-async function discoverBlockscoutTokens(
+async function discoverBlockscoutTokensWithStatus(
   chain: EvmChainId,
   walletAddress: string,
   maxTokens = 24
-): Promise<DiscoveredEthToken[]> {
+): Promise<{ ok: boolean; tokens: DiscoveredEthToken[] }> {
   const host = BLOCKSCOUT_V2_HOSTS[chain];
-  if (!host) return [];
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3800);
+  if (!host) return { ok: false, tokens: [] };
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `${host}/api/v2/addresses/${encodeURIComponent(walletAddress)}/token-balances`,
-      { headers: { Accept: 'application/json' }, signal: controller.signal }
+      { headers: { Accept: 'application/json' } },
+      3800
     );
-    clearTimeout(timer);
-    if (!res.ok) return [];
+    if (!res.ok) return { ok: false, tokens: [] };
     const items = (await res.json()) as Array<{
       value?: string;
       token?: {
@@ -1451,7 +585,7 @@ async function discoverBlockscoutTokens(
         exchange_rate?: string | number | null;
       };
     }>;
-    if (!Array.isArray(items)) return [];
+    if (!Array.isArray(items)) return { ok: false, tokens: [] };
     const out: DiscoveredEthToken[] = [];
     for (const item of items) {
       const tok = item.token;
@@ -1479,10 +613,9 @@ async function discoverBlockscoutTokens(
     const deadCap = Math.min(5, Math.floor(maxTokens / 4));
     const dead = out.filter((t) => t.ethplorerPriceUsd === 0).slice(0, deadCap);
     const valued = out.filter((t) => t.ethplorerPriceUsd > 0).slice(0, maxTokens - dead.length);
-    return [...valued, ...dead];
+    return { ok: true, tokens: [...valued, ...dead] };
   } catch {
-    clearTimeout(timer);
-    return [];
+    return { ok: false, tokens: [] };
   }
 }
 
@@ -1497,12 +630,9 @@ export async function discoverRoutescanTokens(
 ): Promise<DiscoveredEthToken[]> {
   const cfg = EVM_CHAINS[chain];
   if (!cfg) return [];
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3800);
   try {
     const url = `https://api.routescan.io/v2/network/mainnet/evm/${cfg.chainId}/address/${encodeURIComponent(walletAddress)}/erc20-holdings?limit=${maxTokens}`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
-    clearTimeout(timer);
+    const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 3800);
     if (!res.ok) return [];
     const json = (await res.json()) as {
       items?: Array<{
@@ -1551,7 +681,6 @@ export async function discoverRoutescanTokens(
     }
     return out.slice(0, maxTokens);
   } catch {
-    clearTimeout(timer);
     return [];
   }
 }
@@ -1643,22 +772,42 @@ export interface DiscoveredProtocolPosition {
  * via Rabby's public multi-chain protocol indexer so non-ERC20 / custom-contract DeFi
  * (e.g. 40 Acres, Wayfinder, Velodrome veNFT, Carbon/IntentX, Yearn, Pendle, GMX) is always surfaced.
  */
+const RABBY_PROTOCOL_CACHE_TTL_MS = 30_000;
+const RABBY_PROTOCOL_CACHE_MAX = 200;
+const rabbyProtocolCache = new Map<string, { expiresAt: number; data: DiscoveredProtocolPosition[] }>();
+const rabbyProtocolInFlight = new Map<string, Promise<DiscoveredProtocolPosition[]>>();
+
+const ERC20_METADATA_CACHE_TTL_MS = 3_600_000;
+const ERC20_METADATA_CACHE_MAX = 500;
+const erc20MetadataCache = new Map<string, { expiresAt: number; data: ResolvedErc20Metadata }>();
+
+export function clearDiscoveryCaches(): void {
+  rabbyProtocolCache.clear();
+  erc20MetadataCache.clear();
+}
+
 export async function discoverDefiProtocolPositions(
   walletAddress: string
 ): Promise<DiscoveredProtocolPosition[]> {
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) return [];
+  const cacheKey = walletAddress.toLowerCase();
+  const useCache = isUsingNativeFetch();
+  if (useCache) {
+    const cached = rabbyProtocolCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+  }
+  const existing = rabbyProtocolInFlight.get(cacheKey);
+  if (existing) return existing;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const task = (async (): Promise<DiscoveredProtocolPosition[]> => {
   try {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://api.rabby.io/v1/user/complex_protocol_list?id=${encodeURIComponent(walletAddress)}`,
-      {
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      }
+      { headers: { Accept: 'application/json' } },
+      4500
     );
-    clearTimeout(timer);
     if (!res.ok) return [];
 
     type RawRabbyToken = {
@@ -1807,11 +956,26 @@ export async function discoverDefiProtocolPositions(
       }
     }
 
+    if (useCache) {
+      if (rabbyProtocolCache.size >= RABBY_PROTOCOL_CACHE_MAX) {
+        const oldestKey = rabbyProtocolCache.keys().next().value;
+        if (oldestKey !== undefined) rabbyProtocolCache.delete(oldestKey);
+      }
+      rabbyProtocolCache.set(cacheKey, {
+        expiresAt: Date.now() + RABBY_PROTOCOL_CACHE_TTL_MS,
+        data: out,
+      });
+    }
     return out;
   } catch {
-    clearTimeout(timer);
     return [];
   }
+  })().finally(() => {
+    rabbyProtocolInFlight.delete(cacheKey);
+  });
+
+  rabbyProtocolInFlight.set(cacheKey, task);
+  return task;
 }
 
 const ERC20_DECIMALS_SELECTOR = '0x313ce567'; // decimals()
@@ -1893,8 +1057,24 @@ export async function resolveErc20Metadata(params: {
   );
   if (!cfg || !unique.length) return out;
 
-  // Pass 1: Single Multicall3.aggregate3 call for decimals(), symbol(), name() across all tokens
-  const calls = unique.flatMap((target) => [
+  const useCache = isUsingNativeFetch();
+  const now = Date.now();
+  const uncached: string[] = [];
+  for (const addr of unique) {
+    if (useCache) {
+      const key = `${params.chain}:${addr}`;
+      const hit = erc20MetadataCache.get(key);
+      if (hit && hit.expiresAt > now) {
+        out.set(addr, hit.data);
+        continue;
+      }
+    }
+    uncached.push(addr);
+  }
+  if (!uncached.length) return out;
+
+  // Pass 1: Single Multicall3.aggregate3 call for decimals(), symbol(), name() across uncached tokens
+  const calls = uncached.flatMap((target) => [
     { target, allowFailure: true, callData: ERC20_DECIMALS_SELECTOR },
     { target, allowFailure: true, callData: ERC20_SYMBOL_SELECTOR },
     { target, allowFailure: true, callData: ERC20_NAME_SELECTOR },
@@ -1914,8 +1094,8 @@ export async function resolveErc20Metadata(params: {
     );
     if (json.result && json.result !== '0x') {
       const decoded = decodeMulticall3Aggregate3(json.result);
-      for (let i = 0; i < unique.length; i++) {
-        const addr = unique[i];
+      for (let i = 0; i < uncached.length; i++) {
+        const addr = uncached[i];
         const rDec = decoded[i * 3];
         const rSym = decoded[i * 3 + 1];
         const rName = decoded[i * 3 + 2];
@@ -1933,13 +1113,11 @@ export async function resolveErc20Metadata(params: {
 
   // Pass 2: For any token still missing decimals/symbol/name, batch-query alchemy_getTokenMetadata
   if (params.alchemyUrl) {
-    const missing = unique.filter((addr) => {
+    const missing = uncached.filter((addr) => {
       const meta = out.get(addr);
       return !meta || meta.decimals === undefined || !meta.symbol || !meta.name;
     });
     if (missing.length > 0) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
       try {
         const payload = missing.map((addr, idx) => ({
           jsonrpc: '2.0',
@@ -1947,13 +1125,15 @@ export async function resolveErc20Metadata(params: {
           method: 'alchemy_getTokenMetadata',
           params: [addr],
         }));
-        const res = await fetch(params.alchemyUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
+        const res = await fetchWithTimeout(
+          params.alchemyUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          4500
+        );
         if (res.ok) {
           const rawJson = await res.json();
           const responses = (Array.isArray(rawJson) ? rawJson : [rawJson]) as Array<{
@@ -1988,12 +1168,96 @@ export async function resolveErc20Metadata(params: {
           });
         }
       } catch {
-        clearTimeout(timer);
+        // non-fatal metadata fallback
       }
     }
   }
 
+  if (useCache) {
+    const expiresAt = Date.now() + ERC20_METADATA_CACHE_TTL_MS;
+    for (const addr of uncached) {
+      const resolved = out.get(addr);
+      if (!resolved) continue;
+      if (erc20MetadataCache.size >= ERC20_METADATA_CACHE_MAX) {
+        const oldestKey = erc20MetadataCache.keys().next().value;
+        if (oldestKey !== undefined) erc20MetadataCache.delete(oldestKey);
+      }
+      erc20MetadataCache.set(`${params.chain}:${addr}`, { expiresAt, data: resolved });
+    }
+  }
+
   return out;
+}
+
+/**
+ * Fetches ERC-20 balances across all requested EVM chains in a SINGLE Dune Sim API request
+ * when SIM_API_KEY is configured, returning null when unavailable so callers fall back per-chain.
+ */
+export async function discoverMultiChainSimTokens(
+  chains: EvmChainId[],
+  walletAddress: string,
+  maxPerChain = 24
+): Promise<Map<EvmChainId, DiscoveredEthToken[]> | null> {
+  const simKey = process.env.SIM_API_KEY?.trim();
+  if (!simKey || chains.length === 0) return null;
+
+  const chainIdToKey = new Map<number, EvmChainId>();
+  for (const chain of chains) {
+    const cfg = EVM_CHAINS[chain];
+    if (cfg) chainIdToKey.set(cfg.chainId, chain);
+  }
+  if (chainIdToKey.size === 0) return null;
+
+  try {
+    const chainIdsParam = Array.from(chainIdToKey.keys()).join(',');
+    const limit = Math.min(500, chains.length * maxPerChain);
+    const res = await fetchWithTimeout(
+      `https://api.sim.dune.com/v1/evm/balances/${encodeURIComponent(walletAddress)}?chain_ids=${chainIdsParam}&limit=${limit}`,
+      { headers: { 'X-Sim-Api-Key': simKey } },
+      5000
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      balances?: Array<{
+        chain_id?: number;
+        address?: string;
+        amount?: string;
+        decimals?: number;
+        symbol?: string;
+        name?: string;
+        price_usd?: number;
+      }>;
+    };
+
+    const grouped = new Map<EvmChainId, DiscoveredEthToken[]>();
+    for (const chain of chains) grouped.set(chain, []);
+
+    for (const b of json.balances ?? []) {
+      const chainKey = typeof b.chain_id === 'number' ? chainIdToKey.get(b.chain_id) : undefined;
+      if (!chainKey) continue;
+      if (!b.address || b.address === 'native' || !/^0x[0-9a-fA-F]{40}$/.test(b.address)) continue;
+      if (!b.amount) continue;
+      const list = grouped.get(chainKey)!;
+      if (list.length >= maxPerChain) continue;
+      try {
+        const rawBalance = BigInt(b.amount);
+        if (rawBalance <= 0n) continue;
+        list.push({
+          address: b.address,
+          symbol: sanitizeTokenSymbol(b.symbol, 'UNKNOWN'),
+          name: sanitizeTokenName(b.name || b.symbol, 'ERC-20 Token'),
+          decimals: Math.min(36, Math.max(0, Number(b.decimals ?? 18))),
+          rawBalance,
+          ethplorerPriceUsd: Number(b.price_usd ?? 0),
+        });
+      } catch {
+        // ignore malformed balance
+      }
+    }
+    return grouped;
+  } catch {
+    return null;
+  }
 }
 
 export async function discoverChainTokens(
@@ -2007,13 +1271,11 @@ export async function discoverChainTokens(
   const simKey = process.env.SIM_API_KEY?.trim();
   if (simKey) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(
+      const res = await fetchWithTimeout(
         `https://api.sim.dune.com/v1/evm/balances/${encodeURIComponent(walletAddress)}?chain_ids=${cfg.chainId}&limit=${maxTokens}`,
-        { headers: { 'X-Sim-Api-Key': simKey }, signal: controller.signal }
+        { headers: { 'X-Sim-Api-Key': simKey } },
+        4500
       );
-      clearTimeout(timer);
       if (res.ok) {
         const json = (await res.json()) as {
           balances?: Array<{
@@ -2044,7 +1306,7 @@ export async function discoverChainTokens(
             // ignore malformed balance
           }
         }
-        if (out.length) return out.slice(0, maxTokens);
+        return out.slice(0, maxTokens);
       }
     } catch {
       // fall through
@@ -2052,15 +1314,14 @@ export async function discoverChainTokens(
   }
 
   const moralisKey = process.env.MORALIS_API_KEY?.trim();
-  if (moralisKey) {
+  const moralisChain = MORALIS_CHAIN_HEX[chain];
+  if (moralisKey && moralisChain) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(
-        `https://deep-index.moralis.io/api/v2.2/${encodeURIComponent(walletAddress)}/erc20?chain=${MORALIS_CHAIN_HEX[chain]}`,
-        { headers: { 'X-API-Key': moralisKey }, signal: controller.signal }
+      const res = await fetchWithTimeout(
+        `https://deep-index.moralis.io/api/v2.2/${encodeURIComponent(walletAddress)}/erc20?chain=${moralisChain}`,
+        { headers: { 'X-API-Key': moralisKey } },
+        4500
       );
-      clearTimeout(timer);
       if (res.ok) {
         const items = (await res.json()) as Array<{
           token_address?: string;
@@ -2087,7 +1348,7 @@ export async function discoverChainTokens(
             // ignore
           }
         }
-        if (out.length) return out.slice(0, maxTokens);
+        return out.slice(0, maxTokens);
       }
     } catch {
       // fall through
@@ -2103,26 +1364,27 @@ export async function discoverChainTokens(
       const seenContracts = new Set<string>();
       const seenPageKeys = new Set<string>();
       let pageKey: string | undefined;
+      let alchemySucceeded = false;
 
       for (let page = 0; page < MAX_ALCHEMY_PAGES && rawEntries.length < maxTokens; page++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 4500);
         try {
           const reqParams = pageKey
             ? [walletAddress, 'erc20', { pageKey }]
             : [walletAddress, 'erc20'];
-          const res = await fetch(alchemyUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              jsonrpc: '2.0',
-              id: page + 1,
-              method: 'alchemy_getTokenBalances',
-              params: reqParams,
-            }),
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
+          const res = await fetchWithTimeout(
+            alchemyUrl,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: page + 1,
+                method: 'alchemy_getTokenBalances',
+                params: reqParams,
+              }),
+            },
+            4500
+          );
           if (!res.ok) break;
           const json = (await res.json()) as {
             result?: {
@@ -2134,6 +1396,7 @@ export async function discoverChainTokens(
               pageKey?: string;
             };
           };
+          if (json.result) alchemySucceeded = true;
           for (const item of json.result?.tokenBalances ?? []) {
             if (!item.contractAddress || !item.tokenBalance || item.error) continue;
             if (!/^0x[0-9a-fA-F]{40}$/.test(item.contractAddress)) continue;
@@ -2154,7 +1417,6 @@ export async function discoverChainTokens(
           seenPageKeys.add(nextPageKey);
           pageKey = nextPageKey;
         } catch {
-          clearTimeout(timer);
           break;
         }
       }
@@ -2184,18 +1446,56 @@ export async function discoverChainTokens(
           };
         });
       }
+      if (alchemySucceeded) return [];
     } catch {
       // fall through
     }
   }
 
   if (chain === 'ethereum') {
-    const ethplorer = await discoverEthereumTokens(walletAddress, maxTokens);
-    if (ethplorer.length) return ethplorer;
+    const ethplorer = await discoverEthereumTokensWithStatus(walletAddress, maxTokens);
+    if (ethplorer.ok) return ethplorer.tokens;
   }
-  const blockscout = await discoverBlockscoutTokens(chain, walletAddress, maxTokens);
-  if (blockscout.length) return blockscout;
+  const blockscout = await discoverBlockscoutTokensWithStatus(chain, walletAddress, maxTokens);
+  if (blockscout.ok) return blockscout.tokens;
   return discoverRoutescanTokens(chain, walletAddress, maxTokens);
+}
+
+function evaluateBurnSimulationRpcResponse(json: {
+  result?: string;
+  error?: { message?: string; code?: number };
+}): { safeToBurn: boolean; reason: string } {
+  if (json.error) {
+    if (isEvmExecutionRevertError(json.error)) {
+      return {
+        safeToBurn: false,
+        reason: `eth_call burn simulation reverted (${json.error.message ?? 'transfer locked'}). Safely skipped.`,
+      };
+    }
+    return {
+      safeToBurn: true,
+      reason: `RPC simulation error (${json.error.message ?? 'unavailable'}); not classified as honeypot.`,
+    };
+  }
+
+  const resultHex = (json.result ?? '0x').toLowerCase();
+  // Standard ERC-20 returns true (0x...01) or empty bytes (USDT-style non-returning transfer)
+  const returnedTrue =
+    resultHex === '0x' ||
+    resultHex === '0x1' ||
+    resultHex === '0x01' ||
+    (/^0x[0-9a-f]{64,}$/.test(resultHex) && BigInt(resultHex.slice(0, 66)) === 1n);
+  if (returnedTrue) {
+    return {
+      safeToBurn: true,
+      reason: 'Verified live via eth_call: transfer(0x…dEaD) succeeds with zero revert.',
+    };
+  }
+
+  return {
+    safeToBurn: false,
+    reason: 'eth_call transfer(0x…dEaD) returned false. Safely skipped.',
+  };
 }
 
 /**
@@ -2231,44 +1531,97 @@ export async function simulateBurnTransferOnchain(params: {
       ],
       3500
     );
-
-    if (json.error) {
-      if (isEvmExecutionRevertError(json.error)) {
-        return {
-          safeToBurn: false,
-          reason: `eth_call burn simulation reverted (${json.error.message ?? 'transfer locked'}). Safely skipped.`,
-        };
-      }
-      return {
-        safeToBurn: true,
-        reason: `RPC simulation error (${json.error.message ?? 'unavailable'}); not classified as honeypot.`,
-      };
-    }
-
-    const resultHex = (json.result ?? '0x').toLowerCase();
-    // Standard ERC-20 returns true (0x...01) or empty bytes (USDT-style non-returning transfer)
-    const returnedTrue =
-      resultHex === '0x' ||
-      resultHex === '0x1' ||
-      resultHex === '0x01' ||
-      (/^0x[0-9a-f]{64,}$/.test(resultHex) && BigInt(resultHex.slice(0, 66)) === 1n);
-    if (returnedTrue) {
-      return {
-        safeToBurn: true,
-        reason: 'Verified live via eth_call: transfer(0x…dEaD) succeeds with zero revert.',
-      };
-    }
-
-    return {
-      safeToBurn: false,
-      reason: 'eth_call transfer(0x…dEaD) returned false. Safely skipped.',
-    };
+    return evaluateBurnSimulationRpcResponse(json);
   } catch {
     return {
       safeToBurn: true,
       reason: 'Zero liquidity detected (RPC simulation timed out; try/catch isolated).',
     };
   }
+}
+
+/**
+ * Batches multiple `ERC20.transfer(0x000...dEaD, amount)` honeypot simulations on a chain
+ * into a SINGLE JSON-RPC batch POST while strictly preserving `from: walletAddress` on every call.
+ */
+export async function simulateBurnTransfersBatchOnchain(params: {
+  chain: EvmChainId;
+  walletAddress: string;
+  targets: Array<{ tokenAddress: string; rawAmount: bigint }>;
+}): Promise<Map<string, { safeToBurn: boolean; reason: string }>> {
+  const out = new Map<string, { safeToBurn: boolean; reason: string }>();
+  if (params.targets.length === 0) return out;
+  if (params.targets.length === 1) {
+    const t = params.targets[0];
+    const single = await simulateBurnTransferOnchain({
+      chain: params.chain,
+      walletAddress: params.walletAddress,
+      tokenAddress: t.tokenAddress,
+      rawAmount: t.rawAmount,
+    });
+    out.set(t.tokenAddress.toLowerCase(), single);
+    return out;
+  }
+
+  const cfg = EVM_CHAINS[params.chain];
+  const deadPadded = DEAD_BURN_ADDRESS.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+  const validTargets: Array<{ id: number; tokenAddress: string; data: string }> = [];
+
+  for (const t of params.targets) {
+    const addrLower = t.tokenAddress.toLowerCase();
+    if (!cfg || t.rawAmount <= 0n) {
+      out.set(addrLower, { safeToBurn: false, reason: 'Zero balance or unsupported chain.' });
+      continue;
+    }
+    const amtPadded = t.rawAmount.toString(16).padStart(64, '0');
+    validTargets.push({
+      id: validTargets.length + 1,
+      tokenAddress: t.tokenAddress,
+      data: `0xa9059cbb${deadPadded}${amtPadded}`,
+    });
+  }
+
+  if (!cfg || validTargets.length === 0) return out;
+
+  try {
+    const responses = await evmJsonRpcBatch(
+      cfg.rpcUrls,
+      validTargets.map((vt) => ({
+        id: vt.id,
+        method: 'eth_call',
+        params: [
+          {
+            from: params.walletAddress,
+            to: vt.tokenAddress,
+            data: vt.data,
+          },
+          'latest',
+        ],
+      })),
+      4000
+    );
+    const byId = new Map(responses.map((r) => [r.id, r]));
+    for (const vt of validTargets) {
+      const resp = byId.get(vt.id);
+      if (!resp) {
+        out.set(vt.tokenAddress.toLowerCase(), {
+          safeToBurn: true,
+          reason: 'Zero liquidity detected (missing batch response; try/catch isolated).',
+        });
+      } else {
+        out.set(vt.tokenAddress.toLowerCase(), evaluateBurnSimulationRpcResponse(resp));
+      }
+    }
+  } catch {
+    for (const vt of validTargets) {
+      out.set(vt.tokenAddress.toLowerCase(), {
+        safeToBurn: true,
+        reason: 'Zero liquidity detected (RPC simulation timed out; try/catch isolated).',
+      });
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -2332,24 +1685,24 @@ export async function fetchSolanaWalletBalances(
   const task = (async (): Promise<SolanaWalletBalance> => {
     let lastErr: unknown;
     for (const rpcUrl of SOLANA_RPC_URLS) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
       try {
-        const res = await fetch(rpcUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify([
-            { jsonrpc: '2.0', id: 1, method: 'getBalance', params: [pubkey, { commitment: 'confirmed' }] },
-            {
-              jsonrpc: '2.0',
-              id: 2,
-              method: 'getTokenAccountsByOwner',
-              params: [pubkey, { mint: SOLANA_USDC_MINT }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-            },
-          ]),
-          signal: controller.signal,
-        });
-        clearTimeout(timer);
+        const res = await fetchWithTimeout(
+          rpcUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify([
+              { jsonrpc: '2.0', id: 1, method: 'getBalance', params: [pubkey, { commitment: 'confirmed' }] },
+              {
+                jsonrpc: '2.0',
+                id: 2,
+                method: 'getTokenAccountsByOwner',
+                params: [pubkey, { mint: SOLANA_USDC_MINT }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+              },
+            ]),
+          },
+          4500
+        );
         if (!res.ok) {
           lastErr = new Error(`Solana RPC HTTP ${res.status}`);
           continue;
@@ -2395,7 +1748,6 @@ export async function fetchSolanaWalletBalances(
           checkedAt: new Date().toISOString(),
         };
       } catch (err) {
-        clearTimeout(timer);
         lastErr = err;
       }
     }

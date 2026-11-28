@@ -44,6 +44,96 @@ import { createTurgaliumServer } from '../src/server/app.js';
 
 const SAMPLE_SOLANA_WALLET = 'AK9CKqppArTVRrmd4rQKzvjcmNUHnx5LBFx1HXoYaz2n';
 
+async function withMockedExternalHttp<T>(fn: () => Promise<T>): Promise<T> {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) {
+      return origFetch(input, init);
+    }
+    if (url.includes('mempool.space/api/v1/fees/recommended')) {
+      return new Response(JSON.stringify({ fastestFee: 12, halfHourFee: 8, hourFee: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('mempool.space/api/blocks/tip/height')) {
+      return new Response('890000', { status: 200, headers: { 'Content-Type': 'text/plain' } });
+    }
+    if (url.includes('mempool.space/api/address/') && url.endsWith('/utxo')) {
+      return new Response(
+        JSON.stringify([{ txid: 'a'.repeat(64), vout: 0, value: 500_000, status: { confirmed: true } }]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('tonapi.io/v2/gasless/config')) {
+      return new Response(
+        JSON.stringify({ relay_address: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c', gas_jettons: [] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('iris-api.circle.com/v2/burn/USDC/fees/')) {
+      return new Response(
+        JSON.stringify([
+          { finalityThreshold: 1000, minimumFee: 1 },
+          { finalityThreshold: 2000, minimumFee: 0 },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('coins.llama.fi/prices/current/')) {
+      return new Response(JSON.stringify({ coins: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('solana')) {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: 0 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    // Deterministic EVM JSON-RPC mock for unit tests (zero-debt Aave, zero allowance, nominal gas/block)
+    if (init?.method === 'POST' && typeof init.body === 'string') {
+      try {
+        const rpc = JSON.parse(init.body) as { id?: number; method?: string; params?: unknown[] };
+        if (rpc.method === 'eth_blockNumber') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: '0x1400000' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (rpc.method === 'eth_gasPrice') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: '0x3b9aca00' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (rpc.method === 'eth_call') {
+          const callObj = (rpc.params?.[0] ?? {}) as { data?: string };
+          const data = String(callObj.data ?? '').toLowerCase();
+          // Aave getUserAccountData (0xbf92857c): 6 x 32-byte words (0 collateral, 0 debt, max HF)
+          const result = data.startsWith('0xbf92857c')
+            ? '0x' + '0'.repeat(64 * 5) + 'f'.repeat(64)
+            : '0x' + '0'.repeat(64);
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      } catch {
+        // fall through
+      }
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
+
 test('Multicall3 ABI encoder and decoder handle aggregate3 tuples cleanly', () => {
   const encoded = encodeMulticall3Aggregate3([
     {
@@ -125,7 +215,8 @@ test('Preset multi-chain scan reconciles DeFi withdrawals, liquid dust, zero-liq
   assert.equal(plan.totals.netSolanaUsdc, legSum);
 });
 
-test('Turgalium HTTP API serves health, chains, scan, plan, simulate, contract, and vendor Three.js', async () => {
+test('Turgalium HTTP API serves health, chains, scan, plan, simulate, contract, and vendor bundles', () =>
+  withMockedExternalHttp(async () => {
   const { server } = createTurgaliumServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address();
@@ -171,9 +262,12 @@ test('Turgalium HTTP API serves health, chains, scan, plan, simulate, contract, 
     assert.ok(contract.source.includes('contract TurgaliumRouter'));
     assert.ok(contract.source.includes('depositForBurn'));
 
-    const threeRes = await fetch(`${base}/vendor/three.module.js`);
-    assert.equal(threeRes.status, 200);
-    await threeRes.text();
+    const gsapRes = await fetch(`${base}/vendor/gsap.js`);
+    assert.equal(gsapRes.status, 200);
+    await gsapRes.text();
+    const solWeb3Res = await fetch(`${base}/vendor/solana-web3.js`);
+    assert.equal(solWeb3Res.status, 200);
+    await solWeb3Res.text();
 
     // Real executable Aave v3 withdrawal calldata preparation
     const aaveAsset = scan.assets.find((a: { protocol?: string }) => a.protocol === 'Aave v3');
@@ -300,7 +394,7 @@ test('Turgalium HTTP API serves health, chains, scan, plan, simulate, contract, 
     assert.equal(headRoot.status, 200);
     assert.equal(headRoot.headers.get('cross-origin-opener-policy'), 'same-origin-allow-popups');
 
-    // /api/config & /vendor/wallet-sdks.js
+    // /api/config & /vendor/coinbase-sdk.js
     const cfg = await fetch(`${base}/api/config`).then((r) => r.json());
     assert.equal(typeof cfg.coinbaseSmartWalletEnabled, 'boolean');
     assert.ok(['sim', 'alchemy', 'moralis', 'none'].includes(cfg.l2IndexerProvider));
@@ -322,9 +416,10 @@ test('Turgalium HTTP API serves health, chains, scan, plan, simulate, contract, 
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-});
+}));
 
-test('Aave v3 debt safety guard decodes getUserAccountData and blocks MAX withdraw when debt > 0', async () => {
+test('Aave v3 debt safety guard decodes getUserAccountData and blocks MAX withdraw when debt > 0', () =>
+  withMockedExternalHttp(async () => {
   const word = (n: bigint) => n.toString(16).padStart(64, '0');
   // 5000 USD collateral (8 dec), 1200 USD debt (8 dec), HF = 1.45 (18 dec)
   const debtHex =
@@ -368,7 +463,7 @@ test('Aave v3 debt safety guard decodes getUserAccountData and blocks MAX withdr
       }),
     /Aave v3 safety guard/
   );
-});
+}));
 
 test('Circle CCTP MessageSent log ABI extractor produces valid message bytes and keccak256 hash', () => {
   const payload = Buffer.from('turgalium-cctp-domain5-test-message', 'utf8');
@@ -385,7 +480,8 @@ test('Circle CCTP MessageSent log ABI extractor produces valid message bytes and
   assert.match(extracted.messageHash, /^0x[0-9a-f]{64}$/);
 });
 
-test('Protocol fee defaults to 0% (open source), clamps explicit overrides (0-10%), reconciles plan, and exposes TurgaliumFeeVault.sol', async () => {
+test('Protocol fee defaults to 0% (open source), clamps explicit overrides (0-10%), reconciles plan, and exposes TurgaliumFeeVault.sol', () =>
+  withMockedExternalHttp(async () => {
   // Open-source default is 0 bps (0%); explicit overrides clamp to [0, 1000] bps
   assert.equal(resolveProtocolFeeBps(undefined), 0);
   assert.equal(resolveProtocolFeeBps(-50), 0);
@@ -581,7 +677,7 @@ test('Protocol fee defaults to 0% (open source), clamps explicit overrides (0-10
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-});
+}));
 
 test('Multi-chain expansion: 20 EVMs + 7 families registry + auto address detection', () => {
   assert.equal(CHAIN_LIST.length, 20);
@@ -650,7 +746,8 @@ test('Multi-chain expansion: 20 EVMs + 7 families registry + auto address detect
   assert.equal(detectAddressFamily('not-a-wallet-at-all'), null);
 });
 
-test('Wave 1-3 adapters build 1-sig gasless intents, pre-sign proofs, and Bitcoin UTXO dust skipping', async () => {
+test('Wave 1-3 adapters build 1-sig gasless intents, pre-sign proofs, and Bitcoin UTXO dust skipping', () =>
+  withMockedExternalHttp(async () => {
   const mkAsset = (overrides: Partial<ScannedAsset>): ScannedAsset => ({
     id: 'test:asset',
     chain: 'cosmoshub',
@@ -847,7 +944,7 @@ test('Wave 1-3 adapters build 1-sig gasless intents, pre-sign proofs, and Bitcoi
     server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-});
+}));
 
 test('Two-Level Signed Negative-ROI Engine & Relayer Break-Even math prunes negative dust cleanly', async () => {
   const mk = (overrides: Partial<ScannedAsset>): ScannedAsset => ({

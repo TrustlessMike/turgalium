@@ -4,7 +4,6 @@ import {
   decodeBech32,
   DEFAULT_NON_EVM_AUCTION_TIMEOUT_MS,
   deriveNonEvmCctpRecipientBytes32,
-  evaluateNonEvmGaslessBreakEven,
   filterChainSweepableAssets,
   getNonEvmFeeRecipient,
   type NonEvmRouteAuctionCandidate,
@@ -12,6 +11,7 @@ import {
   quoteSkipGoCosmos,
 } from '../execution/non-evm-converter.js';
 import type { RouteAuctionFetcher } from '../execution/route-auction.js';
+import { fetchWithTimeout } from '../lib/http.js';
 import { getProtocolFeeConfig, SOLANA_CCTP_DOMAIN } from '../scanner/chains.js';
 import { fetchSolanaWalletBalances } from '../scanner/discovery.js';
 import { fetchLiveUsdPrices } from '../scanner/prices.js';
@@ -32,6 +32,15 @@ import type {
   UniversalGaslessIntent,
   UniversalPreSignProof,
 } from './interface.js';
+import {
+  buildNonEvmExecutionProofBase,
+  buildNonEvmGaslessIntentBase,
+  buildNonEvmPreSignProofBase,
+  buildUnsupportedNonEvmRelayerSubmission,
+  computeNonEvmFeeAndNet,
+  computeSolanaDeltaProof,
+  validateNonEvmSolanaRecipient,
+} from './non-evm-shared.js';
 
 export interface CosmosChainConfig {
   id: CosmosChainId;
@@ -1233,136 +1242,16 @@ export const cosmosAdapter: ChainFamilyAdapter = {
   async buildGaslessIntent(params): Promise<UniversalGaslessIntent> {
     const chainIdKey = (params.chain in COSMOS_CHAINS ? params.chain : 'cosmoshub') as CosmosChainId;
     const cfg = COSMOS_CHAINS[chainIdKey];
-    const chainAssets = filterChainSweepableAssets(cfg.id, params.assets);
-    const grossUsd = Number(chainAssets.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
+    const chainAssetsCount = filterChainSweepableAssets(cfg.id, params.assets).length;
     // Canonical SPL USDC ATA PDA (fixes CRIT-03 for Noble CCTP Domain 4 -> Solana Domain 5!)
     const mintRecipientBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
     const feeGranter =
       process.env.TURGALIUM_COSMOS_FEE_GRANTER?.trim() || `${cfg.prefix}1turgaliumrelayerfeegranter000000000`;
     const feeRecipientCosmos =
       getNonEvmFeeRecipient('cosmos') || `${cfg.prefix}1turgaliumtreasuryvault00000000000`;
+    const sponsoredGasEstUsd = Number(Math.max(cfg.gasEstUsd, chainAssetsCount * 0.02).toFixed(2));
 
-    const protocolFeeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const sponsoredGasEstUsd = Number(Math.max(cfg.gasEstUsd, chainAssets.length * 0.02).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - protocolFeeUsd - sponsoredGasEstUsd).toFixed(2));
-    const minNetUsdcOut = BigInt(Math.round(estimatedNetUsd * 0.985 * 1_000_000)).toString();
-    const feeUsdcRaw = BigInt(Math.round(protocolFeeUsd * 1_000_000)).toString();
-    const deadline = Math.floor(Date.now() / 1000) + 1800;
-    const nonce = BigInt('0x' + crypto.randomBytes(8).toString('hex')).toString();
-
-    const breakEven = evaluateNonEvmGaslessBreakEven({
-      grossUsd,
-      sponsoredGasEstUsd,
-      protocolFeeBps: feeCfg.feeBps,
-      estimatedNetUsd,
-    });
-
-    const messages: Array<Record<string, unknown>> = [];
-    if (chainAssets.some((a) => a.address.startsWith('rewards:'))) {
-      const rewardAsset = chainAssets.find((a) => a.address.startsWith('rewards:'));
-      const vals = (rewardAsset?.protocolAddress || '').split(',').filter(Boolean);
-      messages.push({
-        typeUrl: '/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward',
-        value: {
-          delegatorAddress: params.userAddress,
-          validatorAddress: vals[0] || 'ALL_ACTIVE_DELEGATIONS',
-        },
-      });
-    }
-    if (chainAssets.some((a) => a.address.startsWith('staking:'))) {
-      const staked = chainAssets.find((a) => a.address.startsWith('staking:'));
-      messages.push(
-        staked?.stakedExitMode === 'instant_liquid_stake'
-          ? {
-              typeUrl: '/cosmos.staking.v1beta1.MsgTokenizeShares',
-              value: {
-                delegatorAddress: params.userAddress,
-                amount: { denom: cfg.baseDenom, amount: staked.rawBalance },
-                route: cfg.liquidStakeProvider,
-              },
-            }
-          : {
-              typeUrl: '/cosmos.authz.v1beta1.MsgGrant',
-              value: {
-                granter: params.userAddress,
-                grantee: feeGranter,
-                grantType: 'ScheduledAutoSweepAfterUnbonding',
-              },
-            }
-      );
-    }
-    if (cfg.id !== 'noble') {
-      messages.push({
-        typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
-        value: {
-          sourcePort: 'transfer',
-          sourceChannel: cfg.nobleIbcChannel || 'channel-536',
-          sender: params.userAddress,
-          receiver: 'noble1skipgorouter',
-          memo: JSON.stringify({
-            forward: {
-              receiver: 'noble1cctpforwarder',
-              port: 'transfer',
-              channel: 'channel-noble',
-              next: {
-                cctp: {
-                  destinationDomain: SOLANA_CCTP_DOMAIN,
-                  mintRecipient: mintRecipientBytes32,
-                  minNetUsdcOut,
-                },
-              },
-            },
-          }),
-        },
-      });
-    }
-    messages.push({
-      typeUrl: '/cosmos.bank.v1beta1.MsgSend',
-      value: {
-        fromAddress: params.userAddress,
-        toAddress: feeRecipientCosmos,
-        amount: [{ denom: 'uusdc', amount: feeUsdcRaw }],
-        feeBps: feeCfg.feeBps,
-      },
-    });
-    messages.push({
-      typeUrl: '/circle.cctp.v1.MsgDepositForBurn',
-      value: {
-        from: params.userAddress,
-        amount: minNetUsdcOut,
-        destinationDomain: SOLANA_CCTP_DOMAIN,
-        mintRecipient: mintRecipientBytes32,
-        burnToken: 'uusdc',
-        sourceDomain: 4,
-      },
-    });
-
-    const feeAmount = cfg.decimals === 18 ? '500000000000000' : '5000';
-    const signPayload = {
-      chainId: cfg.chainId,
-      txBody: {
-        messages,
-        memo: `Turgalium 1-Sig Cosmos→Solana (${feeCfg.feePercent}% fee · nonce ${nonce})`,
-        timeoutHeight: String(deadline),
-      },
-      authInfo: {
-        fee: {
-          amount: [{ denom: cfg.baseDenom, amount: feeAmount }],
-          gasLimit: String(220_000 + messages.length * 85_000),
-          granter: feeGranter,
-          payer: feeGranter,
-          mechanism: cfg.supportsTxFees ? 'x/feegrant BasicAllowance + Osmosis txfees' : 'x/feegrant BasicAllowance',
-        },
-      },
-    };
-
-    const intentDigestSha256 =
-      '0x' + crypto.createHash('sha256').update(JSON.stringify(signPayload)).digest('hex');
-
-    return {
-      intentId: `int_cosmos_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmGaslessIntentBase({
       family: 'cosmos',
       mode: 'cosmos_feegrant_atomic_txbody',
       chain: cfg.id,
@@ -1371,34 +1260,121 @@ export const cosmosAdapter: ChainFamilyAdapter = {
       userAddress: params.userAddress,
       solanaDestination: params.solanaDestination,
       solanaMintRecipientBytes32: mintRecipientBytes32,
-      outputAsset: params.outputAsset ?? 'USDC',
-      nonce,
-      deadline,
-      userGasCostUsd: 0,
+      outputAsset: params.outputAsset,
+      assets: params.assets,
+      protocolFeeBps: params.protocolFeeBps,
       sponsoredGasEstUsd,
+      slippageFactor: 0.985,
       gasSponsorshipMechanism: cfg.supportsTxFees
         ? 'x/feegrant BasicAllowance (fee_granter = Turgalium Relayer) + Osmosis txfees'
         : 'x/feegrant BasicAllowance (fee_granter = Turgalium Relayer)',
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
-      protocolFeeUsd,
       feeRecipient: getNonEvmFeeRecipient('cosmos'),
-      minNetUsdcOut,
-      estimatedNetUsd,
-      coveredAssets: chainAssets.map((a) => ({
-        id: a.id,
-        symbol: a.symbol,
-        address: a.address,
-        rawBalance: a.rawBalance,
-        grossUsd: a.grossUsd,
-      })),
-      signPayload,
       relayerConfigured: Boolean(process.env.TURGALIUM_COSMOS_RELAYER_KEY?.trim()),
-      sponsorEligible: breakEven.eligible,
-      sponsorRejectionReason: breakEven.rejectionReason,
-      intentDigestSha256,
-      explanation: `1 Keplr/Leap signature signs an atomic ${messages.length}-message TxBody on ${cfg.name} with x/feegrant $0 user gas → Noble CCTP Domain 4 → Solana USDC ATA PDA.`,
-    };
+      buildSignPayload: ({ chainAssets, feeCfg, protocolFeeUsd, minNetUsdcOut, deadline, nonce }) => {
+        const feeUsdcRaw = BigInt(Math.round(protocolFeeUsd * 1_000_000)).toString();
+        const messages: Array<Record<string, unknown>> = [];
+        if (chainAssets.some((a) => a.address.startsWith('rewards:'))) {
+          const rewardAsset = chainAssets.find((a) => a.address.startsWith('rewards:'));
+          const vals = (rewardAsset?.protocolAddress || '').split(',').filter(Boolean);
+          messages.push({
+            typeUrl: '/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward',
+            value: {
+              delegatorAddress: params.userAddress,
+              validatorAddress: vals[0] || 'ALL_ACTIVE_DELEGATIONS',
+            },
+          });
+        }
+        if (chainAssets.some((a) => a.address.startsWith('staking:'))) {
+          const staked = chainAssets.find((a) => a.address.startsWith('staking:'));
+          messages.push(
+            staked?.stakedExitMode === 'instant_liquid_stake'
+              ? {
+                  typeUrl: '/cosmos.staking.v1beta1.MsgTokenizeShares',
+                  value: {
+                    delegatorAddress: params.userAddress,
+                    amount: { denom: cfg.baseDenom, amount: staked.rawBalance },
+                    route: cfg.liquidStakeProvider,
+                  },
+                }
+              : {
+                  typeUrl: '/cosmos.authz.v1beta1.MsgGrant',
+                  value: {
+                    granter: params.userAddress,
+                    grantee: feeGranter,
+                    grantType: 'ScheduledAutoSweepAfterUnbonding',
+                  },
+                }
+          );
+        }
+        if (cfg.id !== 'noble') {
+          messages.push({
+            typeUrl: '/ibc.applications.transfer.v1.MsgTransfer',
+            value: {
+              sourcePort: 'transfer',
+              sourceChannel: cfg.nobleIbcChannel || 'channel-536',
+              sender: params.userAddress,
+              receiver: 'noble1skipgorouter',
+              memo: JSON.stringify({
+                forward: {
+                  receiver: 'noble1cctpforwarder',
+                  port: 'transfer',
+                  channel: 'channel-noble',
+                  next: {
+                    cctp: {
+                      destinationDomain: SOLANA_CCTP_DOMAIN,
+                      mintRecipient: mintRecipientBytes32,
+                      minNetUsdcOut,
+                    },
+                  },
+                },
+              }),
+            },
+          });
+        }
+        messages.push({
+          typeUrl: '/cosmos.bank.v1beta1.MsgSend',
+          value: {
+            fromAddress: params.userAddress,
+            toAddress: feeRecipientCosmos,
+            amount: [{ denom: 'uusdc', amount: feeUsdcRaw }],
+            feeBps: feeCfg.feeBps,
+          },
+        });
+        messages.push({
+          typeUrl: '/circle.cctp.v1.MsgDepositForBurn',
+          value: {
+            from: params.userAddress,
+            amount: minNetUsdcOut,
+            destinationDomain: SOLANA_CCTP_DOMAIN,
+            mintRecipient: mintRecipientBytes32,
+            burnToken: 'uusdc',
+            sourceDomain: 4,
+          },
+        });
+
+        const feeAmount = cfg.decimals === 18 ? '500000000000000' : '5000';
+        return {
+          signPayload: {
+            chainId: cfg.chainId,
+            txBody: {
+              messages,
+              memo: `Turgalium 1-Sig Cosmos→Solana (${feeCfg.feePercent}% fee · nonce ${nonce})`,
+              timeoutHeight: String(deadline),
+            },
+            authInfo: {
+              fee: {
+                amount: [{ denom: cfg.baseDenom, amount: feeAmount }],
+                gasLimit: String(220_000 + messages.length * 85_000),
+                granter: feeGranter,
+                payer: feeGranter,
+                mechanism: cfg.supportsTxFees ? 'x/feegrant BasicAllowance + Osmosis txfees' : 'x/feegrant BasicAllowance',
+              },
+            },
+          },
+          explanation: `1 Keplr/Leap signature signs an atomic ${messages.length}-message TxBody on ${cfg.name} with x/feegrant $0 user gas → Noble CCTP Domain 4 → Solana USDC ATA PDA.`,
+        };
+      },
+    });
   },
 
   async simulatePreSignProof(params): Promise<UniversalPreSignProof> {
@@ -1407,18 +1383,12 @@ export const cosmosAdapter: ChainFamilyAdapter = {
     const cleanAddr = params.userAddress.trim();
     const userAddressValid = cosmosAdapter.matchesAddress(cleanAddr);
     const hrpMatches = cleanAddr.toLowerCase().startsWith(`${cfg.prefix}1`);
-    let expectedBytes32 = '0x' + '00'.repeat(32);
-    let solanaRecipientValid = false;
-    try {
-      expectedBytes32 = deriveNonEvmCctpRecipientBytes32(params.solanaDestination);
-      solanaRecipientValid = true;
-    } catch {
-      solanaRecipientValid = false;
-    }
+    const { expectedBytes32, solanaRecipientValid } = validateNonEvmSolanaRecipient(
+      params.solanaDestination,
+      'cctp_ata'
+    );
 
     const sweepable = filterChainSweepableAssets(cfg.id, params.assets);
-    const grossUsd = Number(sweepable.reduce((s, a) => s + a.grossUsd, 0).toFixed(2));
-    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps, grossUsd });
     const outputAsset = params.outputAsset ?? 'USDC';
 
     const [blockRes, balRes, solSnap, priceMap] = await Promise.all([
@@ -1453,11 +1423,12 @@ export const cosmosAdapter: ChainFamilyAdapter = {
     const nativeBalanceUsd = Number((nativeBalanceUi * nativePriceUsd).toFixed(2));
     const estimatedGasUsd = Number((cfg.gasEstUsd * Math.max(1, sweepable.length * 0.5)).toFixed(2));
     const hasEnoughNativeGas = nativeBalanceUsd >= Math.max(0.05, estimatedGasUsd * 1.5);
-
-    const feeUsd =
-      feeCfg.preservationFee?.feeUsd ?? Number(((grossUsd * feeCfg.feeBps) / 10_000).toFixed(2));
-    const estimatedNetUsd = Number(Math.max(0, grossUsd - feeUsd - estimatedGasUsd).toFixed(2));
-    const guaranteedMinNetUsd = Number((estimatedNetUsd * 0.985).toFixed(2));
+    const { feeCfg, protocolFeeUsd: feeUsd, estimatedNetUsd, guaranteedMinNetUsd } = computeNonEvmFeeAndNet({
+      assets: sweepable,
+      protocolFeeBps: params.protocolFeeBps,
+      gasEstUsd: estimatedGasUsd,
+      slippageFactor: 0.985,
+    });
 
     // Fail-closed live spendable balance check when LCD returned spendable_balances
     let insufficientBalanceDetail: string | null = null;
@@ -1501,15 +1472,15 @@ export const cosmosAdapter: ChainFamilyAdapter = {
       let responded = false;
       for (const base of cfg.lcdUrls) {
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4200);
-          const res = await fetch(`${base.replace(/\/$/, '')}/cosmos/tx/v1beta1/simulate`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify(simBody),
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
+          const res = await fetchWithTimeout(
+            `${base.replace(/\/$/, '')}/cosmos/tx/v1beta1/simulate`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify(simBody),
+            },
+            4200
+          );
           responded = true;
           const json = (await res.json().catch(() => ({}))) as {
             gas_info?: { gas_used?: string; gas_wanted?: string };
@@ -1644,37 +1615,15 @@ export const cosmosAdapter: ChainFamilyAdapter = {
       },
     ];
 
-    const proofDigestSha256 =
-      '0x' +
-      crypto
-        .createHash('sha256')
-        .update(
-          JSON.stringify({
-            family: 'cosmos',
-            chainId: cfg.chainId,
-            blockNumber,
-            userAddress: cleanAddr,
-            solanaDestination: params.solanaDestination,
-            expectedBytes32,
-            simulatedLive,
-            outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
-            guaranteedMinNetUsd,
-          })
-        )
-        .digest('hex');
-
-    return {
-      proofId: `prf_cosmos_${crypto.randomBytes(4).toString('hex')}`,
+    return buildNonEvmPreSignProofBase({
       family: 'cosmos',
-      proofDigestSha256,
-      generatedAt: new Date().toISOString(),
       chain: cfg.id,
       chainId: cfg.chainId,
       chainName: cfg.name,
       blockNumber,
       userAddress: cleanAddr,
       solanaDestination: params.solanaDestination,
-      solanaMintRecipientBytes32: expectedBytes32,
+      expectedBytes32,
       mintRecipientVerified: solanaRecipientValid,
       hasEnoughNativeGas,
       nativeBalanceUi,
@@ -1685,34 +1634,29 @@ export const cosmosAdapter: ChainFamilyAdapter = {
       simulationEndpoint: '/cosmos/tx/v1beta1/simulate',
       simulatedLive,
       simulationNote,
-      outflows: sweepable.map((a) => ({
-        symbol: a.symbol,
-        amount: a.uiBalance,
-        usd: a.grossUsd,
-        action: a.action,
-      })),
-      protocolFee: {
-        feeBps: feeCfg.feeBps,
-        feePercent: feeCfg.feePercent,
-        estimatedFeeUsd: feeUsd,
-        feeRecipientEvm: null,
-        collectionMethod: 'cosmos_bank_msgsend_5_to_10_pct',
-      },
+      sweepable,
+      feeCfg,
+      feeUsd,
+      feeCollectionMethod: 'cosmos_bank_msgsend_5_to_10_pct',
       guaranteedMinNetUsd,
       estimatedNetUsd,
       outputAsset,
-      preSolanaSnapshot: solSnap
-        ? {
-            usdcBalance: solSnap.usdcBalance,
-            solBalance: solSnap.solBalance,
-            hasUsdcAta: solSnap.hasUsdcAta,
-            slot: solSnap.slot,
-          }
-        : undefined,
+      solSnap,
       checks,
       allChecksSafe,
       warnings,
-    };
+      digestPayload: {
+        family: 'cosmos',
+        chainId: cfg.chainId,
+        blockNumber,
+        userAddress: cleanAddr,
+        solanaDestination: params.solanaDestination,
+        expectedBytes32,
+        simulatedLive,
+        outflows: sweepable.map((a) => ({ id: a.id, raw: a.rawBalance })),
+        guaranteedMinNetUsd,
+      },
+    });
   },
 
   async relayAndProve(params) {
@@ -1731,13 +1675,9 @@ export const cosmosAdapter: ChainFamilyAdapter = {
     } = {};
 
     if (params.signature || params.intentId) {
-      out.submitted = {
-        accepted: false,
-        mode: 'unsupported_non_evm_relayer',
-        broadcasted: false,
-        settlementStatus: 'rejected_unverified',
-        nextStep: `Sponsored relayer submission is not enabled for ${cfg.name} (requires server-issued intent verification and Cosmos Amino/Direct cryptographic signature validation). Use Direct Mode (Skip Go) to sign and broadcast directly from Keplr/Leap.`,
-      };
+      out.submitted = buildUnsupportedNonEvmRelayerSubmission(
+        `Sponsored relayer submission is not enabled for ${cfg.name} (requires server-issued intent verification and Cosmos Amino/Direct cryptographic signature validation). Use Direct Mode (Skip Go) to sign and broadcast directly from Keplr/Leap.`
+      );
     }
 
     if (params.txHash) {
@@ -1759,60 +1699,25 @@ export const cosmosAdapter: ChainFamilyAdapter = {
       const events = txr?.events ?? [];
       const ibcAck = events.find((e) => e.type === 'acknowledge_packet' || e.type === 'send_packet')?.type;
       const cctpEvent = events.find((e) => e.type.toLowerCase().includes('depositforburn'));
-
-      const solanaDeltaProof = postSol
-        ? {
-            address: postSol.address,
-            preUsdc: params.preSolanaUsdc,
-            postUsdc: postSol.usdcBalance,
-            deltaUsdc:
-              typeof params.preSolanaUsdc === 'number'
-                ? Number((postSol.usdcBalance - params.preSolanaUsdc).toFixed(4))
-                : undefined,
-            preSol: params.preSolanaSol,
-            postSol: postSol.solBalance,
-            deltaSol:
-              typeof params.preSolanaSol === 'number'
-                ? Number((postSol.solBalance - params.preSolanaSol).toFixed(6))
-                : undefined,
-            verifiedAtSlot: postSol.slot,
-          }
-        : undefined;
-
-      const positiveSolanaDelta =
-        params.outputAsset === 'SOL'
-          ? Boolean(solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-          : Boolean(
-              (solanaDeltaProof?.deltaUsdc && solanaDeltaProof.deltaUsdc > 0) ||
-                (solanaDeltaProof?.deltaSol && solanaDeltaProof.deltaSol > 0)
-            );
-
+      const { solanaDeltaProof, positiveSolanaDelta } = computeSolanaDeltaProof({
+        postSol,
+        preSolanaUsdc: params.preSolanaUsdc,
+        preSolanaSol: params.preSolanaSol,
+        outputAsset: params.outputAsset,
+      });
       const verified = Boolean(succeeded && positiveSolanaDelta);
 
-      const proofDigestSha256 =
-        '0x' +
-        crypto
-          .createHash('sha256')
-          .update(JSON.stringify({ chain: cfg.id, txHash: params.txHash, height: txr?.height, succeeded, ibcAck, solanaDeltaProof }))
-          .digest('hex');
-
-      out.proof = {
-        verified,
+      out.proof = buildNonEvmExecutionProofBase({
         family: 'cosmos',
-        proofDigestSha256,
-        verifiedAt: new Date().toISOString(),
         chain: cfg.id,
         chainName: cfg.name,
         txHash: params.txHash,
         explorerUrl: `${cfg.explorerUrl}/tx/${params.txHash}`,
-        sourceReceipt: {
-          found,
-          succeeded,
-          blockOrHeight: txr?.height ? Number(txr.height) : undefined,
-          gasUsed: txr?.gas_used,
-          nativeSymbol: cfg.symbol,
-        },
-        decodedTransfers: [],
+        found,
+        succeeded,
+        blockOrHeight: txr?.height ? Number(txr.height) : undefined,
+        gasUsed: txr?.gas_used,
+        nativeSymbol: cfg.symbol,
         bridgeProof: {
           provider: 'Skip Go IBC PFM + Noble Circle CCTP (Domain 4 → 5)',
           status: verified ? 'success' : succeeded ? 'relaying_ibc_cctp' : found ? 'failed' : 'pending',
@@ -1820,12 +1725,14 @@ export const cosmosAdapter: ChainFamilyAdapter = {
           cctpAttestationStatus: verified ? 'complete' : cctpEvent ? 'attesting' : succeeded ? 'pending_noble_burn' : undefined,
         },
         solanaDeltaProof,
+        positiveSolanaDelta,
         summary: !found
           ? `Cosmos tx not yet indexed on ${cfg.name} LCD.`
           : !succeeded
           ? `Cosmos tx failed with code ${txr?.code}.`
           : `CometBFT finalized on ${cfg.name} height #${txr?.height ?? '—'}${ibcAck ? ` (${ibcAck})` : ''} · Noble CCTP → Solana tracked.`,
-      };
+        digestPayload: { chain: cfg.id, txHash: params.txHash, height: txr?.height, succeeded, ibcAck, solanaDeltaProof },
+      });
     }
 
     return out;

@@ -913,6 +913,100 @@ contract TurgaliumFlashUnwindTest is TestBase {
         assertEq(flashUnwind.owner(), RECIPIENT);
     }
 
+    function testSecurityFlagValidationCodeLengthAndMorphoCollateralBinding() public {
+        address eoa = address(0xD00D);
+        uint8 flagAaveV3 = flashUnwind.FLAG_AAVE_V3();
+        uint8 flagMorpho = flashUnwind.FLAG_MORPHO_BLUE();
+        uint8 flagRelayer = flashUnwind.FLAG_RELAYER();
+
+        // 1. EOA rejected for swap routers and protocol flags, but allowed for FLAG_RELAYER
+        vm.startPrank(OWNER);
+        vm.expectRevert(TurgaliumFlashUnwind.InvalidAddress.selector);
+        flashUnwind.setAllowedSwapRouter(eoa, true);
+
+        vm.expectRevert(TurgaliumFlashUnwind.InvalidAddress.selector);
+        flashUnwind.setProtocolFlag(eoa, flagAaveV3, true);
+
+        vm.expectRevert(TurgaliumFlashUnwind.InvalidAddress.selector);
+        flashUnwind.setProtocolFlag(eoa, flagMorpho, true);
+
+        flashUnwind.setProtocolFlag(eoa, flagRelayer, true);
+        assertTrue(flashUnwind.allowedRelayers(eoa));
+
+        // 2. Zero or undefined high-bit protocol flags rejected fail-closed
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, 11));
+        flashUnwind.setProtocolFlag(address(neverlandPool), 0, true);
+
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, 11));
+        flashUnwind.setProtocolFlag(address(neverlandPool), uint8(1 << 7), true);
+        vm.stopPrank();
+
+        // 3. Morpho Blue unwind rejects mismatched collaterals[0].asset and collaterals.length != 1
+        IMorphoBlue.MarketParams memory mp = IMorphoBlue.MarketParams({
+            loanToken: address(usdc),
+            collateralToken: address(smon),
+            oracle: address(0x1),
+            irm: address(0x2),
+            lltv: 86e16
+        });
+        morphoBlue.seedPosition(mp, USER, 1_800e6, 2_000e18);
+        smon.mint(address(morphoBlue), 2_000e18);
+        usdc.mint(address(morphoBlue), 5_000e6);
+
+        vm.startPrank(USER);
+        morphoBlue.setAuthorization(address(flashUnwind), true);
+
+        TurgaliumFlashUnwind.CollateralPull[] memory wrongAssetCols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        wrongAssetCols[0] = TurgaliumFlashUnwind.CollateralPull({
+            asset: address(gmon), // mismatch: mp.collateralToken is smon
+            aTokenAmount: 2_000e18,
+            minRemainingOut: 0
+        });
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, 4));
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_800e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: wrongAssetCols,
+                swaps: new TurgaliumFlashUnwind.SwapStep[](0),
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+
+        TurgaliumFlashUnwind.CollateralPull[] memory twoCols = new TurgaliumFlashUnwind.CollateralPull[](2);
+        twoCols[0] = TurgaliumFlashUnwind.CollateralPull({ asset: address(smon), aTokenAmount: 2_000e18, minRemainingOut: 0 });
+        twoCols[1] = TurgaliumFlashUnwind.CollateralPull({ asset: address(gmon), aTokenAmount: 1e18, minRemainingOut: 0 });
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, 4));
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_800e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: twoCols,
+                swaps: new TurgaliumFlashUnwind.SwapStep[](0),
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+        vm.stopPrank();
+    }
+
     function testSponsoredZeroGasUnwindWithPermitAndSecurityGuards() public {
         uint256 userPk = 0xA11CE;
         address zeroGasUser = vm.addr(userPk);

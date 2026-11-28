@@ -16,7 +16,7 @@ import {
   fetchCctpV2BurnFee,
   solanaOwnerToUsdcAtaBytes32,
 } from '../src/bridge/cctp.js';
-import { deriveSolanaUsdcAtaBytes32Hex } from '../src/client/wallet-sdks.js';
+import { deriveSolanaUsdcAtaBytes32Hex } from '../src/client/solana-web3.js';
 import {
   CCTP_V2_MESSAGE_TRANSMITTER,
   CCTP_V2_TOKEN_MESSENGER,

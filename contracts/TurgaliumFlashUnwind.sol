@@ -386,20 +386,32 @@ contract TurgaliumFlashUnwind {
     // -------------------------------------------------------------------------
 
     modifier onlyOwner() {
-        if (msg.sender != owner) revert Unauthorized();
+        _checkOwner();
         _;
     }
 
     modifier whenNotPaused() {
-        if (paused) revert ContractPaused();
+        _checkNotPaused();
         _;
     }
 
     modifier nonReentrant() {
-        if (_lockState != _UNLOCKED) revert ReentrancyBlocked();
-        _lockState = _LOCKED;
+        _lock();
         _;
         _lockState = _UNLOCKED;
+    }
+
+    function _checkOwner() private view {
+        if (msg.sender != owner) revert Unauthorized();
+    }
+
+    function _checkNotPaused() private view {
+        if (paused) revert ContractPaused();
+    }
+
+    function _lock() private {
+        if (_lockState != _UNLOCKED) revert ReentrancyBlocked();
+        _lockState = _LOCKED;
     }
 
     // -------------------------------------------------------------------------
@@ -421,7 +433,7 @@ contract TurgaliumFlashUnwind {
 
         for (uint256 i = 0; i < initialRouters.length; i++) {
             address r = initialRouters[i];
-            if (r == address(0) || r == address(this)) revert InvalidAddress();
+            if (r == address(0) || r == address(this) || r.code.length == 0) revert InvalidAddress();
             if (protocolFlags[r] != 0) revert DisjointAllowlistViolation(r);
             allowedSwapRouters[r] = true;
             emit AllowedSwapRouterSet(r, true);
@@ -481,11 +493,15 @@ contract TurgaliumFlashUnwind {
         address[] calldata morphoBlues,
         address[] calldata balancerVaults
     ) external onlyOwner {
-        for (uint256 i = 0; i < aaveV2Pools.length; i++) _setFlag(aaveV2Pools[i], FLAG_AAVE_V2, true);
-        for (uint256 i = 0; i < compoundV3Comets.length; i++) _setFlag(compoundV3Comets[i], FLAG_COMPOUND_V3, true);
-        for (uint256 i = 0; i < compoundV2Comptrollers.length; i++) _setFlag(compoundV2Comptrollers[i], FLAG_COMPOUND_V2, true);
-        for (uint256 i = 0; i < morphoBlues.length; i++) _setFlag(morphoBlues[i], FLAG_MORPHO_BLUE, true);
-        for (uint256 i = 0; i < balancerVaults.length; i++) _setFlag(balancerVaults[i], FLAG_BALANCER_V2, true);
+        _setFlags(aaveV2Pools, FLAG_AAVE_V2);
+        _setFlags(compoundV3Comets, FLAG_COMPOUND_V3);
+        _setFlags(compoundV2Comptrollers, FLAG_COMPOUND_V2);
+        _setFlags(morphoBlues, FLAG_MORPHO_BLUE);
+        _setFlags(balancerVaults, FLAG_BALANCER_V2);
+    }
+
+    function _setFlags(address[] calldata targets, uint8 flag) private {
+        for (uint256 i = 0; i < targets.length; i++) _setFlag(targets[i], flag, true);
     }
 
     function setPaused(bool _paused) external onlyOwner {
@@ -504,6 +520,7 @@ contract TurgaliumFlashUnwind {
     function setAllowedSwapRouter(address router, bool allowed) external onlyOwner {
         if (router == address(0) || router == address(this)) revert InvalidAddress();
         if (allowed && protocolFlags[router] != 0) revert DisjointAllowlistViolation(router);
+        if (allowed && router.code.length == 0) revert InvalidAddress();
         allowedSwapRouters[router] = allowed;
         emit AllowedSwapRouterSet(router, allowed);
     }
@@ -706,7 +723,7 @@ contract TurgaliumFlashUnwind {
         for (uint256 i = 0; i < n; i++) {
             address dAsset = p.debtAssets[i];
             _forceApprove(dAsset, pool, 0);
-            uint256 surplus = IERC20(dAsset).balanceOf(address(this));
+            uint256 surplus = _balanceOf(dAsset, address(this));
             if (surplus < p.minDebtSurpluses[i]) {
                 revert SlippageOrRepayShortfall(dAsset, surplus, p.minDebtSurpluses[i]);
             }
@@ -714,7 +731,7 @@ contract TurgaliumFlashUnwind {
             if (surplus > 0) _safeTransfer(dAsset, recipient, surplus);
         }
 
-        _sweepRemainingTokens(recipient, LendingProtocolKind.AAVE_V3, p.collaterals, p.swaps);
+        _sweepNonDebtTokens(recipient, address(0), LendingProtocolKind.AAVE_V3, p.collaterals, p.swaps);
         emit FlashUnwoundMulti(msg.sender, pool, n, recipient);
     }
 
@@ -799,7 +816,7 @@ contract TurgaliumFlashUnwind {
 
         for (uint256 i = 0; i < n; i++) {
             uint256 totalOwed = amounts[i] + premiums[i];
-            uint256 available = IERC20(assets[i]).balanceOf(address(this));
+            uint256 available = _balanceOf(assets[i], address(this));
             if (available < totalOwed) {
                 revert SlippageOrRepayShortfall(assets[i], available, totalOwed);
             }
@@ -924,7 +941,7 @@ contract TurgaliumFlashUnwind {
         debtRepaid = _lastRepaidSingle;
         _lastRepaidSingle = 0;
 
-        totalSurplus = IERC20(p.debtAsset).balanceOf(address(this));
+        totalSurplus = _balanceOf(p.debtAsset, address(this));
         // NOTE: non-debt collateral leftovers swept to recipient; debtAsset surplus is settled by caller
         // so sponsored relayer reimbursement cannot touch collateral or bypass minDebtSurplus.
         _sweepNonDebtTokens(recipient, p.debtAsset, p.lendingKind, p.collaterals, p.swaps);
@@ -950,7 +967,7 @@ contract TurgaliumFlashUnwind {
         UniversalCallbackContext memory ctx = abi.decode(callbackParams, (UniversalCallbackContext));
         _executeUniversalCore(lender, debtAsset, amount, ctx);
 
-        uint256 available = IERC20(debtAsset).balanceOf(address(this));
+        uint256 available = _balanceOf(debtAsset, address(this));
         if (available < totalOwed) revert SlippageOrRepayShortfall(debtAsset, available, totalOwed);
 
         if (kindTag == 4) {
@@ -1039,7 +1056,7 @@ contract TurgaliumFlashUnwind {
                 if (!colListed) revert NotAllowed(cToken);
 
                 uint256 pullAmt = c.aTokenAmount == type(uint256).max
-                    ? IERC20(cToken).balanceOf(ctx.user)
+                    ? _balanceOf(cToken, ctx.user)
                     : c.aTokenAmount;
                 if (pullAmt == 0) revert InvalidInput(6);
 
@@ -1054,6 +1071,9 @@ contract TurgaliumFlashUnwind {
                 (IMorphoBlue.MarketParams, bool)
             );
             if (mp.loanToken != debtAsset) revert InvalidInput(4);
+            if (ctx.collaterals.length != 1 || ctx.collaterals[0].asset != mp.collateralToken) {
+                revert InvalidInput(4);
+            }
 
             bytes32 marketId = keccak256(abi.encode(mp));
             IMorphoBlue.Position memory pos = IMorphoBlue(ctx.lendingMarket).position(marketId, ctx.user);
@@ -1095,22 +1115,40 @@ contract TurgaliumFlashUnwind {
     // Compact Assembly SafeERC20 & Protocol Helpers (zero heap allocs, EIP-170 lean)
     // -------------------------------------------------------------------------
 
-    function _safeTransfer(address token, address to, uint256 amount) private {
+    function _balanceOf(address token, address account) private view returns (uint256 bal) {
         bool ok;
         assembly ("memory-safe") {
-            if iszero(extcodesize(token)) { ok := 0 }
+            if extcodesize(token) {
+                mstore(0x00, shl(224, 0x70a08231))
+                mstore(0x04, account)
+                if staticcall(gas(), token, 0x00, 0x24, 0x00, 0x20) {
+                    if gt(returndatasize(), 31) {
+                        bal := mload(0x00)
+                        ok := 1
+                    }
+                }
+            }
+        }
+        if (!ok) revert TokenCallFailed(token);
+    }
+
+    function _callToken2(address token, uint32 sel, address a, uint256 b) private returns (bool ok) {
+        assembly ("memory-safe") {
             if extcodesize(token) {
                 let ptr := mload(0x40)
-                mstore(ptr, shl(224, 0xa9059cbb))
-                mstore(add(ptr, 4), to)
-                mstore(add(ptr, 36), amount)
+                mstore(ptr, shl(224, sel))
+                mstore(add(ptr, 4), a)
+                mstore(add(ptr, 36), b)
                 ok := and(
                     or(and(eq(mload(0), 1), gt(returndatasize(), 31)), iszero(returndatasize())),
                     call(gas(), token, 0, ptr, 68, 0, 32)
                 )
             }
         }
-        if (!ok) revert TokenCallFailed(token);
+    }
+
+    function _safeTransfer(address token, address to, uint256 amount) private {
+        if (!_callToken2(token, 0xa9059cbb, to, amount)) revert TokenCallFailed(token);
     }
 
     function _safeTransferFrom(address token, address from, address to, uint256 amount) private {
@@ -1131,32 +1169,22 @@ contract TurgaliumFlashUnwind {
         if (!ok) revert TokenCallFailed(token);
     }
 
-    function _approveRaw(address token, address spender, uint256 amount) private returns (bool ok) {
-        assembly ("memory-safe") {
-            if extcodesize(token) {
-                let ptr := mload(0x40)
-                mstore(ptr, shl(224, 0x095ea7b3))
-                mstore(add(ptr, 4), spender)
-                mstore(add(ptr, 36), amount)
-                ok := and(
-                    or(and(eq(mload(0), 1), gt(returndatasize(), 31)), iszero(returndatasize())),
-                    call(gas(), token, 0, ptr, 68, 0, 32)
-                )
-            }
-        }
-    }
-
     function _forceApprove(address token, address spender, uint256 amount) private {
-        if (!_approveRaw(token, spender, amount)) {
-            if (!_approveRaw(token, spender, 0) || (amount != 0 && !_approveRaw(token, spender, amount))) {
+        if (!_callToken2(token, 0x095ea7b3, spender, amount)) {
+            if (
+                !_callToken2(token, 0x095ea7b3, spender, 0) ||
+                (amount != 0 && !_callToken2(token, 0x095ea7b3, spender, amount))
+            ) {
                 revert TokenCallFailed(token);
             }
         }
     }
 
     function _setFlag(address target, uint8 flag, bool allowed) private {
+        if (flag == 0 || (flag & ~uint8(0x7f)) != 0) revert InvalidInput(11);
         if (target == address(0) || target == address(this)) revert InvalidAddress();
         if (allowed && allowedSwapRouters[target]) revert DisjointAllowlistViolation(target);
+        if (allowed && (flag & ~FLAG_RELAYER) != 0 && target.code.length == 0) revert InvalidAddress();
         if (allowed) protocolFlags[target] |= flag;
         else protocolFlags[target] &= ~flag;
         emit ProtocolFlagSet(target, flag, allowed);
@@ -1172,16 +1200,7 @@ contract TurgaliumFlashUnwind {
     }
 
     function _validateLendingMarket(LendingProtocolKind kind, address market) private view {
-        uint8 need = kind == LendingProtocolKind.AAVE_V3
-            ? FLAG_AAVE_V3
-            : kind == LendingProtocolKind.AAVE_V2
-            ? FLAG_AAVE_V2
-            : kind == LendingProtocolKind.COMPOUND_V3
-            ? FLAG_COMPOUND_V3
-            : kind == LendingProtocolKind.COMPOUND_V2
-            ? FLAG_COMPOUND_V2
-            : FLAG_MORPHO_BLUE;
-        if ((protocolFlags[market] & need) == 0) revert NotAllowed(market);
+        if ((protocolFlags[market] & (uint8(1) << uint8(kind))) == 0) revert NotAllowed(market);
     }
 
     function _applyPermits(address user, PermitApproval[] calldata permits) private {
@@ -1207,12 +1226,38 @@ contract TurgaliumFlashUnwind {
         bool isV2,
         address asset
     ) private view returns (address aToken, address stableDebt, address variableDebt) {
-        if (isV2) {
-            IAaveV2LendingPool.ReserveDataV2 memory rd2 = IAaveV2LendingPool(pool).getReserveData(asset);
-            return (rd2.aTokenAddress, rd2.stableDebtTokenAddress, rd2.variableDebtTokenAddress);
+        bool ok;
+        assembly ("memory-safe") {
+            if extcodesize(pool) {
+                let ptr := mload(0x40)
+                // getReserveData(address) selector = 0x35ea6a75
+                mstore(ptr, shl(224, 0x35ea6a75))
+                mstore(add(ptr, 4), asset)
+                let off := 256
+                if isV2 { off := 224 }
+                if staticcall(gas(), pool, ptr, 36, 0, 0) {
+                    if iszero(lt(returndatasize(), add(off, 96))) {
+                        returndatacopy(ptr, off, 96)
+                        let w0 := mload(ptr)
+                        let w1 := mload(add(ptr, 32))
+                        let w2 := mload(add(ptr, 64))
+                        // Verify clean upper 96 bits (strict ABI address decoding)
+                        if iszero(or(or(shr(160, w0), shr(160, w1)), shr(160, w2))) {
+                            aToken := w0
+                            stableDebt := w1
+                            variableDebt := w2
+                            ok := 1
+                        }
+                    }
+                }
+            }
         }
-        IAaveV3FlashPool.ReserveData memory rd3 = IAaveV3FlashPool(pool).getReserveData(asset);
-        return (rd3.aTokenAddress, rd3.stableDebtTokenAddress, rd3.variableDebtTokenAddress);
+        if (!ok) revert ProtocolActionFailed(pool, 0);
+    }
+
+    function _bufferLiveDebt(uint256 liveDebt) private pure returns (uint256) {
+        if (liveDebt == 0) revert InvalidInput(5);
+        return liveDebt + (liveDebt / 1_000_000) + 2;
     }
 
     function _resolveAaveFlashDebt(
@@ -1230,9 +1275,7 @@ contract TurgaliumFlashUnwind {
         (, address sDebt, address vDebt) = _getAaveTokens(pool, isV2, debtAsset);
         address debtToken = interestRateMode == 1 ? sDebt : vDebt;
         if (debtToken == address(0)) revert InvalidInput(7);
-        uint256 liveDebt = IERC20(debtToken).balanceOf(user);
-        if (liveDebt == 0) revert InvalidInput(5);
-        return liveDebt + (liveDebt / 1_000_000) + 2;
+        return _bufferLiveDebt(_balanceOf(debtToken, user));
     }
 
     function _resolveExplicitAaveRepay(
@@ -1248,7 +1291,7 @@ contract TurgaliumFlashUnwind {
         (, address sDebt, address vDebt) = _getAaveTokens(pool, isV2, debtAsset);
         address debtToken = interestRateMode == 1 ? sDebt : vDebt;
         if (debtToken == address(0)) return flashedAmount;
-        uint256 liveDebt = IERC20(debtToken).balanceOf(user);
+        uint256 liveDebt = _balanceOf(debtToken, user);
         if (liveDebt == 0) revert InvalidInput(5);
         return liveDebt < flashedAmount ? liveDebt : flashedAmount;
     }
@@ -1278,18 +1321,14 @@ contract TurgaliumFlashUnwind {
                 );
         }
         if (kind == LendingProtocolKind.COMPOUND_V3) {
-            uint256 liveDebt = ICompoundV3Comet(market).borrowBalanceOf(user);
-            if (liveDebt == 0) revert InvalidInput(5);
-            return liveDebt + (liveDebt / 1_000_000) + 2;
+            return _bufferLiveDebt(ICompoundV3Comet(market).borrowBalanceOf(user));
         }
         if (kind == LendingProtocolKind.COMPOUND_V2) {
             if (protocolData.length < 32) revert InvalidInput(4);
             address debtCToken = abi.decode(protocolData, (address));
             (bool listed, ) = ICompoundV2Comptroller(market).markets(debtCToken);
             if (!listed) revert NotAllowed(debtCToken);
-            uint256 liveDebt = ICompoundV2Token(debtCToken).borrowBalanceCurrent(user);
-            if (liveDebt == 0) revert InvalidInput(5);
-            return liveDebt + (liveDebt / 1_000_000) + 2;
+            return _bufferLiveDebt(ICompoundV2Token(debtCToken).borrowBalanceCurrent(user));
         }
         revert InvalidInput(4);
     }
@@ -1307,7 +1346,7 @@ contract TurgaliumFlashUnwind {
             if (aToken == address(0)) revert InvalidInput(7);
 
             uint256 pullAmount = c.aTokenAmount == type(uint256).max
-                ? IERC20(aToken).balanceOf(user)
+                ? _balanceOf(aToken, user)
                 : c.aTokenAmount;
             if (pullAmount == 0) revert InvalidInput(6);
 
@@ -1332,11 +1371,11 @@ contract TurgaliumFlashUnwind {
             }
             if (!allowedSwapRouters[s.router]) revert NotAllowed(s.router);
 
-            uint256 inBalance = IERC20(s.tokenIn).balanceOf(address(this));
+            uint256 inBalance = _balanceOf(s.tokenIn, address(this));
             uint256 approveAmt = s.amountIn == type(uint256).max ? inBalance : s.amountIn;
             if (approveAmt == 0 || approveAmt > inBalance) revert InvalidInput(8);
 
-            uint256 outBefore = IERC20(s.tokenOut).balanceOf(address(this));
+            uint256 outBefore = _balanceOf(s.tokenOut, address(this));
             _forceApprove(s.tokenIn, s.router, approveAmt);
 
             (bool ok, bytes memory ret) = s.router.call(s.callData);
@@ -1344,7 +1383,7 @@ contract TurgaliumFlashUnwind {
 
             if (!ok) revert SwapExecutionFailed(i, ret);
 
-            uint256 outAfter = IERC20(s.tokenOut).balanceOf(address(this));
+            uint256 outAfter = _balanceOf(s.tokenOut, address(this));
             uint256 received = outAfter > outBefore ? outAfter - outBefore : 0;
             if (received < s.minAmountOut) {
                 revert SlippageOrRepayShortfall(s.tokenOut, received, s.minAmountOut);
@@ -1364,7 +1403,7 @@ contract TurgaliumFlashUnwind {
                 ? ICompoundV2Token(collaterals[i].asset).underlying()
                 : collaterals[i].asset;
             if (cAsset == skipToken) continue;
-            uint256 bal = IERC20(cAsset).balanceOf(address(this));
+            uint256 bal = _balanceOf(cAsset, address(this));
             if (bal < collaterals[i].minRemainingOut) {
                 revert SlippageOrRepayShortfall(cAsset, bal, collaterals[i].minRemainingOut);
             }
@@ -1374,17 +1413,8 @@ contract TurgaliumFlashUnwind {
         for (uint256 i = 0; i < swaps.length; i++) {
             address outToken = swaps[i].tokenOut;
             if (outToken == skipToken) continue;
-            uint256 bal = IERC20(outToken).balanceOf(address(this));
+            uint256 bal = _balanceOf(outToken, address(this));
             if (bal > 0) _safeTransfer(outToken, recipient, bal);
         }
-    }
-
-    function _sweepRemainingTokens(
-        address recipient,
-        LendingProtocolKind lendingKind,
-        CollateralPull[] calldata collaterals,
-        SwapStep[] calldata swaps
-    ) private {
-        _sweepNonDebtTokens(recipient, address(0), lendingKind, collaterals, swaps);
     }
 }

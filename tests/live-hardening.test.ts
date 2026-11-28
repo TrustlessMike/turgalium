@@ -75,6 +75,7 @@ test('HIGH-1: GET /api/chains strips rpcUrl and rpcUrls while retaining safe cha
     assert.equal(data.solanaCctpDomain, 5);
     assert.ok(Array.isArray(data.families) && data.families.length >= 6);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -159,6 +160,7 @@ test('HIGH-2: Production/Vercel deployments reject loopback Origins and loopback
       `http://127.0.0.1:${localAddr.port}`
     );
   } finally {
+    local.server.closeAllConnections?.();
     await new Promise<void>((resolve) => local.server.close(() => resolve()));
   }
 });
@@ -197,6 +199,7 @@ test('HIGH-3: X-RateLimit-* headers emitted on 2xx API responses, /api/health ex
       assert.equal(r2.headers.get('x-ratelimit-remaining'), '8');
       await r2.text();
     } finally {
+      mem.server.closeAllConnections?.();
       await new Promise<void>((resolve) => mem.server.close(() => resolve()));
     }
 
@@ -211,6 +214,7 @@ test('HIGH-3: X-RateLimit-* headers emitted on 2xx API responses, /api/health ex
       )) as { persistence: string };
       assert.equal(health.persistence, 'file');
     } finally {
+      fileSrv.server.closeAllConnections?.();
       await new Promise<void>((resolve) => fileSrv.server.close(() => resolve()));
     }
 
@@ -259,7 +263,31 @@ test('HIGH-3: X-RateLimit-* headers emitted on 2xx API responses, /api/health ex
       assert.equal(body.broadcasted, false);
       assert.equal(body.settlementStatus, 'blocked_ephemeral_persistence');
       assert.match(body.error, /durable/i);
+
+      const flashSubmitRes = await fetch(`${vBase}/api/defi/flash-unwind-sponsor-submit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chain: 'base',
+          userAddress: EVM_WALLET,
+          maxGasReimbursementRaw: '1000000',
+          signature: '0x' + '11'.repeat(65),
+          universalParams: {},
+        }),
+      });
+      assert.equal(flashSubmitRes.status, 503);
+      const flashBody = (await flashSubmitRes.json()) as {
+        accepted: boolean;
+        broadcasted: boolean;
+        settlementStatus: string;
+        error: string;
+      };
+      assert.equal(flashBody.accepted, false);
+      assert.equal(flashBody.broadcasted, false);
+      assert.equal(flashBody.settlementStatus, 'blocked_ephemeral_persistence');
+      assert.match(flashBody.error, /durable/i);
     } finally {
+      vercelSrv.server.closeAllConnections?.();
       await new Promise<void>((resolve) => vercelSrv.server.close(() => resolve()));
     }
   } finally {
@@ -327,6 +355,7 @@ test('MEDIUM-4: Non-EVM POST /api/relayer/submit and adapter.relayAndProve fail 
       assert.equal(direct.submitted?.broadcasted, false);
     }
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -403,7 +432,7 @@ test('LOW-8: Security headers enforce CORP same-origin, API/404 CSP default-src 
 
   try {
     // 1. Static HTML & JS & CSS: CORP same-origin, no wildcard ACAO
-    for (const staticPath of ['/', '/app.js', '/styles.css', '/vendor/three.module.js']) {
+    for (const staticPath of ['/', '/app.js', '/styles.css', '/vendor/gsap.js', '/vendor/solana-web3.js']) {
       const res = await fetch(`${base}${staticPath}`);
       assert.equal(res.status, 200, `Expected 200 for ${staticPath}`);
       assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
@@ -455,14 +484,26 @@ test('LOW-8: Security headers enforce CORP same-origin, API/404 CSP default-src 
         (h) => h.key === 'Cross-Origin-Resource-Policy' && h.value === 'cross-origin'
       )
     );
+    const safeManifestRule = vercelCfg.headers.find((h) => h.source === '/safe-manifest.json');
+    assert.ok(
+      safeManifestRule?.headers.some(
+        (h) => h.key === 'Access-Control-Allow-Origin' && h.value === '*'
+      ) &&
+        safeManifestRule?.headers.some(
+          (h) => h.key === 'Cross-Origin-Resource-Policy' && h.value === 'cross-origin'
+        ),
+      'vercel.json must allow Safe App cross-origin access to /safe-manifest.json'
+    );
     for (const rule of vercelCfg.headers) {
+      if (rule.source === '/safe-manifest.json') continue;
       for (const h of rule.headers) {
         if (h.key.toLowerCase() === 'access-control-allow-origin') {
-          assert.notEqual(h.value, '*', 'vercel.json must not emit wildcard ACAO: *');
+          assert.notEqual(h.value, '*', `vercel.json must not emit wildcard ACAO: * on ${rule.source}`);
         }
       }
     }
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -617,6 +658,7 @@ test('LOW-10 & LOW-11: POST /api/optimize/unlock-schedule is mounted with strict
     assert.equal(pres.gasTiming.primary.currentGwei, 25);
     assert.equal(({} as Record<string, unknown>).polluted, undefined);
   } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

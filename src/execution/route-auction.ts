@@ -57,6 +57,13 @@ export interface AuctionExecutableTx {
   gas?: string;
 }
 
+export interface PendingRouteApproval {
+  tokenAddress: string;
+  spender: string;
+  amount: bigint;
+  approveTx: AuctionExecutableTx;
+}
+
 export interface AuctionProviderQuote {
   provider: AuctionBridgeProvider;
   label?: string;
@@ -78,6 +85,8 @@ export interface AuctionProviderQuote {
   estimatedFeeUsd?: number;
   collectionMethod?: 'relay_app_fee' | 'onchain_split' | 'none';
   transactions: AuctionExecutableTx[];
+  /** Deferred ERC-20 allowance check resolved ONLY for the winning route in an auction. */
+  pendingApproval?: PendingRouteApproval;
   notes: string[];
 }
 
@@ -354,9 +363,44 @@ function buildProtocolFeeTx(params: {
 // FAIL-CLOSED ROUTER TARGET & CALLDATA VALIDATION
 // =====================================================================
 
+/** Canonical Relay Depository & Router EVM contracts (fail-closed S3 allowlist for EVM gas refuel). */
+export const CANONICAL_RELAY_EVM_TARGETS: ReadonlySet<string> = new Set([
+  '0xf70da97812cb96acdf810712aa562db8dfa3dbef', // Relay Depository / Solver Vault
+  '0xa5f565650890fba1824ee0f21ebbbf660a179934', // Relay Router (EVM mainnet/L2)
+  '0x4cd00e387622c35bddb9b4c962c136462338bc31', // Relay ApprovalProxy / Receiver
+  '0xbbbfdd80a02d8c9e47f95c1e0c4a8d2c6d4a5a05', // Relay Multicall / Depository V2
+]);
+
+/** Canonical Enso multi-input shortcut router contracts (fail-closed S3 allowlist). */
+export const CANONICAL_ENSO_EVM_ROUTERS: ReadonlySet<string> = new Set([
+  '0x80eba3855878739f4710233a8a19d89bdd2ffb8e', // Enso Router V1
+  '0xf75584ef6673ad213a685a1b58cc0330b8ea22cf', // Enso Router V2
+]);
+
+/** Canonical DEX routers allowed as Mayan Forwarder `swapProtocol` pre-swap targets (fail-closed S3 allowlist). */
+export const CANONICAL_MAYAN_PRESWAP_ROUTERS: ReadonlySet<string> = new Set([
+  '0x1111111254eeb25477b68fb85ed929f73a960582', // 1inch Aggregation Router v5
+  '0x111111125421ca6dc452d289314280a0f8842a65', // 1inch Aggregation Router v6
+  '0xdef171fe48cf0115b1d80b88dc8eab59176fee57', // ParaSwap Augustus v5
+  '0x6a000f20005980200259b80c5102003040001068', // ParaSwap Augustus v6.2
+  '0xdef1c0ded9bec7f1a1670819833240f027b25eff', // 0x Exchange Proxy
+  '0x0000000000001ff3684f28c67538d4d072c22734', // 0x AllowanceHolder
+  '0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad', // Uniswap Universal Router
+  '0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45', // Uniswap SwapRouter02
+  '0x66a9893cc07d91d95644aedd05d03f95e1dba8af', // Uniswap Universal Router v2
+  '0x6131b5fae19ea4f9d964eac0408e4408b66337b5', // KyberSwap MetaAggregationRouterV2
+  '0xcf5540fffcdc3d510b18bfca6d2b9987b0772559', // Odos Router v2
+  '0x19ceead7105607cd444f5ad10dd51356436095a1', // Odos Router v2 (Base)
+  '0x6352a56caadc4f1e25cd6c75970fa768a3304e64', // OpenOcean Exchange v2
+  '0xcf77a3ba9a5ca399b7c97c74d54e5b1beb874e43', // Aerodrome Router
+  '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae', // LI.FI Diamond
+  '0x3b3ae790df4f312e745d270119c6052904fb6790', // OKX DEX Router
+]);
+
 /**
  * Fail-closed validator for any router/bridge execution target returned by an external quote API.
- * Rejects zero address, dead burn address, user address, any token address, and missing/malformed calldata.
+ * Rejects zero address, dead burn address, user address, any token address, optional non-allowlisted
+ * targets (`allowedTargets`), and missing/malformed calldata.
  */
 export function validateRouterCallTarget(params: {
   to: string | undefined | null;
@@ -364,8 +408,16 @@ export function validateRouterCallTarget(params: {
   userAddress: string;
   tokenAddresses?: Array<string | undefined | null>;
   requireCalldata?: boolean;
+  allowedTargets?: ReadonlySet<string> | readonly string[];
 }): RouterTargetValidationResult {
-  const { to, data, userAddress, tokenAddresses = [], requireCalldata = true } = params;
+  const {
+    to,
+    data,
+    userAddress,
+    tokenAddresses = [],
+    requireCalldata = true,
+    allowedTargets,
+  } = params;
 
   if (!isValidEvmAddressFormat(to)) {
     return { valid: false, reason: 'Invalid router target: expected 20-byte 0x EVM address.' };
@@ -390,6 +442,21 @@ export function validateRouterCallTarget(params: {
           reason: `Blocked router target: target matches token contract ${tok} (possible direct transfer spoof).`,
         };
       }
+    }
+  }
+
+  if (allowedTargets) {
+    const allowedNormalized = new Set<string>();
+    for (const addr of allowedTargets) {
+      if (isValidEvmAddressFormat(addr)) {
+        allowedNormalized.add(addr.trim().toLowerCase());
+      }
+    }
+    if (allowedNormalized.size > 0 && !allowedNormalized.has(targetLower)) {
+      return {
+        valid: false,
+        reason: `Blocked router target: ${to.trim()} is not in the canonical router allowlist.`,
+      };
     }
   }
 
@@ -1081,6 +1148,7 @@ export async function fetchMayanSwiftQuote(params: {
   slippageBps?: number;
   fetcher?: RouteAuctionFetcher;
   allowanceCheckFn?: RouteAuctionAllowanceCheckFn;
+  deferAllowanceCheck?: boolean;
   signal?: AbortSignal;
 }): Promise<AuctionProviderQuote | null> {
   const {
@@ -1092,6 +1160,7 @@ export async function fetchMayanSwiftQuote(params: {
     timeoutMs = DEFAULT_AUCTION_TIMEOUT_MS,
     fetcher = globalThis.fetch.bind(globalThis),
     allowanceCheckFn = checkErc20Allowance,
+    deferAllowanceCheck = false,
     signal,
   } = params;
 
@@ -1275,13 +1344,19 @@ export async function fetchMayanSwiftQuote(params: {
         swapRouterAddress?: string;
         swapRouterCalldata?: string;
       } | null;
-      if (
-        !swapJson?.swapRouterAddress ||
-        !/^0x[0-9a-fA-F]{40}$/.test(swapJson.swapRouterAddress) ||
-        !swapJson.swapRouterCalldata ||
-        !/^0x[0-9a-fA-F]{8,}$/.test(swapJson.swapRouterCalldata)
-      ) {
+      if (!swapJson?.swapRouterAddress || !swapJson.swapRouterCalldata) {
         return null;
+      }
+      const preSwapValidation = validateRouterCallTarget({
+        to: swapJson.swapRouterAddress,
+        data: swapJson.swapRouterCalldata,
+        userAddress,
+        tokenAddresses: [asset.address !== 'native' ? asset.address : undefined, cfg.usdcAddress],
+        requireCalldata: true,
+        allowedTargets: CANONICAL_MAYAN_PRESWAP_ROUTERS,
+      });
+      if (!preSwapValidation.valid) {
+        throw new Error(`Mayan Swift pre-swap security validation failed: ${preSwapValidation.reason}`);
       }
       const midDecimals = best.swiftInputDecimals ?? 6;
       const minMiddleRaw = BigInt(
@@ -1347,6 +1422,7 @@ export async function fetchMayanSwiftQuote(params: {
   }
 
   const approvalTarget = best.approvalAddress ?? best.forwarderAddress ?? txObj.to;
+  let pendingApproval: PendingRouteApproval | undefined;
   if (asset.address !== 'native' && approvalTarget) {
     const approvalCheck = validateRouterCallTarget({
       to: approvalTarget,
@@ -1358,26 +1434,36 @@ export async function fetchMayanSwiftQuote(params: {
     if (!approvalCheck.valid) {
       throw new Error(`Mayan Swift approval spender failed validation: ${approvalCheck.reason}`);
     }
-    const allowance = await allowanceCheckFn({
+    const approveTx: AuctionExecutableTx = {
+      stepId: 'approve_mayan_swift',
+      label: `Approve ${asset.symbol} for Mayan Swift`,
+      description: `ERC-20 allowance for Mayan Swift forwarder (${approvalTarget})`,
       chain,
-      tokenAddress: asset.address,
-      owner: userAddress,
-      spender: approvalTarget,
-    }).catch(() => 0n);
-    if (allowance < bridgeRaw) {
-      txs.push({
-        stepId: 'approve_mayan_swift',
-        label: `Approve ${asset.symbol} for Mayan Swift`,
-        description: `ERC-20 allowance for Mayan Swift forwarder (${approvalTarget})`,
+      chainId: cfg.chainId,
+      chainName: cfg.name,
+      explorerUrl: cfg.explorerUrl,
+      from: userAddress,
+      to: asset.address,
+      data: encodeErc20Approve(approvalTarget, bridgeRaw),
+      value: '0x0',
+    };
+    if (deferAllowanceCheck) {
+      pendingApproval = {
+        tokenAddress: asset.address,
+        spender: approvalTarget,
+        amount: bridgeRaw,
+        approveTx,
+      };
+    } else {
+      const allowance = await allowanceCheckFn({
         chain,
-        chainId: cfg.chainId,
-        chainName: cfg.name,
-        explorerUrl: cfg.explorerUrl,
-        from: userAddress,
-        to: asset.address,
-        data: encodeErc20Approve(approvalTarget, bridgeRaw),
-        value: '0x0',
-      });
+        tokenAddress: asset.address,
+        owner: userAddress,
+        spender: approvalTarget,
+      }).catch(() => 0n);
+      if (allowance < bridgeRaw) {
+        txs.push(approveTx);
+      }
     }
   }
 
@@ -1432,6 +1518,7 @@ export async function fetchMayanSwiftQuote(params: {
     estimatedFeeUsd: estFeeUsd,
     collectionMethod,
     transactions: txs,
+    ...(pendingApproval ? { pendingApproval } : {}),
     notes: [
       `Direct Mayan Swift quote (~3 bps solver auction) settling directly into ${solanaDestination.slice(0, 6)}…${solanaDestination.slice(-4)} on Solana.`,
       feeConfig.feeRecipientEvm
@@ -1489,6 +1576,7 @@ export async function fetchDeBridgeDlnQuote(params: {
   slippageBps?: number;
   fetcher?: RouteAuctionFetcher;
   allowanceCheckFn?: RouteAuctionAllowanceCheckFn;
+  deferAllowanceCheck?: boolean;
   signal?: AbortSignal;
 }): Promise<AuctionProviderQuote | null> {
   const {
@@ -1500,6 +1588,7 @@ export async function fetchDeBridgeDlnQuote(params: {
     timeoutMs = DEFAULT_AUCTION_TIMEOUT_MS,
     fetcher = globalThis.fetch.bind(globalThis),
     allowanceCheckFn = checkErc20Allowance,
+    deferAllowanceCheck = false,
     signal,
   } = params;
 
@@ -1566,6 +1655,7 @@ export async function fetchDeBridgeDlnQuote(params: {
   }
 
   const approvalTarget = txObj?.approvalAddress ?? txObj?.to;
+  let pendingApproval: PendingRouteApproval | undefined;
   if (asset.address !== 'native' && approvalTarget) {
     const approvalCheck = validateRouterCallTarget({
       to: approvalTarget,
@@ -1577,26 +1667,36 @@ export async function fetchDeBridgeDlnQuote(params: {
     if (!approvalCheck.valid) {
       throw new Error(`deBridge DLN approval spender failed validation: ${approvalCheck.reason}`);
     }
-    const allowance = await allowanceCheckFn({
+    const approveTx: AuctionExecutableTx = {
+      stepId: 'approve_debridge_dln',
+      label: `Approve ${asset.symbol} for deBridge DLN`,
+      description: `ERC-20 allowance for deBridge DLN source contract (${approvalTarget})`,
       chain,
-      tokenAddress: asset.address,
-      owner: userAddress,
-      spender: approvalTarget,
-    }).catch(() => 0n);
-    if (allowance < bridgeRaw) {
-      txs.push({
-        stepId: 'approve_debridge_dln',
-        label: `Approve ${asset.symbol} for deBridge DLN`,
-        description: `ERC-20 allowance for deBridge DLN source contract (${approvalTarget})`,
+      chainId: cfg.chainId,
+      chainName: cfg.name,
+      explorerUrl: cfg.explorerUrl,
+      from: userAddress,
+      to: asset.address,
+      data: encodeErc20Approve(approvalTarget, bridgeRaw),
+      value: '0x0',
+    };
+    if (deferAllowanceCheck) {
+      pendingApproval = {
+        tokenAddress: asset.address,
+        spender: approvalTarget,
+        amount: bridgeRaw,
+        approveTx,
+      };
+    } else {
+      const allowance = await allowanceCheckFn({
         chain,
-        chainId: cfg.chainId,
-        chainName: cfg.name,
-        explorerUrl: cfg.explorerUrl,
-        from: userAddress,
-        to: asset.address,
-        data: encodeErc20Approve(approvalTarget, bridgeRaw),
-        value: '0x0',
-      });
+        tokenAddress: asset.address,
+        owner: userAddress,
+        spender: approvalTarget,
+      }).catch(() => 0n);
+      if (allowance < bridgeRaw) {
+        txs.push(approveTx);
+      }
     }
   }
 
@@ -1657,6 +1757,7 @@ export async function fetchDeBridgeDlnQuote(params: {
     estimatedFeeUsd: estFeeUsd,
     collectionMethod,
     transactions: txs,
+    ...(pendingApproval ? { pendingApproval } : {}),
     notes: [
       `Direct deBridge DLN cross-chain order settling into ${solanaDestination.slice(0, 6)}…${solanaDestination.slice(-4)} on Solana.`,
       feeConfig.feeRecipientEvm
@@ -1811,6 +1912,7 @@ export async function runLiveParallelRouteAuction(
           slippageBps,
           fetcher,
           allowanceCheckFn,
+          deferAllowanceCheck: true,
           signal,
         }),
     });
@@ -1832,6 +1934,7 @@ export async function runLiveParallelRouteAuction(
           slippageBps,
           fetcher,
           allowanceCheckFn,
+          deferAllowanceCheck: true,
           signal,
         }),
     });
@@ -2039,20 +2142,39 @@ export async function runLiveParallelRouteAuction(
     return PROVIDER_TIE_BREAK_ORDER[a.summary.provider] - PROVIDER_TIE_BREAK_ORDER[b.summary.provider];
   });
 
+  // Helper to resolve deferred ERC-20 allowance ONLY for the winning candidate (avoids 3× wasted RPCs on losing routes).
+  const materializePendingApproval = async (candidate: (typeof validWinners)[number]): Promise<void> => {
+    const pending = candidate.quote.pendingApproval;
+    if (!pending) return;
+    candidate.quote.pendingApproval = undefined;
+    const allowance = await allowanceCheckFn({
+      chain,
+      tokenAddress: pending.tokenAddress,
+      owner: userAddress,
+      spender: pending.spender,
+    }).catch(() => 0n);
+    if (allowance < pending.amount) {
+      const insertIdx = Math.max(0, candidate.quote.transactions.length - 1);
+      candidate.quote.transactions.splice(insertIdx, 0, pending.approveTx);
+    }
+  };
+
   // Optional live eth_call simulation gate with automatic runner-up fallback:
-  // If the winning route's executable bridge tx reverts in simulation, mark it
-  // `rejected_simulation` and automatically promote the runner-up route instead of
-  // handing the user a doomed wallet popup.
+  // Simulate candidates in ranked order and stop immediately once the top-ranked candidate passes
+  // (keeping remaining candidates in `survivingWinners` so runner-up telemetry is preserved without
+  // paying 1–3 extra eth_call round-trips on already-beaten routes).
   if (simulateTxFn && validWinners.length > 0) {
     const survivingWinners: typeof validWinners = [];
-    for (const candidate of validWinners) {
+    for (let idx = 0; idx < validWinners.length; idx += 1) {
+      const candidate = validWinners[idx];
+      await materializePendingApproval(candidate);
       const hasPriorApprove = candidate.quote.transactions.some((tx) =>
         /^approve_/i.test(tx.stepId || '')
       );
       const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
       if (!bridgeTx || hasPriorApprove) {
-        survivingWinners.push(candidate);
-        continue;
+        survivingWinners.push(...validWinners.slice(idx));
+        break;
       }
       try {
         const sim = await simulateTxFn(bridgeTx);
@@ -2065,9 +2187,12 @@ export async function runLiveParallelRouteAuction(
       } catch {
         // Simulation RPC error should not falsely block otherwise valid quotes
       }
-      survivingWinners.push(candidate);
+      survivingWinners.push(...validWinners.slice(idx));
+      break;
     }
     validWinners.splice(0, validWinners.length, ...survivingWinners);
+  } else if (validWinners.length > 0) {
+    await materializePendingApproval(validWinners[0]);
   }
 
   // Sort candidateSummaries so passing candidates appear first (best-to-worst), then rejected/timed-out

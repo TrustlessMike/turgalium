@@ -85,6 +85,7 @@ const issuedIntents = new Map<string, TrackedGaslessIntent>();
 const consumedDigests = new Map<string, ConsumedDigestRecord>();
 const broadcastingIntentIds = new Set<string>();
 let activeIntentStateStore: TurgaliumStateStore | null = null;
+const intentStoreListeners = new Set<(store: TurgaliumStateStore | null) => void>();
 
 function hydrateGaslessIntentsFromStore(store: TurgaliumStateStore): void {
   const saved = store.load<PersistedGaslessIntentState>('gasless_intents', {
@@ -125,6 +126,22 @@ export function configureGaslessIntentStore(store: TurgaliumStateStore | null): 
   activeIntentStateStore = store;
   if (store) {
     hydrateGaslessIntentsFromStore(store);
+  }
+  for (const listener of intentStoreListeners) {
+    listener(store);
+  }
+}
+
+export function getActiveIntentStateStore(): TurgaliumStateStore | null {
+  return activeIntentStateStore;
+}
+
+export function registerIntentStoreListener(
+  listener: (store: TurgaliumStateStore | null) => void
+): void {
+  intentStoreListeners.add(listener);
+  if (activeIntentStateStore) {
+    listener(activeIntentStateStore);
   }
 }
 
@@ -618,6 +635,44 @@ export function computeGaslessIntentEip712Digest(typedData: Record<string, unkno
 }
 
 /**
+ * Splits and strictly validates a 65-byte ECDSA signature (`r || s || v`) with
+ * EIP-2 low-`s` malleability protection and canonical `v` enforcement.
+ */
+export function splitAndValidateEcdsaSignature(
+  signatureHex: string,
+  opts?: { normalizeLegacyV?: boolean; require0xPrefix?: boolean }
+): { v: number; r: string; s: string } {
+  const trimmed = signatureHex.trim();
+  if (opts?.require0xPrefix) {
+    if (!/^0x[0-9a-fA-F]{130}$/.test(trimmed)) {
+      throw new Error('Invalid EIP-712 signature (expected 65-byte 0x hex signature).');
+    }
+  }
+  const clean = trimmed.replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]{130}$/.test(clean)) {
+    throw new Error('Signature must be a 65-byte hex string (0x + 130 hex chars).');
+  }
+
+  const rHex = '0x' + clean.slice(0, 64).toLowerCase();
+  const sHex = '0x' + clean.slice(64, 128).toLowerCase();
+  let v = parseInt(clean.slice(128, 130), 16);
+  if (opts?.normalizeLegacyV && (v === 0 || v === 1)) {
+    v += 27;
+  }
+
+  const r = BigInt(rHex);
+  const s = BigInt(sHex);
+  if (r === 0n || r >= SECP256K1_N || s === 0n || s > SECP256K1_HALF_N) {
+    throw new Error('Invalid ECDSA signature scalar (r out of range or high-s malleability rejected).');
+  }
+  if (v !== 27 && v !== 28) {
+    throw new Error(`Invalid ECDSA recovery id v=${v} (expected 27 or 28).`);
+  }
+
+  return { v, r: rHex, s: sHex };
+}
+
+/**
  * Recovers the EVM signer address from a 32-byte EIP-712 digest and 65-byte ECDSA signature
  * with strict EIP-2 low-`s` malleability protection.
  */
@@ -626,24 +681,13 @@ export function recoverEip712Signer(digestHex: string, signatureHex: string): st
   if (!/^0x[0-9a-f]{64}$/.test(cleanDigest)) {
     throw new Error('Invalid 32-byte EIP-712 digest');
   }
-  const cleanSig = signatureHex.trim();
-  if (!/^0x[0-9a-fA-F]{130}$/.test(cleanSig)) {
-    throw new Error('Invalid EIP-712 signature (expected 65-byte 0x hex signature).');
-  }
+  const { v, r: rHex, s: sHex } = splitAndValidateEcdsaSignature(signatureHex, {
+    normalizeLegacyV: false,
+    require0xPrefix: true,
+  });
 
-  const r = BigInt('0x' + cleanSig.slice(2, 66));
-  const s = BigInt('0x' + cleanSig.slice(66, 130));
-  const rawV = parseInt(cleanSig.slice(130, 132), 16);
-
-  if (r === 0n || r >= SECP256K1_N || s === 0n || s > SECP256K1_HALF_N) {
-    throw new Error('Invalid ECDSA signature scalar (r out of range or high-s malleability rejected).');
-  }
-  if (rawV !== 27 && rawV !== 28) {
-    throw new Error(`Invalid ECDSA recovery id v=${rawV} (expected 27 or 28).`);
-  }
-
-  const recoveryBit = rawV - 27;
-  const sigObj = new secp256k1.Signature(r, s, recoveryBit);
+  const recoveryBit = v - 27;
+  const sigObj = new secp256k1.Signature(BigInt(rHex), BigInt(sHex), recoveryBit);
   const digestBytes = Buffer.from(cleanDigest.slice(2), 'hex');
   const pubPoint = sigObj.recoverPublicKey(digestBytes);
   const uncompressed = pubPoint.toRawBytes(false); // 65 bytes: 0x04 || X(32) || Y(32)
