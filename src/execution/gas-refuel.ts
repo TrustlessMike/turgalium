@@ -98,9 +98,61 @@ export interface GasRefuelQuoteResult {
   amountInUsd: number;
   estimatedOutFormatted: string;
   estimatedOutUsd: number;
+  originGasUsd: number;
+  bridgeFeeUsd: number;
+  totalCostUsd: number;
   estimatedSeconds: number;
   transaction?: GasRefuelTransaction;
   solanaTransaction?: GasRefuelSolanaTransaction;
+}
+
+export interface GasRefuelSourceCandidate {
+  fromChain: GasRefuelSourceChain;
+  userAddress: string;
+  /** Live native gas balance on this source chain in USD */
+  balanceUsd: number;
+}
+
+export interface BestGasRefuelQuoteRequest {
+  candidates: GasRefuelSourceCandidate[];
+  toChain: EvmChainId;
+  recipientAddress: string;
+  amountUsd?: number;
+  timeoutMs?: number;
+  fetcher?: RouteAuctionFetcher;
+  nativePrices?: Record<string, number>;
+  solanaBlockhashFn?: () => Promise<string | null>;
+  quoteFn?: typeof buildGasRefuelQuote;
+}
+
+export interface EvaluatedGasRefuelCandidate {
+  fromChain: GasRefuelSourceChain;
+  balanceUsd: number;
+  ok: boolean;
+  totalCostUsd?: number;
+  originGasUsd?: number;
+  bridgeFeeUsd?: number;
+  estimatedOutUsd?: number;
+  estimatedSeconds?: number;
+  error?: string;
+}
+
+export interface BestGasRefuelQuoteResult {
+  winner: GasRefuelQuoteResult;
+  winnerBalanceUsd: number;
+  selectionReason: string;
+  evaluated: EvaluatedGasRefuelCandidate[];
+}
+
+function estimateFallbackOriginGasUsd(chain: GasRefuelSourceChain): number {
+  if (chain === 'solana') return 0.001;
+  if (chain === 'ethereum') return 1.5;
+  if (chain === 'bnb' || chain === 'avalanche') return 0.04;
+  return 0.01;
+}
+
+function round4(n: number): number {
+  return Number.isFinite(n) ? Number(n.toFixed(4)) : 0;
 }
 
 function round2(n: number): number {
@@ -370,8 +422,15 @@ export async function buildGasRefuelQuote(
 
   const json = (await res.json()) as {
     requestId?: string;
+    fees?: {
+      gas?: { amountUsd?: string };
+      relayer?: { amountUsd?: string };
+    };
     details?: {
       timeEstimate?: number;
+      currencyIn?: {
+        amountUsd?: string;
+      };
       currencyOut?: {
         amountFormatted?: string;
         amountUsd?: string;
@@ -404,12 +463,36 @@ export async function buildGasRefuelQuote(
     json.details?.currencyOut?.amountFormatted && json.details.currencyOut.currency?.symbol
       ? `${Number(json.details.currencyOut.amountFormatted).toFixed(4)} ${json.details.currencyOut.currency.symbol}`
       : `~$${amountUsd.toFixed(2)} ${toCfg.nativeSymbol}`;
+  const inUsdQuoted = Number(json.details?.currencyIn?.amountUsd ?? amountUsd);
+  const effectiveInUsd = Number.isFinite(inUsdQuoted) && inUsdQuoted > 0 ? inUsdQuoted : amountUsd;
   const outUsd = Number(json.details?.currencyOut?.amountUsd ?? amountUsd);
   if (Number.isFinite(outUsd) && outUsd > Math.max(amountUsd * 3, amountUsd + 5)) {
     throw new Error(
       `Gas refuel safety cap tripped: quoted $${outUsd.toFixed(2)} exceeds requested $${amountUsd.toFixed(2)}.`
     );
   }
+  const rawGasFee = json.fees?.gas?.amountUsd;
+  const parsedGasFee =
+    typeof rawGasFee === 'string' && rawGasFee.trim() !== '' ? Number(rawGasFee) : Number.NaN;
+  const originGasUsd = round4(
+    Number.isFinite(parsedGasFee) && parsedGasFee >= 0
+      ? parsedGasFee
+      : estimateFallbackOriginGasUsd(params.fromChain)
+  );
+  const rawRelayerFee = json.fees?.relayer?.amountUsd;
+  const parsedRelayerFee =
+    typeof rawRelayerFee === 'string' && rawRelayerFee.trim() !== ''
+      ? Number(rawRelayerFee)
+      : Number.NaN;
+  const spreadUsd =
+    Number.isFinite(outUsd) && outUsd > 0 ? Math.max(0, effectiveInUsd - outUsd) : 0;
+  const bridgeFeeUsd = round4(
+    Math.max(
+      spreadUsd,
+      Number.isFinite(parsedRelayerFee) && parsedRelayerFee >= 0 ? parsedRelayerFee : 0
+    )
+  );
+  const totalCostUsd = round4(originGasUsd + bridgeFeeUsd);
 
   let stepRequestId = json.requestId;
 
@@ -499,6 +582,9 @@ export async function buildGasRefuelQuote(
       amountInUsd: amountUsd,
       estimatedOutFormatted: outFormatted,
       estimatedOutUsd: round2(Number.isFinite(outUsd) ? outUsd : amountUsd),
+      originGasUsd,
+      bridgeFeeUsd,
+      totalCostUsd,
       estimatedSeconds: Math.max(2, Math.round(json.details?.timeEstimate ?? 4)),
       solanaTransaction: {
         chain: 'solana',
@@ -570,6 +656,9 @@ export async function buildGasRefuelQuote(
     amountInUsd: amountUsd,
     estimatedOutFormatted: outFormatted,
     estimatedOutUsd: round2(Number.isFinite(outUsd) ? outUsd : amountUsd),
+    originGasUsd,
+    bridgeFeeUsd,
+    totalCostUsd,
     estimatedSeconds: Math.max(2, Math.round(json.details?.timeEstimate ?? 6)),
     transaction: {
       chain: params.fromChain as EvmChainId,
@@ -583,5 +672,188 @@ export async function buildGasRefuelQuote(
       gas: txData.gas ? toHexWei(txData.gas) : undefined,
       label: `Refuel ${toCfg.name} gas (${outFormatted}) from ${fromChainName}`,
     },
+  };
+}
+
+/**
+ * Parallel live Gas Unifier auction across ALL funded wallet chains (EVM + Solana).
+ * Evaluates live Relay origin gas + bridge fees in parallel and selects the chain with
+ * the HIGHEST available gas balance among the LOWEST total-cost routes.
+ */
+export async function selectBestGasRefuelQuote(
+  params: BestGasRefuelQuoteRequest
+): Promise<BestGasRefuelQuoteResult> {
+  if (!Object.hasOwn(EVM_CHAINS, params.toChain)) {
+    throw new Error(`Unsupported destination chain for gas refuel: ${String(params.toChain)}`);
+  }
+  const recipientAddress =
+    typeof params.recipientAddress === 'string' ? params.recipientAddress.trim() : '';
+  if (!EVM_ADDRESS_RE.test(recipientAddress) || recipientAddress.toLowerCase() === ZERO_ADDRESS) {
+    throw new Error('recipientAddress must be a valid non-zero EVM address.');
+  }
+
+  const amountUsd = Math.min(
+    25,
+    Math.max(
+      0.25,
+      round2(
+        typeof params.amountUsd === 'number' && Number.isFinite(params.amountUsd)
+          ? params.amountUsd
+          : 0.75
+      )
+    )
+  );
+
+  // Deduplicate by fromChain (keep highest balance valid entry per chain), cap at 5 parallel quotes
+  const dedup = new Map<GasRefuelSourceChain, GasRefuelSourceCandidate>();
+  for (const c of params.candidates ?? []) {
+    if (!c || !c.fromChain || c.fromChain === params.toChain) continue;
+    if (c.fromChain !== 'solana' && !Object.hasOwn(EVM_CHAINS, c.fromChain)) continue;
+    const bal = typeof c.balanceUsd === 'number' && Number.isFinite(c.balanceUsd) ? c.balanceUsd : 0;
+    const addr = String(c.userAddress || '').trim();
+    if (bal <= 0 || !addr) continue;
+    if (c.fromChain !== 'solana' && (!EVM_ADDRESS_RE.test(addr) || addr.toLowerCase() === ZERO_ADDRESS)) {
+      continue;
+    }
+    const existing = dedup.get(c.fromChain);
+    if (!existing || bal > existing.balanceUsd) {
+      dedup.set(c.fromChain, {
+        fromChain: c.fromChain,
+        userAddress: addr,
+        balanceUsd: round2(bal),
+      });
+    }
+  }
+
+  // Pick up to 5 candidates: highest-balance chains across ALL networks + guaranteed low-cost chains
+  const allValid = Array.from(dedup.values());
+  const byBalance = [...allValid].sort((a, b) => b.balanceUsd - a.balanceUsd);
+  const lowCost = allValid
+    .filter((c) => estimateFallbackOriginGasUsd(c.fromChain) <= 0.25)
+    .sort((a, b) => b.balanceUsd - a.balanceUsd);
+  const pickedSet = new Set<GasRefuelSourceChain>();
+  const rankedInput: GasRefuelSourceCandidate[] = [];
+  for (const item of [...lowCost.slice(0, 3), ...byBalance]) {
+    if (rankedInput.length >= 5) break;
+    if (pickedSet.has(item.fromChain)) continue;
+    pickedSet.add(item.fromChain);
+    rankedInput.push(item);
+  }
+
+  if (rankedInput.length === 0) {
+    throw new Error(`No valid funded source chains provided to refuel ${params.toChain}.`);
+  }
+
+  // Batch live native prices once for all candidates
+  let sharedPrices = params.nativePrices;
+  if (!sharedPrices) {
+    const llamaIds = new Set<string>([EVM_CHAINS[params.toChain].nativeLlamaId]);
+    for (const c of rankedInput) {
+      llamaIds.add(c.fromChain === 'solana' ? 'coingecko:solana' : EVM_CHAINS[c.fromChain].nativeLlamaId);
+    }
+    const priceMap = await fetchLiveUsdPrices(Array.from(llamaIds)).catch(() => null);
+    if (priceMap && priceMap.size > 0) {
+      sharedPrices = {};
+      for (const [k, v] of priceMap.entries()) {
+        sharedPrices[k] = v;
+      }
+    }
+  }
+
+  const quoter = params.quoteFn ?? buildGasRefuelQuote;
+  const settled = await Promise.allSettled(
+    rankedInput.map((c) =>
+      quoter({
+        fromChain: c.fromChain,
+        toChain: params.toChain,
+        userAddress: c.userAddress,
+        recipientAddress,
+        amountUsd,
+        timeoutMs: params.timeoutMs,
+        fetcher: params.fetcher,
+        nativePrices: sharedPrices,
+        solanaBlockhashFn: params.solanaBlockhashFn,
+      })
+    )
+  );
+
+  const evaluated: EvaluatedGasRefuelCandidate[] = [];
+  const successes: Array<{ candidate: GasRefuelSourceCandidate; quote: GasRefuelQuoteResult }> = [];
+
+  for (let i = 0; i < rankedInput.length; i++) {
+    const c = rankedInput[i];
+    const r = settled[i];
+    if (r.status === 'fulfilled') {
+      const q = r.value;
+      // Ensure the source chain actually has enough balance to pay input + origin gas + $0.05 safety buffer
+      if (c.balanceUsd < q.amountInUsd + q.originGasUsd + 0.05) {
+        evaluated.push({
+          fromChain: c.fromChain,
+          balanceUsd: c.balanceUsd,
+          ok: false,
+          totalCostUsd: q.totalCostUsd,
+          originGasUsd: q.originGasUsd,
+          bridgeFeeUsd: q.bridgeFeeUsd,
+          error: `Balance ($${c.balanceUsd.toFixed(2)}) below refuel + origin gas ($${(q.amountInUsd + q.originGasUsd).toFixed(2)})`,
+        });
+        continue;
+      }
+      evaluated.push({
+        fromChain: c.fromChain,
+        balanceUsd: c.balanceUsd,
+        ok: true,
+        totalCostUsd: q.totalCostUsd,
+        originGasUsd: q.originGasUsd,
+        bridgeFeeUsd: q.bridgeFeeUsd,
+        estimatedOutUsd: q.estimatedOutUsd,
+        estimatedSeconds: q.estimatedSeconds,
+      });
+      successes.push({ candidate: c, quote: q });
+    } else {
+      evaluated.push({
+        fromChain: c.fromChain,
+        balanceUsd: c.balanceUsd,
+        ok: false,
+        error: r.reason instanceof Error ? r.reason.message : 'Quote unavailable',
+      });
+    }
+  }
+
+  if (successes.length === 0) {
+    const reasons = evaluated
+      .map((e) => `${e.fromChain}: ${e.error || 'unavailable'}`)
+      .slice(0, 3)
+      .join('; ');
+    throw new Error(`No live gas refuel route available for ${params.toChain} (${reasons}).`);
+  }
+
+  // Selection rule: find lowest live totalCostUsd; among all quotes within the lowest-cost band
+  // (within max($0.05, 3% of amountUsd) of cheapest), pick the chain with HIGHEST gas balance USD.
+  const minCost = Math.min(...successes.map((s) => s.quote.totalCostUsd));
+  const costTolerance = Math.max(0.05, round4(amountUsd * 0.03));
+  const lowestCostBand = successes.filter((s) => s.quote.totalCostUsd <= minCost + costTolerance);
+
+  lowestCostBand.sort((a, b) => {
+    if (b.candidate.balanceUsd !== a.candidate.balanceUsd) {
+      return b.candidate.balanceUsd - a.candidate.balanceUsd;
+    }
+    if (a.quote.totalCostUsd !== b.quote.totalCostUsd) {
+      return a.quote.totalCostUsd - b.quote.totalCostUsd;
+    }
+    return a.quote.estimatedSeconds - b.quote.estimatedSeconds;
+  });
+
+  const chosen = lowestCostBand[0];
+  const otherCount = successes.length - 1;
+  const selectionReason =
+    otherCount > 0
+      ? `Picked ${chosen.quote.fromChainName} ($${chosen.candidate.balanceUsd.toFixed(2)} gas · ~$${chosen.quote.totalCostUsd.toFixed(2)} total cost — highest gas at lowest cost across ${successes.length} chains)`
+      : `Picked ${chosen.quote.fromChainName} ($${chosen.candidate.balanceUsd.toFixed(2)} gas · ~$${chosen.quote.totalCostUsd.toFixed(2)} total cost)`;
+
+  return {
+    winner: chosen.quote,
+    winnerBalanceUsd: chosen.candidate.balanceUsd,
+    selectionReason,
+    evaluated,
   };
 }

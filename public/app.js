@@ -4809,42 +4809,72 @@ function clearOneClickSweepSummary() {
   }
 }
 
-function findBestGasRefuelSourceChain(targetChain) {
+function estimateRefuelOriginCostUsd(chain) {
+  if (chain === 'solana') return 0.001;
+  if (chain === 'ethereum') return 1.5;
+  if (chain === 'bnb' || chain === 'avalanche') return 0.04;
+  return 0.01;
+}
+
+function findGasRefuelCandidates(targetChain, targetAddress) {
   const chains = Array.isArray(currentScan?.chains) ? currentScan.chains : [];
-  const preferredOrder = ['base', 'arbitrum', 'optimism', 'avalanche', 'polygon', 'ethereum', 'monad', 'hyperevm', 'bnb', 'sonic'];
-  const candidates = chains
-    .filter((c) => {
-      if (!c || !c.chain || c.chain === targetChain) return false;
-      if (c.family && c.family !== 'evm') return false;
-      const usd = safeNum(c.nativeBalance) * safeNum(c.nativePriceUsd);
-      return usd >= 0.75 && c.rpcStatus !== 'error';
-    })
-    .sort((a, b) => {
-      const ia = preferredOrder.indexOf(a.chain);
-      const ib = preferredOrder.indexOf(b.chain);
-      const pa = ia >= 0 ? ia : 99;
-      const pb = ib >= 0 ? ib : 99;
-      if (pa !== pb) return pa - pb;
-      return safeNum(b.nativeBalance) * safeNum(b.nativePriceUsd) - safeNum(a.nativeBalance) * safeNum(a.nativePriceUsd);
+  const evmAddr = targetAddress || getConnectedEvmAddress() || '';
+  const candidates = [];
+
+  for (const c of chains) {
+    if (!c || !c.chain || c.chain === targetChain) continue;
+    if (c.family && c.family !== 'evm') continue;
+    if (c.rpcStatus === 'error') continue;
+    const balanceUsd = safeNum(c.nativeBalance) * safeNum(c.nativePriceUsd);
+    const estCost = estimateRefuelOriginCostUsd(c.chain);
+    const minRequiredUsd = estCost > 0.25 ? estCost + 0.85 : 0.75;
+    if (balanceUsd < minRequiredUsd) continue;
+    candidates.push({
+      ...c,
+      balanceUsd,
+      estCost,
+      isSolana: false,
+      userAddress: evmAddr,
     });
-  if (candidates[0]) {
-    return candidates[0];
   }
 
-  // Cross-ecosystem fallback: pull gas automatically from connected Solana wallet (SOL -> EVM via Relay in ~1s)
+  // Include connected Solana wallet as a first-class equal candidate (often cheapest + highest gas!)
   const solAddr = getConnectedSolanaAddress();
   const solBal = safeNum(solanaBalances?.solBalance);
-  if (solAddr && solBal >= 0.012) {
-    return {
+  const solPrice = safeNum(solanaBalances?.solPriceUsd) || 150;
+  const solBalanceUsd = solBal * solPrice;
+  if (solAddr && solBal >= 0.01 && solBalanceUsd >= 0.85) {
+    candidates.push({
       chain: 'solana',
       chainName: 'Solana',
       nativeSymbol: 'SOL',
       nativeBalance: solBal,
+      nativePriceUsd: solPrice,
+      balanceUsd: solBalanceUsd,
+      estCost: 0.001,
       isSolana: true,
       userAddress: solAddr,
-    };
+    });
   }
-  return null;
+
+  // Pick up to 5 candidates: top low-cost chains by balance + highest-balance chains overall (so cheap L1 also competes live)
+  const lowCost = candidates
+    .filter((c) => c.estCost <= 0.25)
+    .sort((a, b) => b.balanceUsd - a.balanceUsd || a.estCost - b.estCost);
+  const byBal = [...candidates].sort((a, b) => b.balanceUsd - a.balanceUsd || a.estCost - b.estCost);
+  const picked = [];
+  const seen = new Set();
+  for (const item of [...lowCost.slice(0, 3), ...byBal]) {
+    if (picked.length >= 5) break;
+    if (seen.has(item.chain)) continue;
+    seen.add(item.chain);
+    picked.push(item);
+  }
+  return picked;
+}
+
+function findBestGasRefuelSourceChain(targetChain) {
+  return findGasRefuelCandidates(targetChain)[0] || null;
 }
 
 async function waitForGasArrivalOnChain(targetChain, targetAddress, maxWaitMs = 15_000) {
@@ -4878,36 +4908,51 @@ async function ensureChainGasAutomatically({
   onStatus,
 }) {
   try {
-    const source = findBestGasRefuelSourceChain(targetChain);
-    if (!source) {
+    const candidates = findGasRefuelCandidates(targetChain, targetAddress);
+    if (!candidates.length) {
       return {
         ok: false,
         reason: `No funded chain or Solana wallet (>= $0.75 gas) found to auto-refuel ${targetChainName || targetChain}.`,
       };
     }
     const amountUsd = Number(Math.min(5, Math.max(0.55, safeNum(shortfallUsd) + 0.35)).toFixed(2));
-    const sourceLabel = source.chainName || source.chain;
     if (onStatus) {
-      onStatus(`Auto-Gas Unifier: refueling ~$${amountUsd.toFixed(2)} ${targetSymbol || 'gas'} from ${sourceLabel}…`);
+      onStatus(
+        candidates.length > 1
+          ? `Auto-Gas Unifier: comparing ${candidates.length} funded chains for highest gas at lowest cost…`
+          : `Auto-Gas Unifier: refueling ~$${amountUsd.toFixed(2)} ${targetSymbol || 'gas'} from ${candidates[0].chainName || candidates[0].chain}…`
+      );
     }
 
-    const quote = await api('/api/gas/refuel-quote', {
+    // Live parallel cost auction across all top funded chains (highest gas at lowest total cost)
+    const auction = await api('/api/gas/refuel-best-quote', {
       method: 'POST',
       body: JSON.stringify({
-        fromChain: source.chain,
+        candidates: candidates.map((c) => ({
+          fromChain: c.chain,
+          userAddress: c.isSolana ? c.userAddress : targetAddress,
+          balanceUsd: Number(c.balanceUsd.toFixed(2)),
+        })),
         toChain: targetChain,
-        userAddress: source.isSolana ? source.userAddress : targetAddress,
         recipientAddress: targetAddress,
         amountUsd,
       }),
     });
 
-    if (source.isSolana && quote?.solanaTransaction?.serializedTransactionBase64) {
+    const quote = auction?.winner;
+    if (!quote) {
+      return { ok: false, reason: 'Could not select an optimal cross-chain gas refuel route.' };
+    }
+    const isSolSource = quote.fromChain === 'solana';
+    const sourceLabel = quote.fromChainName || quote.fromChain;
+    const matchedSource = candidates.find((c) => c.chain === quote.fromChain) || candidates[0];
+
+    if (isSolSource && quote?.solanaTransaction?.serializedTransactionBase64) {
       if (onStatus) {
         onStatus(`Confirm ~$${amountUsd.toFixed(2)} SOL gas drop (${sourceLabel} → ${targetChainName})…`);
       }
       await signAndSendSolanaVersionedTx(quote.solanaTransaction.serializedTransactionBase64, {
-        expectedFeePayer: source.userAddress,
+        expectedFeePayer: matchedSource.userAddress || quote.solanaTransaction.feePayer,
         allowedProgramIds: quote.solanaTransaction.allowedProgramIds,
       });
       if (solanaBalances && typeof solanaBalances.solBalance === 'number') {
@@ -4938,7 +4983,7 @@ async function ensureChainGasAutomatically({
       if (sendRes?.failed) {
         return { ok: false, reason: sendRes.failedReason || 'Auto-Gas Unifier transaction failed.' };
       }
-      const srcMeta = currentScan?.chains?.find((c) => c.chain === source.chain);
+      const srcMeta = currentScan?.chains?.find((c) => c.chain === quote.fromChain);
       if (srcMeta) {
         srcMeta.nativeBalance = Math.max(0, safeNum(srcMeta.nativeBalance) - safeNum(quote.amountInUi));
       }
@@ -4947,8 +4992,8 @@ async function ensureChainGasAutomatically({
     }
 
     showToast(
-      `Auto-Gas Unifier sent ${quote.estimatedOutFormatted} from ${sourceLabel} → ${targetChainName} (~${quote.estimatedSeconds}s). Waiting for arrival…`,
-      5000
+      `${auction.selectionReason || `Auto-Gas Unifier sent ${quote.estimatedOutFormatted} from ${sourceLabel}`} → ${targetChainName} (~${quote.estimatedSeconds}s).`,
+      6000
     );
     if (onStatus) {
       onStatus(`Waiting for ${quote.estimatedOutFormatted} to land on ${targetChainName}…`);
@@ -4960,7 +5005,7 @@ async function ensureChainGasAutomatically({
         reason: `Gas drop (${quote.estimatedOutFormatted}) is still settling on ${targetChainName}. Click again in a few seconds once it lands.`,
       };
     }
-    return { ok: true, refueled: true, source, quote };
+    return { ok: true, refueled: true, source: matchedSource, quote, selectionReason: auction.selectionReason };
   } catch (err) {
     return {
       ok: false,
