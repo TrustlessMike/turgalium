@@ -230,9 +230,14 @@ const CANONICAL_APTOS_USDC_FA =
   '0xbae207659db88bea0cbead6da0ed00aac12edcdda169e591cd41c94180b46f3b';
 const CANONICAL_TRON_USDC_ADDRESS = 'tekxitehnzsmse2xqrbj4w32run966rdz8';
 
+const EVM_CANONICAL_USDC_LOWER = new Map<string, string>(
+  Object.entries(EVM_CHAINS).map(([k, v]) => [k, v.usdcAddress.toLowerCase()])
+);
+
 function r2(n: number): number {
   if (!Number.isFinite(n)) return 0;
-  return Number(n.toFixed(2));
+  const v = Math.round(n * 100) / 100;
+  return v === 0 ? 0 : v;
 }
 
 function ceil2(n: number): number {
@@ -242,7 +247,8 @@ function ceil2(n: number): number {
 
 function r4(n: number): number {
   if (!Number.isFinite(n)) return 0;
-  return Number(n.toFixed(4));
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
 }
 
 function fmtSigned(n: number): string {
@@ -253,7 +259,7 @@ function fmtSigned(n: number): string {
 }
 
 function isEvmChain(chain: AnyChainId): chain is EvmChainId {
-  return typeof chain === 'string' && Object.hasOwn(EVM_CHAINS, chain);
+  return typeof chain === 'string' && EVM_CANONICAL_USDC_LOWER.has(chain);
 }
 
 /**
@@ -268,12 +274,8 @@ export function isCanonicalDirectUsdc(asset: ScannedAsset): boolean {
     return false;
   }
 
-  const addrLower = (asset.address || '').trim().toLowerCase();
-  const symUpper = (asset.symbol || '').trim().toUpperCase();
-
-  if (isEvmChain(asset.chain)) {
-    const canonicalUsdc = EVM_CHAINS[asset.chain].usdcAddress.toLowerCase();
-
+  const canonicalUsdc = EVM_CANONICAL_USDC_LOWER.get(asset.chain);
+  if (canonicalUsdc !== undefined) {
     // 1:1 DeFi USDC withdrawals redeem directly to canonical USDC without a DEX swap
     if (asset.kind === 'defi_position') {
       const underlyingSym = (asset.underlyingSymbol || '').trim().toUpperCase();
@@ -285,8 +287,11 @@ export function isCanonicalDirectUsdc(asset: ScannedAsset): boolean {
     }
 
     // For EVM tokens, strictly require the canonical chain USDC contract address (blocks spoofed "USDC" ERC-20s)
-    return asset.kind === 'erc20' && addrLower === canonicalUsdc;
+    return asset.kind === 'erc20' && (asset.address || '').trim().toLowerCase() === canonicalUsdc;
   }
+
+  const addrLower = (asset.address || '').trim().toLowerCase();
+  const symUpper = (asset.symbol || '').trim().toUpperCase();
 
   // Non-EVM 1:1 DeFi USDC receipt
   if (asset.kind === 'defi_position' && (asset.underlyingSymbol || '').trim().toUpperCase() === 'USDC') {
@@ -532,34 +537,73 @@ export function evaluateLiveQuoteHaircut(params: {
   };
 }
 
-/**
- * Level 1 — Asset-Level Signed Marginal ROI Evaluator.
- * Never clamps net outputs to 0; computes liquidity-scaled slippage, L2 data fee,
- * protocol fee, signed netRoiUsd, effectiveCostPct, and 3-tier roiVerdict.
- */
-export function evaluateAssetRoi(
-  asset: ScannedAsset,
-  opts: {
-    protocolFeeBps?: number;
-    feeSchedule?: 'flat' | 'tiered';
-    preservationFeeOpts?: PreservationFeeOptions;
-    isBatched?: boolean;
-    gasSponsored?: boolean;
-    solanaAtaRentUsd?: number;
-    includeSingleBridgeShare?: boolean;
-    chainAssetCount?: number;
-  } = {}
-): AssetRoiEvaluation {
-  const feeCfg = getProtocolFeeConfig({ feeBps: opts.protocolFeeBps });
-  const effectiveFeeBps =
-    opts.protocolFeeBps !== undefined &&
-    typeof opts.protocolFeeBps === 'number' &&
-    Number.isFinite(opts.protocolFeeBps) &&
-    opts.protocolFeeBps >= 0 &&
-    opts.protocolFeeBps < 500
-      ? resolvePreservationFeeBps(opts.protocolFeeBps)
-      : feeCfg.feeBps;
-  const isBatched = opts.isBatched ?? true;
+interface ResolvedAssetFeeCtx {
+  effectiveFeeBps: number;
+  useTieredFee: boolean;
+  zeroFeeFastPath: boolean;
+  preservationFeeOpts?: PreservationFeeOptions;
+  isBatched: boolean;
+  solanaAtaRentUsd: number;
+  includeSingleBridgeShare: boolean;
+  chainAssetCount: number;
+}
+
+function isZeroPreservationMode(opts?: PreservationFeeOptions): boolean {
+  const mode = opts?.mode;
+  return mode === undefined || mode === 'self_custody' || mode === 'partner_subsidized';
+}
+
+function resolveAssetFeeCtx(opts: {
+  protocolFeeBps?: number;
+  feeSchedule?: 'flat' | 'tiered';
+  preservationFeeOpts?: PreservationFeeOptions;
+  isBatched?: boolean;
+  solanaAtaRentUsd?: number;
+  includeSingleBridgeShare?: boolean;
+  chainAssetCount?: number;
+  preResolvedFeeBps?: number;
+  preResolvedUseTiered?: boolean;
+}): ResolvedAssetFeeCtx {
+  let effectiveFeeBps: number;
+  let useTieredFee: boolean;
+  if (opts.preResolvedFeeBps !== undefined && opts.preResolvedUseTiered !== undefined) {
+    effectiveFeeBps = opts.preResolvedFeeBps;
+    useTieredFee = opts.preResolvedUseTiered;
+  } else {
+    const feeCfg = getProtocolFeeConfig({ feeBps: opts.protocolFeeBps });
+    effectiveFeeBps =
+      opts.protocolFeeBps !== undefined &&
+      typeof opts.protocolFeeBps === 'number' &&
+      Number.isFinite(opts.protocolFeeBps) &&
+      opts.protocolFeeBps >= 0 &&
+      opts.protocolFeeBps < 500
+        ? resolvePreservationFeeBps(opts.protocolFeeBps)
+        : feeCfg.feeBps;
+    useTieredFee =
+      opts.feeSchedule === 'tiered' ||
+      (opts.feeSchedule !== 'flat' &&
+        opts.protocolFeeBps === undefined &&
+        !process.env.TURGALIUM_FEE_BPS?.trim());
+  }
+  const zeroFeeFastPath = useTieredFee
+    ? isZeroPreservationMode(opts.preservationFeeOpts)
+    : effectiveFeeBps === 0;
+  return {
+    effectiveFeeBps,
+    useTieredFee,
+    zeroFeeFastPath,
+    preservationFeeOpts: opts.preservationFeeOpts,
+    isBatched: opts.isBatched ?? true,
+    solanaAtaRentUsd: r2(
+      Math.max(0, Number.isFinite(opts.solanaAtaRentUsd ?? 0) ? (opts.solanaAtaRentUsd ?? 0) : 0)
+    ),
+    includeSingleBridgeShare: Boolean(opts.includeSingleBridgeShare),
+    chainAssetCount: Math.max(1, opts.chainAssetCount ?? 1),
+  };
+}
+
+function evaluateAssetRoiFast(asset: ScannedAsset, ctx: ResolvedAssetFeeCtx): AssetRoiEvaluation {
+  const { isBatched, effectiveFeeBps, useTieredFee } = ctx;
   const grossUsd = Number.isFinite(asset.grossUsd) ? r2(Math.max(0, asset.grossUsd)) : 0;
   const soloGasUsd = Number.isFinite(asset.estimatedGasUsd) ? r4(Math.max(0, asset.estimatedGasUsd)) : 0;
   const batchedGasUsd = Number.isFinite(asset.batchedGasUsd) ? r4(Math.max(0, asset.batchedGasUsd)) : 0;
@@ -647,16 +691,15 @@ export function evaluateAssetRoi(
 
   // Chain-specific sub-fee dust guard (e.g., BTC dust UTXO or pre-skipped chain-floor dust)
   const netAfterSlippageUsd = Math.max(0, grossUsd - slippageUsd);
-  const useTieredFee =
-    opts.feeSchedule === 'tiered' ||
-    (opts.feeSchedule !== 'flat' && opts.protocolFeeBps === undefined && !process.env.TURGALIUM_FEE_BPS?.trim());
-  const protocolFeeUsd = useTieredFee
-    ? computePreservationFee(netAfterSlippageUsd, opts.preservationFeeOpts).feeUsd
+  const protocolFeeUsd = ctx.zeroFeeFastPath
+    ? 0
+    : useTieredFee
+    ? computePreservationFee(netAfterSlippageUsd, ctx.preservationFeeOpts).feeUsd
     : r2((netAfterSlippageUsd * effectiveFeeBps) / 10_000);
-  const bridgeShareUsd = opts.includeSingleBridgeShare
-    ? r2(estimateBridgeFixedFeeUsd(asset.chain) / Math.max(1, opts.chainAssetCount ?? 1))
+  const bridgeShareUsd = ctx.includeSingleBridgeShare
+    ? r2(estimateBridgeFixedFeeUsd(asset.chain) / ctx.chainAssetCount)
     : 0;
-  const ataShareUsd = r2(Math.max(0, Number.isFinite(opts.solanaAtaRentUsd ?? 0) ? (opts.solanaAtaRentUsd ?? 0) : 0));
+  const ataShareUsd = ctx.solanaAtaRentUsd;
 
   const soloTotalCostUsd = r2(soloGasUsd + soloL1DataFeeUsd + slippageUsd + protocolFeeUsd + bridgeShareUsd + ataShareUsd);
   const batchedTotalCostUsd = r2(batchedGasUsd + batchedL1DataFeeUsd + slippageUsd + protocolFeeUsd + bridgeShareUsd + ataShareUsd);
@@ -732,6 +775,27 @@ export function evaluateAssetRoi(
 }
 
 /**
+ * Level 1 — Asset-Level Signed Marginal ROI Evaluator.
+ * Never clamps net outputs to 0; computes liquidity-scaled slippage, L2 data fee,
+ * protocol fee, signed netRoiUsd, effectiveCostPct, and 3-tier roiVerdict.
+ */
+export function evaluateAssetRoi(
+  asset: ScannedAsset,
+  opts: {
+    protocolFeeBps?: number;
+    feeSchedule?: 'flat' | 'tiered';
+    preservationFeeOpts?: PreservationFeeOptions;
+    isBatched?: boolean;
+    gasSponsored?: boolean;
+    solanaAtaRentUsd?: number;
+    includeSingleBridgeShare?: boolean;
+    chainAssetCount?: number;
+  } = {}
+): AssetRoiEvaluation {
+  return evaluateAssetRoiFast(asset, resolveAssetFeeCtx(opts));
+}
+
+/**
  * Exact Relayer Break-Even Math:
  * Unifies off-chain eligibility with on-chain `TurgaliumRouter` / `TurgaliumSweepDelegate` solvency:
  *   - Total relayer outlay `G = sponsoredGasUsd + l1DataFeeUsd + fixedRelayerOverheadUsd`
@@ -749,9 +813,21 @@ export function computeRelayerBreakEven(params: {
   fixedRelayerOverheadUsd?: number;
   l1DataFeeUsd?: number;
   slippageUsd?: number;
+  /** @internal pre-resolved fee config to avoid repeated process.env reads in batch loops */
+  _resolvedFeeBps?: number;
+  _resolvedFeePercent?: number;
 }): RelayerBreakEvenResult {
-  const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps });
-  const rate = feeCfg.feeBps / 10_000;
+  let feeBps: number;
+  let feePercent: number;
+  if (params._resolvedFeeBps !== undefined && params._resolvedFeePercent !== undefined) {
+    feeBps = params._resolvedFeeBps;
+    feePercent = params._resolvedFeePercent;
+  } else {
+    const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps });
+    feeBps = feeCfg.feeBps;
+    feePercent = feeCfg.feePercent;
+  }
+  const rate = feeBps / 10_000;
 
   const rawOverhead = params.fixedRelayerOverheadUsd ?? 0.02;
   const rawL1Data = params.l1DataFeeUsd ?? 0;
@@ -767,8 +843,8 @@ export function computeRelayerBreakEven(params: {
     (isReimbursed && !Number.isFinite(params.maxGasReimbursementUsd!))
   ) {
     return {
-      protocolFeeBps: feeCfg.feeBps,
-      protocolFeePercent: feeCfg.feePercent,
+      protocolFeeBps: feeBps,
+      protocolFeePercent: feePercent,
       grossUsd: 0,
       protocolFeeUsd: 0,
       sponsoredGasUsd: 0,
@@ -803,7 +879,7 @@ export function computeRelayerBreakEven(params: {
   const totalRelayerRevenueUsd = r2(protocolFeeUsd + effectiveReimbursementUsd);
 
   const relayerNetMarginUsd = r2(totalRelayerRevenueUsd - effectiveRelayerCostUsd);
-  const isZeroFeeAtCost = feeCfg.feeBps === 0 && isReimbursed;
+  const isZeroFeeAtCost = feeBps === 0 && isReimbursed;
   const effectiveRequiredCoverageUsd = isZeroFeeAtCost
     ? effectiveRelayerCostUsd
     : requiredRelayerCoverageUsd;
@@ -811,11 +887,12 @@ export function computeRelayerBreakEven(params: {
   const slippageRate = grossUsd > 0 ? Math.min(0.99, slippageUsd / grossUsd) : 0;
   const effectiveFeeRate = rate * (1 - slippageRate);
 
-  const minGrossForFeeUsd = isZeroFeeAtCost
-    ? 0
-    : effectiveFeeRate > 0
-      ? ceil2(requiredFeeUsd / effectiveFeeRate)
-      : Infinity;
+  const minGrossForFeeUsd =
+    requiredFeeUsd <= 0
+      ? 0
+      : effectiveFeeRate > 0
+        ? ceil2(requiredFeeUsd / effectiveFeeRate)
+        : Infinity;
   const userRetentionRate = (1 - slippageRate) * (1 - rate);
   const minGrossForUserNetUsd =
     isReimbursed && userRetentionRate > 0
@@ -844,8 +921,8 @@ export function computeRelayerBreakEven(params: {
     : undefined;
 
   return {
-    protocolFeeBps: feeCfg.feeBps,
-    protocolFeePercent: feeCfg.feePercent,
+    protocolFeeBps: feeBps,
+    protocolFeePercent: feePercent,
     grossUsd,
     protocolFeeUsd,
     sponsoredGasUsd,
@@ -879,11 +956,13 @@ export function pruneNegativeRoiAssets(
   const prunedNegativeRoi: ScannedAsset[] = [];
   const optionalBurns: ScannedAsset[] = [];
   const blockedHoneypots: ScannedAsset[] = [];
-  const evaluations: AssetRoiEvaluation[] = [];
+  const evaluations = new Array<AssetRoiEvaluation>(assets.length);
+  const feeCtx = resolveAssetFeeCtx(opts);
 
-  for (const a of assets) {
-    const ev = evaluateAssetRoi(a, opts);
-    evaluations.push(ev);
+  for (let i = 0; i < assets.length; i += 1) {
+    const a = assets[i];
+    const ev = evaluateAssetRoiFast(a, feeCtx);
+    evaluations[i] = ev;
     if (a.kind === 'defi_position' && a.defiExitPlan?.preflightStatus === 'blocked') continue;
     if (ev.verdict === 'honeypot_blocked') blockedHoneypots.push(a);
     else if (ev.verdict === 'zero_liquidity_burn') optionalBurns.push(a);
@@ -908,17 +987,26 @@ export function compareChainRouteStrategies(params: {
   solanaAtaRentUsd: number;
 }): RouteComparison {
   const count = Math.max(1, params.assets.length);
-  const grossUsd = r2(params.assets.reduce((s, a) => s + a.grossUsd, 0));
-  const totalSlippageUsd = r2(params.evaluations.reduce((s, e) => s + e.slippageUsd, 0));
+  let grossSum = 0;
+  for (let i = 0; i < params.assets.length; i += 1) {
+    grossSum += params.assets[i].grossUsd;
+  }
+  let slippageSum = 0;
+  let batchedGasSum = 0;
+  let directGasSum = 0;
+  for (let i = 0; i < params.evaluations.length; i += 1) {
+    const e = params.evaluations[i];
+    slippageSum += e.slippageUsd;
+    batchedGasSum += e.batchedGasUsd + e.l1DataFeeUsd;
+    directGasSum += e.soloGasUsd + estimateL1DataFeeUsd(e.chain, false);
+  }
+  const grossUsd = r2(grossSum);
+  const totalSlippageUsd = r2(slippageSum);
   const singleBridgeFixedFeeUsd = estimateBridgeFixedFeeUsd(params.chain);
   const perTokenBridgeTotalFeeUsd = r2(singleBridgeFixedFeeUsd * count);
 
-  const batchedSwapGasUsd = r2(
-    params.evaluations.reduce((s, e) => s + e.batchedGasUsd + e.l1DataFeeUsd, 0)
-  );
-  const directPerTokenGasUsd = r2(
-    params.evaluations.reduce((s, e) => s + e.soloGasUsd + estimateL1DataFeeUsd(e.chain, false), 0)
-  );
+  const batchedSwapGasUsd = r2(batchedGasSum);
+  const directPerTokenGasUsd = r2(directGasSum);
 
   // Local batch swap + single bridge pays fixed bridge cost ONCE per chain leg!
   const localBatchSingleBridgeNetUsd = r2(
@@ -972,13 +1060,17 @@ export function evaluateChainBatchRoi(params: {
   hasSolanaUsdcAta?: boolean;
   solPriceUsd?: number;
   gasPriceGwei?: number;
+  /** @internal */
+  _preResolvedFee?: { feeBps: number; feePercent: number; useTieredFee: boolean };
 }): ChainBatchRoiReport {
-  const feeCfg = getProtocolFeeConfig({ feeBps: params.protocolFeeBps });
+  const feeCfg = params._preResolvedFee ?? getProtocolFeeConfig({ feeBps: params.protocolFeeBps });
   const useTieredFee =
-    params.feeSchedule === 'tiered' ||
-    (params.feeSchedule !== 'flat' &&
-      params.protocolFeeBps === undefined &&
-      !process.env.TURGALIUM_FEE_BPS?.trim());
+    params._preResolvedFee !== undefined
+      ? params._preResolvedFee.useTieredFee
+      : params.feeSchedule === 'tiered' ||
+        (params.feeSchedule !== 'flat' &&
+          params.protocolFeeBps === undefined &&
+          !process.env.TURGALIUM_FEE_BPS?.trim());
   const effectiveSchedule: 'flat' | 'tiered' = useTieredFee ? 'tiered' : 'flat';
   const gasSponsored = params.gasSponsored ?? true;
   const solanaAtaRentUsd = estimateSolanaAtaRentUsd({
@@ -991,53 +1083,84 @@ export function evaluateChainBatchRoi(params: {
     feeSchedule: effectiveSchedule,
     preservationFeeOpts: params.preservationFeeOpts,
     isBatched: true,
-  });
+    preResolvedFeeBps: feeCfg.feeBps,
+    preResolvedUseTiered: useTieredFee,
+  } as Parameters<typeof pruneNegativeRoiAssets>[1]);
 
-  // Positive-marginal assets eligible for the chain leg (worth_it + low_efficiency if combined batch rescues/improves them)
-  const sweepableAll = [...buckets.kept, ...buckets.lowEfficiency, ...buckets.prunedNegativeRoi];
-  const evalById = new Map(buckets.evaluations.map((e) => [e.assetId, e]));
+  // O(1) lookup from assetId -> evaluation
+  const evalById = new Map<string, AssetRoiEvaluation>();
+  for (let i = 0; i < buckets.evaluations.length; i += 1) {
+    const e = buckets.evaluations[i];
+    evalById.set(e.assetId, e);
+  }
 
-  const evaluateCandidateSet = (candidates: ScannedAsset[]) => {
-    const cIds = new Set(candidates.map((a) => a.id));
-    const cEvals = buckets.evaluations.filter((e) => cIds.has(e.assetId));
-    const cGross = r2(candidates.reduce((s, a) => s + (Number.isFinite(a.grossUsd) ? Math.max(0, a.grossUsd) : 0), 0));
-    const cGas = r2(cEvals.reduce((s, e) => s + e.batchedGasUsd + e.l1DataFeeUsd, 0));
-    const cSlippage = r2(cEvals.reduce((s, e) => s + e.slippageUsd, 0));
+  const singleBridgeFixedFeeUsd = estimateBridgeFixedFeeUsd(params.chain);
+  const soloL1ForChain = estimateL1DataFeeUsd(params.chain, false);
+  const zeroFeeFastPath = useTieredFee
+    ? isZeroPreservationMode(params.preservationFeeOpts)
+    : feeCfg.feeBps === 0;
+
+  // O(1) incremental candidate-set evaluator (replaces O(N^2) filter+reduce loop)
+  const evalTotals = (
+    count: number,
+    rawGrossSum: number,
+    rawAssetGrossSum: number,
+    rawBatchedGasSum: number,
+    rawSoloGasSum: number,
+    rawSlippageSum: number
+  ) => {
+    const cGross = r2(rawGrossSum);
+    const cAssetGross = r2(rawAssetGrossSum);
+    const cGas = r2(rawBatchedGasSum);
+    const cSoloGas = r2(rawSoloGasSum);
+    const cSlippage = r2(rawSlippageSum);
     const cNetAfterSlippage = Math.max(0, cGross - cSlippage);
-    const cPreservationFee = useTieredFee
-      ? computePreservationFee(cNetAfterSlippage, params.preservationFeeOpts)
-      : undefined;
-    const cFee = cPreservationFee
-      ? cPreservationFee.feeUsd
+    const cFee = zeroFeeFastPath
+      ? 0
+      : useTieredFee
+      ? computePreservationFee(cNetAfterSlippage, params.preservationFeeOpts).feeUsd
       : r2((cNetAfterSlippage * feeCfg.feeBps) / 10_000);
-    const cRoute = compareChainRouteStrategies({
-      chain: params.chain,
-      assets: candidates,
-      evaluations: cEvals,
-      protocolFeeUsd: cFee,
-      solanaAtaRentUsd,
-    });
+
+    const effCount = Math.max(1, count);
+    const perTokenBridgeTotalFeeUsd = r2(singleBridgeFixedFeeUsd * effCount);
+    const localBatchSingleBridgeNetUsd = r2(
+      cAssetGross - cFee - cSlippage - cGas - singleBridgeFixedFeeUsd - solanaAtaRentUsd
+    );
+    const directPerTokenBridgeNetUsd = r2(
+      cAssetGross - cFee - cSlippage - cSoloGas - perTokenBridgeTotalFeeUsd - solanaAtaRentUsd
+    );
+    const recommendedStrategy: ChainRouteStrategy =
+      localBatchSingleBridgeNetUsd >= directPerTokenBridgeNetUsd
+        ? 'local_batch_single_bridge'
+        : 'direct_per_token_bridge';
+
     const cBestNet =
-      candidates.length === 0
-        ? r2(-(estimateBridgeFixedFeeUsd(params.chain) + solanaAtaRentUsd))
-        : Math.max(cRoute.localBatchSingleBridgeNetUsd, cRoute.directPerTokenBridgeNetUsd);
+      count === 0
+        ? r2(-(singleBridgeFixedFeeUsd + solanaAtaRentUsd))
+        : Math.max(localBatchSingleBridgeNetUsd, directPerTokenBridgeNetUsd);
     const cBridgeFee =
-      cRoute.recommendedStrategy === 'local_batch_single_bridge'
-        ? cRoute.singleBridgeFixedFeeUsd
-        : cRoute.perTokenBridgeTotalFeeUsd;
+      recommendedStrategy === 'local_batch_single_bridge'
+        ? singleBridgeFixedFeeUsd
+        : perTokenBridgeTotalFeeUsd;
     const cCost = r2(cGross - cBestNet);
     const cCostPct = cGross > 0 ? r2((cCost / cGross) * 100) : 100;
     const cVerdict: RoiVerdict =
-      candidates.length === 0 ? 'negative_roi' : classifyRoiVerdict(cBestNet, cCostPct);
+      count === 0 ? 'negative_roi' : classifyRoiVerdict(cBestNet, cCostPct);
+
     return {
-      candidates,
-      evals: cEvals,
       grossUsd: cGross,
+      netAfterSlippage: cNetAfterSlippage,
       totalGasUsd: cGas,
       totalSlippageUsd: cSlippage,
       protocolFeeUsd: cFee,
-      preservationFee: cPreservationFee,
-      routeComparison: cRoute,
+      routeComparison: {
+        recommendedStrategy,
+        localBatchSingleBridgeNetUsd,
+        directPerTokenBridgeNetUsd,
+        batchAdvantageUsd: r2(localBatchSingleBridgeNetUsd - directPerTokenBridgeNetUsd),
+        singleBridgeFixedFeeUsd,
+        perTokenBridgeTotalFeeUsd,
+      } as RouteComparison,
       bestChainLegNetUsd: cBestNet,
       bridgeFixedFeeUsd: cBridgeFee,
       chainLegCostPct: cCostPct,
@@ -1046,60 +1169,140 @@ export function evaluateChainBatchRoi(params: {
     };
   };
 
-  // Start with worth_it assets, then greedily incorporate low_efficiency assets (ordered by lowest
-  // effectiveCostPct) whenever adding them strictly increases chainLegNetUsd without pushing a valid
-  // batch into negative_roi (fixes both non-monotonic wipeout and unpriced phantom dust!).
-  const sortedLowEff = [...buckets.lowEfficiency].sort((a, b) => {
-    const ea = evalById.get(a.id);
-    const eb = evalById.get(b.id);
-    const costDiff = (ea?.effectiveCostPct ?? 100) - (eb?.effectiveCostPct ?? 100);
-    if (Math.abs(costDiff) > 1e-6) return costDiff;
-    return (eb?.netRoiUsd ?? 0) - (ea?.netRoiUsd ?? 0);
-  });
+  // Seed running sums from `worth_it` assets (buckets.kept) in one O(K) pass
+  let curGrossSum = 0;
+  let curAssetGrossSum = 0;
+  let curBatchedGasSum = 0;
+  let curSoloGasSum = 0;
+  let curSlippageSum = 0;
+  const keptEvalsInit: AssetRoiEvaluation[] = [];
+  for (let i = 0; i < buckets.kept.length; i += 1) {
+    const a = buckets.kept[i];
+    const ev = evalById.get(a.id);
+    curGrossSum += Number.isFinite(a.grossUsd) ? Math.max(0, a.grossUsd) : 0;
+    curAssetGrossSum += a.grossUsd;
+    if (ev) {
+      keptEvalsInit.push(ev);
+      curBatchedGasSum += ev.batchedGasUsd + ev.l1DataFeeUsd;
+      curSoloGasSum += ev.soloGasUsd + (ev.chain === params.chain ? soloL1ForChain : estimateL1DataFeeUsd(ev.chain, false));
+      curSlippageSum += ev.slippageUsd;
+    }
+  }
 
-  const keptOnlyResult = evaluateCandidateSet(buckets.kept);
+  const keptOnlyResult = evalTotals(
+    buckets.kept.length,
+    curGrossSum,
+    curAssetGrossSum,
+    curBatchedGasSum,
+    curSoloGasSum,
+    curSlippageSum
+  );
+
   let bestResult = keptOnlyResult;
-  const workingCandidates = [...buckets.kept];
+  const workingCandidates = buckets.kept.slice();
+  const workingEvals = keptEvalsInit.slice();
 
-  for (const candidate of sortedLowEff) {
-    const trial = evaluateCandidateSet([...workingCandidates, candidate]);
-    const improvesNet = trial.bestChainLegNetUsd > bestResult.bestChainLegNetUsd;
-    const keepsValidOrRescuing =
-      !trial.skipChainNegativeRoi || bestResult.skipChainNegativeRoi;
-    if (improvesNet && keepsValidOrRescuing) {
-      workingCandidates.push(candidate);
-      bestResult = trial;
+  // Sort low_efficiency assets by lowest effectiveCostPct, then highest netRoiUsd
+  if (buckets.lowEfficiency.length > 0) {
+    const sortedLowEff = buckets.lowEfficiency.slice().sort((a, b) => {
+      const ea = evalById.get(a.id);
+      const eb = evalById.get(b.id);
+      const costDiff = (ea?.effectiveCostPct ?? 100) - (eb?.effectiveCostPct ?? 100);
+      if (Math.abs(costDiff) > 1e-6) return costDiff;
+      return (eb?.netRoiUsd ?? 0) - (ea?.netRoiUsd ?? 0);
+    });
+
+    for (let i = 0; i < sortedLowEff.length; i += 1) {
+      const candidate = sortedLowEff[i];
+      const ev = evalById.get(candidate.id);
+      const addGross = Number.isFinite(candidate.grossUsd) ? Math.max(0, candidate.grossUsd) : 0;
+      const addBatchedGas = ev ? ev.batchedGasUsd + ev.l1DataFeeUsd : 0;
+      const addSoloGas = ev
+        ? ev.soloGasUsd + (ev.chain === params.chain ? soloL1ForChain : estimateL1DataFeeUsd(ev.chain, false))
+        : 0;
+      const addSlip = ev ? ev.slippageUsd : 0;
+
+      const trial = evalTotals(
+        workingCandidates.length + 1,
+        curGrossSum + addGross,
+        curAssetGrossSum + candidate.grossUsd,
+        curBatchedGasSum + addBatchedGas,
+        curSoloGasSum + addSoloGas,
+        curSlippageSum + addSlip
+      );
+
+      const improvesNet = trial.bestChainLegNetUsd > bestResult.bestChainLegNetUsd;
+      const keepsValidOrRescuing =
+        !trial.skipChainNegativeRoi || bestResult.skipChainNegativeRoi;
+      if (improvesNet && keepsValidOrRescuing) {
+        workingCandidates.push(candidate);
+        if (ev) workingEvals.push(ev);
+        curGrossSum += addGross;
+        curAssetGrossSum += candidate.grossUsd;
+        curBatchedGasSum += addBatchedGas;
+        curSoloGasSum += addSoloGas;
+        curSlippageSum += addSlip;
+        bestResult = trial;
+      }
     }
   }
 
   // Never choose a skipped combined batch if worth_it assets alone were valid
+  let legCandidates: ScannedAsset[];
+  let keptEvals: AssetRoiEvaluation[];
   if (bestResult.skipChainNegativeRoi && !keptOnlyResult.skipChainNegativeRoi) {
     bestResult = keptOnlyResult;
+    legCandidates = buckets.kept;
+    keptEvals = keptEvalsInit;
+  } else {
+    legCandidates = workingCandidates;
+    keptEvals = workingEvals;
   }
 
-  const legCandidates = bestResult.candidates;
   const keptGrossUsd = bestResult.grossUsd;
-  const keptEvals = bestResult.evals;
 
-  const unprunedGrossUsd = r2(
-    sweepableAll.reduce((s, a) => s + (Number.isFinite(a.grossUsd) ? Math.max(0, a.grossUsd) : 0), 0)
-  );
-  const unprunedEvals = buckets.evaluations.filter(
-    (e) => e.verdict !== 'honeypot_blocked' && e.verdict !== 'zero_liquidity_burn'
-  );
+  let unprunedGrossSum = 0;
+  for (let i = 0; i < buckets.kept.length; i += 1) {
+    const g = buckets.kept[i].grossUsd;
+    if (Number.isFinite(g) && g > 0) unprunedGrossSum += g;
+  }
+  for (let i = 0; i < buckets.lowEfficiency.length; i += 1) {
+    const g = buckets.lowEfficiency[i].grossUsd;
+    if (Number.isFinite(g) && g > 0) unprunedGrossSum += g;
+  }
+  for (let i = 0; i < buckets.prunedNegativeRoi.length; i += 1) {
+    const g = buckets.prunedNegativeRoi[i].grossUsd;
+    if (Number.isFinite(g) && g > 0) unprunedGrossSum += g;
+  }
+  const unprunedGrossUsd = r2(unprunedGrossSum);
 
-  const unprunedSignedUserNetUsd = r2(
-    unprunedEvals.reduce((s, e) => s + e.signedBatchedNetUsd, 0)
-  );
-  const keptSignedUserNetUsd = r2(
-    keptEvals.reduce((s, e) => s + (gasSponsored ? e.signedSponsoredNetUsd : e.signedBatchedNetUsd), 0)
-  );
-  const prunedNegativeIds = new Set(buckets.prunedNegativeRoi.map((a) => a.id));
-  const negativeBleedPreventedUsd = r2(
-    buckets.evaluations
-      .filter((e) => prunedNegativeIds.has(e.assetId))
-      .reduce((s, e) => s + Math.max(0, -e.signedBatchedNetUsd), 0)
-  );
+  let unprunedSignedSum = 0;
+  let minUnprunedGas = Infinity;
+  for (let i = 0; i < buckets.evaluations.length; i += 1) {
+    const e = buckets.evaluations[i];
+    if (e.verdict !== 'honeypot_blocked' && e.verdict !== 'zero_liquidity_burn') {
+      unprunedSignedSum += e.signedBatchedNetUsd;
+      const g = e.batchedGasUsd + e.l1DataFeeUsd;
+      if (g < minUnprunedGas) minUnprunedGas = g;
+    }
+  }
+  const unprunedSignedUserNetUsd = r2(unprunedSignedSum);
+
+  let keptSignedSum = 0;
+  for (let i = 0; i < keptEvals.length; i += 1) {
+    const e = keptEvals[i];
+    keptSignedSum += gasSponsored ? e.signedSponsoredNetUsd : e.signedBatchedNetUsd;
+  }
+  const keptSignedUserNetUsd = r2(keptSignedSum);
+
+  let negativeBleedSum = 0;
+  for (let i = 0; i < buckets.prunedNegativeRoi.length; i += 1) {
+    const ev = evalById.get(buckets.prunedNegativeRoi[i].id);
+    if (ev && ev.signedBatchedNetUsd < 0) {
+      negativeBleedSum += -ev.signedBatchedNetUsd;
+    }
+  }
+  const negativeBleedPreventedUsd = r2(negativeBleedSum);
 
   const totalGasUsd = bestResult.totalGasUsd;
   const totalSlippageUsd = bestResult.totalSlippageUsd;
@@ -1116,8 +1319,8 @@ export function evaluateChainBatchRoi(params: {
     const representativeGasUsd =
       totalGasUsd > 0
         ? totalGasUsd
-        : unprunedEvals.length > 0
-        ? r2(Math.min(...unprunedEvals.map((e) => e.batchedGasUsd + e.l1DataFeeUsd)))
+        : minUnprunedGas < Infinity
+        ? r2(minUnprunedGas)
         : 0;
     const fixedCosts = representativeGasUsd + bridgeFixedFeeUsd + solanaAtaRentUsd + WORTH_IT_MIN_NET_USD;
     const neededGross = r2(fixedCosts / Math.max(0.15, 0.35 - feeCfg.feeBps / 10_000));
@@ -1135,6 +1338,8 @@ export function evaluateChainBatchRoi(params: {
     grossUsd: keptGrossUsd,
     slippageUsd: totalSlippageUsd,
     fixedRelayerOverheadUsd: params.fixedRelayerOverheadUsd,
+    _resolvedFeeBps: feeCfg.feeBps,
+    _resolvedFeePercent: feeCfg.feePercent,
   });
 
   let recommendedExecution: ChainBatchRoiReport['recommendedExecution'];
@@ -1190,7 +1395,9 @@ export function evaluateChainBatchRoi(params: {
     breakEvenHint,
     negativeBleedPreventedUsd,
     protocolFeeUsd,
-    ...(bestResult.preservationFee ? { preservationFee: bestResult.preservationFee } : {}),
+    ...(useTieredFee
+      ? { preservationFee: computePreservationFee(bestResult.netAfterSlippage, params.preservationFeeOpts) }
+      : {}),
     totalGasUsd,
     totalSlippageUsd,
     bridgeFixedFeeUsd,
@@ -1229,6 +1436,14 @@ export function applyTwoLevelRoiToReport(
   const explicitFeeBps = opts.protocolFeeBps;
   const feeSchedule: 'flat' | 'tiered' =
     opts.feeSchedule ?? (explicitFeeBps !== undefined ? 'flat' : 'tiered');
+  const resolvedFeeCfg = getProtocolFeeConfig({ feeBps: explicitFeeBps });
+  const preResolvedFee = {
+    feeBps: resolvedFeeCfg.feeBps,
+    feePercent: resolvedFeeCfg.feePercent,
+    useTieredFee:
+      feeSchedule === 'tiered' ||
+      (feeSchedule !== 'flat' && explicitFeeBps === undefined && !process.env.TURGALIUM_FEE_BPS?.trim()),
+  };
   const solPriceUsd = report.totals.solPriceUsd || 70;
   const ataRentTotal = estimateSolanaAtaRentUsd({
     hasUsdcAta: opts.hasSolanaUsdcAta,
@@ -1292,6 +1507,7 @@ export function applyTwoLevelRoiToReport(
         hasSolanaUsdcAta: true,
         solPriceUsd,
         gasPriceGwei: chainSummary.gasPriceGwei,
+        _preResolvedFee: preResolvedFee,
       });
       const entry: WalletChainGroup = {
         key: `${wKey}::${chainSummary.chain}`,
@@ -1329,6 +1545,7 @@ export function applyTwoLevelRoiToReport(
         hasSolanaUsdcAta: false,
         solPriceUsd,
         gasPriceGwei: g.chainSummary.gasPriceGwei,
+        _preResolvedFee: preResolvedFee,
       });
       if (!withAta.skipChainNegativeRoi) {
         g.roi = withAta;
@@ -1352,6 +1569,7 @@ export function applyTwoLevelRoiToReport(
         hasSolanaUsdcAta: false,
         solPriceUsd,
         gasPriceGwei: best.chainSummary.gasPriceGwei,
+        _preResolvedFee: preResolvedFee,
       });
       best.roi = { ...skippedWithAta, solanaAtaRentUsd: 0 };
     }
@@ -1364,9 +1582,10 @@ export function applyTwoLevelRoiToReport(
 
     for (const g of chainGroups) {
       const batchRoi = g.roi;
-      const evalMap = new Map(batchRoi.evaluations.map((e) => [e.assetId, e]));
-      for (const a of g.assets) {
-        const ev = evalMap.get(a.id);
+      const evals = batchRoi.evaluations;
+      for (let i = 0; i < g.assets.length; i += 1) {
+        const a = g.assets[i];
+        const ev = evals[i];
         if (!ev) continue;
         a.netRoiUsd = ev.netRoiUsd;
         a.effectiveCostPct = ev.effectiveCostPct;
@@ -1415,47 +1634,66 @@ export function applyTwoLevelRoiToReport(
       }
     }
 
-    // Fully synchronize chainSummary aggregates from post-ROI assets
-    const activeSweep = chainAssets.filter(
-      (a) =>
-        a.action === 'WITHDRAW_AND_BRIDGE' ||
-        a.action === 'SELL_AND_BRIDGE' ||
-        a.action === 'BRIDGE_DIRECT_USDC'
-    );
-    const chainGrossUsd = r2(activeSweep.reduce((s, a) => s + a.grossUsd, 0));
-    const chainSingleGas = r4(activeSweep.reduce((s, a) => s + a.estimatedGasUsd, 0));
-    const chainBatchedGas = r4(activeSweep.reduce((s, a) => s + a.batchedGasUsd, 0));
-    const chainSlippage = r2(
-      activeSweep.reduce((s, a) => s + (a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0), 0)
-    );
+    // Fully synchronize chainSummary aggregates from post-ROI assets in a single pass
+    let chainGrossSum = 0;
+    let chainSingleGasSum = 0;
+    let chainBatchedGasSum = 0;
+    let chainSlippageSum = 0;
+    let defiCount = 0;
+    let liquidCount = 0;
+    let burnCount = 0;
+    let skippedCount = 0;
+    for (let i = 0; i < chainAssets.length; i += 1) {
+      const a = chainAssets[i];
+      const act = a.action;
+      if (act === 'WITHDRAW_AND_BRIDGE') {
+        defiCount += 1;
+        chainGrossSum += a.grossUsd;
+        chainSingleGasSum += a.estimatedGasUsd;
+        chainBatchedGasSum += a.batchedGasUsd;
+        chainSlippageSum += a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0;
+      } else if (act === 'SELL_AND_BRIDGE' || act === 'BRIDGE_DIRECT_USDC') {
+        liquidCount += 1;
+        chainGrossSum += a.grossUsd;
+        chainSingleGasSum += a.estimatedGasUsd;
+        chainBatchedGasSum += a.batchedGasUsd;
+        chainSlippageSum += a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0;
+      } else if (act === 'BURN_ZERO_LIQUIDITY') {
+        burnCount += 1;
+      } else if (
+        act === 'SKIP_HONEYPOT' ||
+        act === 'SKIP_GAS_NEGATIVE' ||
+        act === 'SKIP_NEGATIVE_ROI' ||
+        act === 'SKIP_UNPRICED'
+      ) {
+        skippedCount += 1;
+      }
+    }
+    const chainGrossUsd = r2(chainGrossSum);
+    const chainSingleGas = r4(chainSingleGasSum);
+    const chainBatchedGas = r4(chainBatchedGasSum);
+    const chainSlippage = r2(chainSlippageSum);
     const flatFeeBps = explicitFeeBps ?? report.totals.protocolFeeBps;
     const chainFeeBase = Math.max(0, chainGrossUsd - chainSlippage);
     const chainFee =
       feeSchedule === 'tiered'
         ? computePreservationFee(chainFeeBase, opts.preservationFeeOpts).feeUsd
+        : flatFeeBps === 0
+        ? 0
         : r2((chainFeeBase * flatFeeBps) / 10_000);
 
     chainSummary.assetCount = chainAssets.length;
-    chainSummary.defiCount = chainAssets.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').length;
-    chainSummary.liquidCount = chainAssets.filter(
-      (a) => a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC'
-    ).length;
-    chainSummary.burnCount = chainAssets.filter((a) => a.action === 'BURN_ZERO_LIQUIDITY').length;
-    chainSummary.skippedCount = chainAssets.filter(
-      (a) =>
-        a.action === 'SKIP_HONEYPOT' ||
-        a.action === 'SKIP_GAS_NEGATIVE' ||
-        a.action === 'SKIP_NEGATIVE_ROI' ||
-        a.action === 'SKIP_UNPRICED'
-    ).length;
+    chainSummary.defiCount = defiCount;
+    chainSummary.liquidCount = liquidCount;
+    chainSummary.burnCount = burnCount;
+    chainSummary.skippedCount = skippedCount;
     chainSummary.grossUsd = chainGrossUsd;
     chainSummary.totalGasUsd = r2(chainBatchedGas);
     chainSummary.gasSavedByBatchUsd = r2(Math.max(0, chainSingleGas - chainBatchedGas));
     chainSummary.netUsdcBridged = r2(Math.max(0, chainGrossUsd - chainSlippage - chainBatchedGas - chainFee));
 
-    const walletBatchReports = chainGroups.map((g) => g.roi);
-    if (walletBatchReports.length === 1) {
-      const chainRoi = walletBatchReports[0];
+    if (chainGroups.length === 1) {
+      const chainRoi = chainGroups[0].roi;
       chainSummary.chainLegNetUsd = chainRoi.chainLegNetUsd;
       chainSummary.chainLegCostPct = chainRoi.chainLegCostPct;
       chainSummary.roiVerdict = chainRoi.roiVerdict;
@@ -1464,44 +1702,87 @@ export function applyTwoLevelRoiToReport(
       chainSummary.breakEvenHint = chainRoi.breakEvenHint;
       chainSummary.solanaAtaRentUsd = chainRoi.skipChainNegativeRoi ? 0 : chainRoi.solanaAtaRentUsd;
     } else {
-      const sumNetUsd = r2(walletBatchReports.reduce((s, r) => s + r.chainLegNetUsd, 0));
-      const sumKeptGross = r2(walletBatchReports.reduce((s, r) => s + r.keptGrossUsd, 0));
+      let sumNetRaw = 0;
+      let sumKeptGrossRaw = 0;
+      let sumAtaRaw = 0;
+      let allSkipped = true;
+      let hasLocalBatch = false;
+      let firstHint: string | undefined;
+      for (let i = 0; i < chainGroups.length; i += 1) {
+        const r = chainGroups[i].roi;
+        sumNetRaw += r.chainLegNetUsd;
+        sumKeptGrossRaw += r.keptGrossUsd;
+        if (!r.skipChainNegativeRoi) {
+          allSkipped = false;
+          sumAtaRaw += r.solanaAtaRentUsd;
+        }
+        if (r.routeComparison.recommendedStrategy === 'local_batch_single_bridge') {
+          hasLocalBatch = true;
+        }
+        if (firstHint === undefined && r.breakEvenHint) {
+          firstHint = r.breakEvenHint;
+        }
+      }
+      const sumNetUsd = r2(sumNetRaw);
+      const sumKeptGross = r2(sumKeptGrossRaw);
       const aggCostPct = sumKeptGross > 0 ? r2(((sumKeptGross - sumNetUsd) / sumKeptGross) * 100) : 100;
-      const allSkipped = walletBatchReports.every((r) => r.skipChainNegativeRoi);
       chainSummary.chainLegNetUsd = sumNetUsd;
       chainSummary.chainLegCostPct = aggCostPct;
       chainSummary.roiVerdict = allSkipped ? 'negative_roi' : classifyRoiVerdict(sumNetUsd, aggCostPct);
       chainSummary.skipChainNegativeRoi = allSkipped;
-      chainSummary.routeStrategy = walletBatchReports.some(
-        (r) => r.routeComparison.recommendedStrategy === 'local_batch_single_bridge'
-      )
-        ? 'local_batch_single_bridge'
-        : 'direct_per_token_bridge';
-      chainSummary.breakEvenHint = walletBatchReports.find((r) => r.breakEvenHint)?.breakEvenHint;
-      chainSummary.solanaAtaRentUsd = r2(
-        walletBatchReports.reduce((s, r) => s + (r.skipChainNegativeRoi ? 0 : r.solanaAtaRentUsd), 0)
-      );
+      chainSummary.routeStrategy = hasLocalBatch ? 'local_batch_single_bridge' : 'direct_per_token_bridge';
+      chainSummary.breakEvenHint = firstHint;
+      chainSummary.solanaAtaRentUsd = r2(sumAtaRaw);
     }
   }
 
-  // Fully synchronize report.totals from post-ROI active assets
-  const activeAll = report.assets.filter(
-    (a) =>
-      a.action === 'WITHDRAW_AND_BRIDGE' ||
-      a.action === 'SELL_AND_BRIDGE' ||
-      a.action === 'BRIDGE_DIRECT_USDC'
-  );
-  const totalGrossUsd = r2(activeAll.reduce((s, a) => s + a.grossUsd, 0));
-  const defiGrossUsd = r2(
-    activeAll.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').reduce((s, a) => s + a.grossUsd, 0)
-  );
+  // Fully synchronize report.totals from post-ROI active assets in a single pass
+  let totalGrossSum = 0;
+  let defiGrossSum = 0;
+  let singleTxGasSum = 0;
+  let batchedGasSum = 0;
+  let slippageSum = 0;
+  let defiPositionCount = 0;
+  let liquidDustCount = 0;
+  let burnCandidateCount = 0;
+  let honeypotSkippedCount = 0;
+  let gasNegativeCount = 0;
+  for (let i = 0; i < report.assets.length; i += 1) {
+    const a = report.assets[i];
+    const act = a.action;
+    if (act === 'WITHDRAW_AND_BRIDGE') {
+      defiPositionCount += 1;
+      totalGrossSum += a.grossUsd;
+      defiGrossSum += a.grossUsd;
+      singleTxGasSum += a.estimatedGasUsd;
+      batchedGasSum += a.batchedGasUsd;
+      slippageSum += a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0;
+    } else if (act === 'SELL_AND_BRIDGE' || act === 'BRIDGE_DIRECT_USDC') {
+      liquidDustCount += 1;
+      totalGrossSum += a.grossUsd;
+      singleTxGasSum += a.estimatedGasUsd;
+      batchedGasSum += a.batchedGasUsd;
+      slippageSum += a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0;
+    } else if (act === 'BURN_ZERO_LIQUIDITY') {
+      burnCandidateCount += 1;
+    } else if (act === 'SKIP_HONEYPOT') {
+      honeypotSkippedCount += 1;
+    } else if (
+      act === 'SKIP_GAS_NEGATIVE' ||
+      act === 'SKIP_NEGATIVE_ROI' ||
+      act === 'SKIP_UNPRICED'
+    ) {
+      gasNegativeCount += 1;
+    }
+  }
+
+  const totalGrossUsd = r2(totalGrossSum);
+  const defiGrossUsd = r2(defiGrossSum);
   const liquidGrossUsd = r2(totalGrossUsd - defiGrossUsd);
-  const singleTxGasUsd = r2(activeAll.reduce((s, a) => s + a.estimatedGasUsd, 0));
-  const batchedGasUsd = r2(activeAll.reduce((s, a) => s + a.batchedGasUsd, 0));
+  const singleTxGasUsd = r2(singleTxGasSum);
+  const batchedGasUsd = r2(batchedGasSum);
   const gasSavedUsd = r2(Math.max(0, singleTxGasUsd - batchedGasUsd));
-  const estimatedSlippageUsd = r2(
-    activeAll.reduce((s, a) => s + (a.roiCostBreakdown?.slippageUsd ?? a.estimatedSlippageUsd ?? 0), 0)
-  );
+  const estimatedSlippageUsd = r2(slippageSum);
   const totalFeeBase = Math.max(0, totalGrossUsd - estimatedSlippageUsd);
   const flatTotalFeeBps = explicitFeeBps ?? report.totals.protocolFeeBps;
   const totalPreservation =
@@ -1510,6 +1791,8 @@ export function applyTwoLevelRoiToReport(
       : null;
   const protocolFeeUsd = totalPreservation
     ? totalPreservation.feeUsd
+    : flatTotalFeeBps === 0
+    ? 0
     : r2((totalFeeBase * flatTotalFeeBps) / 10_000);
   const reportedFeeBps = totalPreservation
     ? Math.max(0, Math.round(totalPreservation.effectiveFeeBps))
@@ -1529,18 +1812,11 @@ export function applyTwoLevelRoiToReport(
   report.totals.estimatedSlippageUsd = estimatedSlippageUsd;
   report.totals.netSolanaUsdc = netSolanaUsdc;
   report.totals.solEquivalent = solPriceUsd > 0 ? r4(netSolanaUsdc / solPriceUsd) : 0;
-  report.totals.defiPositionCount = report.assets.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').length;
-  report.totals.liquidDustCount = report.assets.filter(
-    (a) => a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC'
-  ).length;
-  report.totals.burnCandidateCount = report.assets.filter((a) => a.action === 'BURN_ZERO_LIQUIDITY').length;
-  report.totals.honeypotSkippedCount = report.assets.filter((a) => a.action === 'SKIP_HONEYPOT').length;
-  report.totals.gasNegativeCount = report.assets.filter(
-    (a) =>
-      a.action === 'SKIP_GAS_NEGATIVE' ||
-      a.action === 'SKIP_NEGATIVE_ROI' ||
-      a.action === 'SKIP_UNPRICED'
-  ).length;
+  report.totals.defiPositionCount = defiPositionCount;
+  report.totals.liquidDustCount = liquidDustCount;
+  report.totals.burnCandidateCount = burnCandidateCount;
+  report.totals.honeypotSkippedCount = honeypotSkippedCount;
+  report.totals.gasNegativeCount = gasNegativeCount;
 
   return report;
 }

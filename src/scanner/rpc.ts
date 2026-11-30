@@ -3,20 +3,80 @@ import type { ChainConfig, TokenDescriptor } from './types.js';
 const BALANCE_OF_SELECTOR = '70a08231'; // balanceOf(address)
 const AGGREGATE3_SELECTOR = '82ad56cb'; // aggregate3((address,bool,bytes)[])
 
+const ZEROS_64 = '0000000000000000000000000000000000000000000000000000000000000000';
+const WORD_0 = ZEROS_64;
+const WORD_1 = '0000000000000000000000000000000000000000000000000000000000000001';
+const WORD_20 = '0000000000000000000000000000000000000000000000000000000000000020';
+const WORD_60 = '0000000000000000000000000000000000000000000000000000000000000060';
+
+const HEX_VAL = new Int8Array(128).fill(-1);
+for (let c = 48; c <= 57; c++) HEX_VAL[c] = c - 48; // '0'-'9'
+for (let c = 65; c <= 70; c++) HEX_VAL[c] = c - 55; // 'A'-'F'
+for (let c = 97; c <= 102; c++) HEX_VAL[c] = c - 87; // 'a'-'f'
+
+const POW10_BIG: readonly bigint[] = [
+  1n,
+  10n,
+  100n,
+  1_000n,
+  10_000n,
+  100_000n,
+  1_000_000n,
+  10_000_000n,
+  100_000_000n,
+  1_000_000_000n,
+  10_000_000_000n,
+  100_000_000_000n,
+  1_000_000_000_000n,
+  10_000_000_000_000n,
+  100_000_000_000_000n,
+  1_000_000_000_000_000n,
+  10_000_000_000_000_000n,
+  100_000_000_000_000_000n,
+  1_000_000_000_000_000_000n,
+];
+const POW10_NUM: readonly number[] = [1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8];
+const MAX_SAFE_BIG = 9_007_199_254_740_991n;
+
 function strip0x(hex: string): string {
-  return hex.startsWith('0x') || hex.startsWith('0X') ? hex.slice(2) : hex;
+  return hex.charCodeAt(0) === 48 && (hex.charCodeAt(1) === 120 || hex.charCodeAt(1) === 88)
+    ? hex.slice(2)
+    : hex;
 }
 
 function pad32(hex: string): string {
-  return strip0x(hex).toLowerCase().padStart(64, '0');
+  const clean = strip0x(hex).toLowerCase();
+  const len = clean.length;
+  return len >= 64 ? clean : ZEROS_64.slice(len) + clean;
+}
+
+function pad32Uint(n: number): string {
+  const hex = n.toString(16);
+  return ZEROS_64.slice(hex.length) + hex;
 }
 
 export function isValidEvmAddress(addr: string): boolean {
-  return /^0x[0-9a-fA-F]{40}$/.test(addr.trim());
+  if (typeof addr !== 'string') return false;
+  const s = addr.trim();
+  if (s.length !== 42 || s.charCodeAt(0) !== 48 || s.charCodeAt(1) !== 120) return false;
+  for (let i = 2; i < 42; i++) {
+    const code = s.charCodeAt(i);
+    if (code >= 128 || HEX_VAL[code] < 0) return false;
+  }
+  return true;
 }
 
 export function formatUnits(raw: bigint, decimals: number): number {
   if (raw === 0n) return 0;
+  if (raw > 0n && decimals >= 0 && decimals <= 18) {
+    if (decimals === 0) return Number(raw);
+    if (decimals > 8) {
+      const scaled = raw / POW10_BIG[decimals - 8];
+      if (scaled <= MAX_SAFE_BIG) return Number(scaled) / 1e8;
+    } else if (raw <= MAX_SAFE_BIG) {
+      return Number(raw) / POW10_NUM[decimals];
+    }
+  }
   const s = raw.toString().padStart(decimals + 1, '0');
   const intPart = s.slice(0, s.length - decimals);
   const fracPart = s.slice(s.length - decimals).slice(0, 8);
@@ -31,34 +91,55 @@ export function encodeMulticall3Aggregate3(
   calls: Array<{ target: string; allowFailure: boolean; callData: string }>
 ): string {
   const n = calls.length;
-  const headerChunks: string[] = [
-    pad32('20'), // offset to array
-    pad32(n.toString(16)), // array length
-  ];
+  // Total parts: 1 prefix + 2 header + n offsets + n * 4 tuple chunks (target, allowFailure, 0x60, dataLen+paddedData)
+  const parts = new Array<string>(3 + n * 5);
+  parts[0] = '0x' + AGGREGATE3_SELECTOR;
+  parts[1] = WORD_20;
+  parts[2] = pad32Uint(n);
 
-  // Build encoded tuple elements
-  const encodedElements: string[] = calls.map((c) => {
-    const dataHex = strip0x(c.callData);
-    const dataByteLen = dataHex.length / 2;
-    const paddedData = dataHex.padEnd(Math.ceil(dataHex.length / 64) * 64, '0');
-    return (
-      pad32(c.target) +
-      pad32(c.allowFailure ? '1' : '0') +
-      pad32('60') + // offset to bytes inside tuple (3 words = 0x60)
-      pad32(dataByteLen.toString(16)) +
-      paddedData
-    );
-  });
-
-  // Offsets for each tuple relative to start of tuple offset table
-  const offsets: string[] = [];
   let runningBytes = n * 32;
-  for (const el of encodedElements) {
-    offsets.push(pad32(runningBytes.toString(16)));
-    runningBytes += el.length / 2;
+  let prevCallData: string | undefined;
+  let cachedDataBlock = '';
+  let cachedDataPaddedBytes = 0;
+
+  const offsetBase = 3;
+  const bodyBase = 3 + n;
+
+  for (let i = 0; i < n; i++) {
+    const c = calls[i];
+    parts[offsetBase + i] = pad32Uint(runningBytes);
+
+    let dataBlock: string;
+    let dataPaddedBytes: number;
+    if (c.callData === prevCallData) {
+      dataBlock = cachedDataBlock;
+      dataPaddedBytes = cachedDataPaddedBytes;
+    } else {
+      const dataHex = strip0x(c.callData);
+      const dataByteLen = dataHex.length >>> 1;
+      const paddedHexLen = Math.ceil(dataHex.length / 64) * 64;
+      const paddedData =
+        paddedHexLen === dataHex.length
+          ? dataHex
+          : dataHex + ZEROS_64.slice(0, paddedHexLen - dataHex.length);
+      dataBlock = pad32Uint(dataByteLen) + paddedData;
+      dataPaddedBytes = paddedHexLen >>> 1;
+      prevCallData = c.callData;
+      cachedDataBlock = dataBlock;
+      cachedDataPaddedBytes = dataPaddedBytes;
+    }
+
+    const b = bodyBase + i * 4;
+    parts[b] = pad32(c.target);
+    parts[b + 1] = c.allowFailure ? WORD_1 : WORD_0;
+    parts[b + 2] = WORD_60;
+    parts[b + 3] = dataBlock;
+
+    // 4 static words (target, allowFailure, offset 0x60, dataByteLen) = 128 bytes + padded data bytes
+    runningBytes += 128 + dataPaddedBytes;
   }
 
-  return '0x' + AGGREGATE3_SELECTOR + headerChunks.join('') + offsets.join('') + encodedElements.join('');
+  return parts.join('');
 }
 
 const MAX_MULTICALL3_ITEMS = 1000;
@@ -83,6 +164,28 @@ function sanitizeRpcErrorText(text: string, rawUrl: string): string {
 }
 
 /**
+ * Reads a 32-byte big-endian ABI uint256 word from `buf` at `byteOffset` as a safe JS integer.
+ * Returns -1 if any upper 26 bytes are non-zero (exceeds 48-bit safe integer).
+ */
+function readAbiUintSafe(buf: Buffer, byteOffset: number): number {
+  if (
+    (buf.readUInt32BE(byteOffset) |
+      buf.readUInt32BE(byteOffset + 4) |
+      buf.readUInt32BE(byteOffset + 8) |
+      buf.readUInt32BE(byteOffset + 12) |
+      buf.readUInt32BE(byteOffset + 16) |
+      buf.readUInt32BE(byteOffset + 20) |
+      buf.readUInt16BE(byteOffset + 24)) !==
+    0
+  ) {
+    return -1;
+  }
+  const hi16 = buf.readUInt16BE(byteOffset + 26);
+  const lo32 = buf.readUInt32BE(byteOffset + 28);
+  return hi16 === 0 ? lo32 : hi16 * 0x100000000 + lo32;
+}
+
+/**
  * Decodes Multicall3.aggregate3 return bytes: (bool success, bytes returnData)[]
  * with strict hex, even-length, offset, count (<= 1000), and slice-bounds validation.
  */
@@ -90,45 +193,51 @@ export function decodeMulticall3Aggregate3(
   hexResult: string
 ): Array<{ success: boolean; returnData: string }> {
   if (typeof hexResult !== 'string') return [];
-  const raw = strip0x(hexResult.trim());
-  if (raw.length < 128 || raw.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(raw)) return [];
+  const trimmed =
+    hexResult.length > 0 && hexResult.charCodeAt(0) > 32 && hexResult.charCodeAt(hexResult.length - 1) > 32
+      ? hexResult
+      : hexResult.trim();
+  const raw = strip0x(trimmed);
+  const rawLen = raw.length;
+  if (rawLen < 128 || (rawLen & 1) !== 0) return [];
 
-  const totalBytes = BigInt(raw.length / 2);
-  const arrayOffsetBytes = BigInt('0x' + raw.slice(0, 64));
-  if (arrayOffsetBytes > totalBytes) return [];
-  const arrayOffset = Number(arrayOffsetBytes) * 2;
-  if (arrayOffset + 64 > raw.length) return [];
+  const totalBytes = rawLen >>> 1;
+  // Native C++ hex decode also strictly validates all hex chars (truncates on first non-hex char)
+  const buf = Buffer.from(raw, 'hex');
+  if (buf.length !== totalBytes) return [];
 
-  const countBig = BigInt('0x' + raw.slice(arrayOffset, arrayOffset + 64));
-  if (countBig <= 0n || countBig > BigInt(MAX_MULTICALL3_ITEMS)) return [];
-  const count = Number(countBig);
+  const arrayOffsetBytes = readAbiUintSafe(buf, 0);
+  if (arrayOffsetBytes < 0 || arrayOffsetBytes + 32 > totalBytes) return [];
 
-  const tableStart = arrayOffset + 64;
-  if (tableStart + count * 64 > raw.length) return [];
+  const count = readAbiUintSafe(buf, arrayOffsetBytes);
+  if (count <= 0 || count > MAX_MULTICALL3_ITEMS) return [];
 
-  const out: Array<{ success: boolean; returnData: string }> = [];
+  const tableByteStart = arrayOffsetBytes + 32;
+  if (tableByteStart + count * 32 > totalBytes) return [];
+
+  const out = new Array<{ success: boolean; returnData: string }>(count);
 
   for (let i = 0; i < count; i++) {
-    const slotStart = tableStart + i * 64;
-    if (slotStart + 64 > raw.length) return [];
-    const relOffsetBytes = BigInt('0x' + raw.slice(slotStart, slotStart + 64));
-    if (relOffsetBytes > totalBytes) return [];
-    const itemStart = tableStart + Number(relOffsetBytes) * 2;
-    if (itemStart < tableStart || itemStart + 128 > raw.length) return [];
+    const relOffsetBytes = readAbiUintSafe(buf, tableByteStart + i * 32);
+    if (relOffsetBytes < 0 || relOffsetBytes > totalBytes) return [];
+    const itemByteStart = tableByteStart + relOffsetBytes;
+    if (itemByteStart < tableByteStart || itemByteStart + 64 > totalBytes) return [];
 
-    const success = BigInt('0x' + raw.slice(itemStart, itemStart + 64)) === 1n;
-    const bytesRelBytes = BigInt('0x' + raw.slice(itemStart + 64, itemStart + 128));
-    if (bytesRelBytes > totalBytes) return [];
-    const bytesStart = itemStart + Number(bytesRelBytes) * 2;
-    if (bytesStart < itemStart || bytesStart + 64 > raw.length) return [];
+    const success = readAbiUintSafe(buf, itemByteStart) === 1;
 
-    const byteLenBig = BigInt('0x' + raw.slice(bytesStart, bytesStart + 64));
-    const remainingBytes = BigInt((raw.length - (bytesStart + 64)) / 2);
-    if (byteLenBig > remainingBytes) return [];
-    const byteLen = Number(byteLenBig);
+    const bytesRelBytes = readAbiUintSafe(buf, itemByteStart + 32);
+    if (bytesRelBytes < 0 || bytesRelBytes > totalBytes) return [];
+    const bytesByteStart = itemByteStart + bytesRelBytes;
+    if (bytesByteStart < itemByteStart || bytesByteStart + 32 > totalBytes) return [];
 
-    const dataHex = raw.slice(bytesStart + 64, bytesStart + 64 + byteLen * 2);
-    out.push({ success, returnData: '0x' + dataHex });
+    const byteLen = readAbiUintSafe(buf, bytesByteStart);
+    const dataByteStart = bytesByteStart + 32;
+    if (byteLen < 0 || byteLen > totalBytes - dataByteStart) return [];
+
+    out[i] = {
+      success,
+      returnData: '0x' + raw.slice(dataByteStart * 2, (dataByteStart + byteLen) * 2),
+    };
   }
   return out;
 }
@@ -146,11 +255,11 @@ const TRANSIENT_RPC_ERROR_CODES = new Set<number>([
 ]);
 
 const TRANSIENT_RPC_ERROR_RE =
-  /429|limit exceeded|rate[\s_-]?limit|too many requests|timeout|timed out|compute units|quota|throttl|over capacity|service unavailable|bad gateway|internal error|temporarily unavailable|try again/i;
+  /\b429\b|limit exceeded|rate[\s_-]?limit|too many requests|timeout|timed out|compute units|quota|throttl|over capacity|service unavailable|bad gateway|internal error|temporarily unavailable|try again/i;
 
 const RATE_LIMIT_RPC_ERROR_CODES = new Set<number>([-32005, -32016, -32007, -32097, 429]);
 const RATE_LIMIT_RPC_ERROR_RE =
-  /429|limit exceeded|rate[\s_-]?limit|too many requests|compute units|quota|throttl/i;
+  /\b429\b|limit exceeded|rate[\s_-]?limit|too many requests|compute units|quota|throttl/i;
 
 export const DEFAULT_RPC_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 export const DEFAULT_RPC_RATE_LIMIT_THRESHOLD = 2;
@@ -193,6 +302,7 @@ function getEnvDefaultCooldownMs(): number {
 }
 
 const rpcCircuitStates = new Map<string, RpcEndpointCircuitState>();
+const rpcLatencyEwmaMs = new Map<string, number>();
 const batchUnsupportedEndpoints = new Map<string, number>();
 const BATCH_UNSUPPORTED_TTL_MS = 10 * 60_000;
 let circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
@@ -218,6 +328,7 @@ export function configureRpcCircuitBreaker(config: RpcCircuitBreakerConfig): voi
 
 export function resetRpcCircuitBreaker(): void {
   rpcCircuitStates.clear();
+  rpcLatencyEwmaMs.clear();
   batchUnsupportedEndpoints.clear();
   circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
   circuitBreakerThreshold = DEFAULT_RPC_RATE_LIMIT_THRESHOLD;
@@ -230,7 +341,7 @@ export function resetRpcCircuitBreaker(): void {
 }
 
 export function isRateLimitRpcError(error?: JsonRpcErrorLike): boolean {
-  if (!error) return false;
+  if (!error || error.code === 3) return false;
   if (typeof error.code === 'number' && RATE_LIMIT_RPC_ERROR_CODES.has(error.code)) {
     return true;
   }
@@ -251,12 +362,21 @@ export function isRpcEndpointInCooldown(
   return false;
 }
 
-function recordRpcSuccess(rpcUrl: string): void {
+function recordRpcSuccess(rpcUrl: string, latencyMs?: number): void {
   const state = rpcCircuitStates.get(rpcUrl);
   if (state) {
     state.consecutiveRateLimitErrors = 0;
     state.cooldownUntilMs = 0;
   }
+  if (latencyMs !== undefined && Number.isFinite(latencyMs) && latencyMs >= 0) {
+    const prev = rpcLatencyEwmaMs.get(rpcUrl);
+    rpcLatencyEwmaMs.set(rpcUrl, prev === undefined ? latencyMs : prev * 0.7 + latencyMs * 0.3);
+  }
+}
+
+function recordRpcSlow(rpcUrl: string, elapsedMs: number): void {
+  const prev = rpcLatencyEwmaMs.get(rpcUrl);
+  rpcLatencyEwmaMs.set(rpcUrl, prev === undefined ? elapsedMs : Math.max(prev, prev * 0.5 + elapsedMs * 0.5));
 }
 
 function recordRpcRateLimitFailure(
@@ -311,6 +431,26 @@ function selectRpcCandidates(
     if (cooled.length > 0) {
       rpcCircuitBreakerSkips += cooled.length;
     }
+    // Latency-aware reordering only when primary has a measured slow EWMA (>= 350ms) and a backup is clearly faster
+    if (healthy.length >= 2) {
+      const primaryLatency = rpcLatencyEwmaMs.get(healthy[0]);
+      if (primaryLatency !== undefined && primaryLatency >= 350) {
+        let bestIdx = 0;
+        let bestLat = primaryLatency;
+        for (let i = 1; i < healthy.length; i++) {
+          const lat = rpcLatencyEwmaMs.get(healthy[i]);
+          if (lat !== undefined && lat < bestLat * 0.5 && lat < 200) {
+            bestLat = lat;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx > 0) {
+          const fastest = healthy[bestIdx];
+          healthy.splice(bestIdx, 1);
+          healthy.unshift(fastest);
+        }
+      }
+    }
     return healthy;
   }
 
@@ -352,7 +492,7 @@ export interface JsonRpcErrorLike {
  * failover to the next configured RPC endpoint rather than being accepted as valid answers.
  */
 export function isTransientJsonRpcError(error?: JsonRpcErrorLike): boolean {
-  if (!error) return false;
+  if (!error || error.code === 3) return false;
   if (typeof error.code === 'number' && TRANSIENT_RPC_ERROR_CODES.has(error.code)) {
     return true;
   }
@@ -444,16 +584,22 @@ function validateBatchResponses(
   return { ok: true };
 }
 
-export async function evmJsonRpcBatch(
-  rpcUrls: string[],
+const RPC_HEDGE_DELAY_MS = 150;
+
+type BatchAttemptOutcome =
+  | { ok: true; data: Array<{ id: number; result?: string; error?: { message: string; code?: number } }> }
+  | { ok: false; error: Error };
+
+async function attemptBatchOnEndpoint(
+  rpcUrl: string,
+  bodyJson: string,
   requests: Array<{ id: number; method: string; params: unknown[] }>,
-  timeoutMs = 4500,
-  circuitOpts?: RpcCircuitBreakerConfig
-): Promise<Array<{ id: number; result?: string; error?: { message: string; code?: number } }>> {
-  rpcTotalBatchCalls += 1;
-  const candidates = selectRpcCandidates(rpcUrls, circuitOpts);
-  let lastErr: unknown;
-  const runParallelSingles = async (rpcUrl: string) =>
+  timeoutMs: number,
+  circuitOpts?: RpcCircuitBreakerConfig,
+  externalController?: AbortController
+): Promise<BatchAttemptOutcome> {
+  const t0 = performance.now();
+  const runParallelSingles = async () =>
     Promise.all(
       requests.map(async (r) => {
         const c2 = new AbortController();
@@ -481,117 +627,273 @@ export async function evmJsonRpcBatch(
       })
     );
 
-  for (let i = 0; i < candidates.length; i++) {
-    const rpcUrl = candidates[i];
-    if (i > 0) rpcTotalFailovers += 1;
-
-    // Skip doomed batch POST if this endpoint recently rejected JSON-RPC batch arrays
-    const batchSkipUntil = batchUnsupportedEndpoints.get(rpcUrl);
-    if (requests.length > 1 && batchSkipUntil !== undefined) {
-      const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
-      if (now < batchSkipUntil) {
-        try {
-          const singles = await runParallelSingles(rpcUrl);
-          const singleCheck = validateBatchResponses(requests, singles);
-          if (singleCheck.ok) {
-            recordRpcSuccess(rpcUrl);
-            return singles;
-          }
-          if (singleCheck.http429 || singleCheck.rateLimited) {
-            recordRpcRateLimitFailure(rpcUrl, singleCheck.reason, Boolean(singleCheck.http429), circuitOpts);
-          }
-          lastErr = new Error(`${singleCheck.reason} (${redactRpcUrl(rpcUrl)})`);
-          continue;
-        } catch (eFallback) {
-          lastErr =
+  // Skip doomed batch POST if this endpoint recently rejected JSON-RPC batch arrays
+  const batchSkipUntil = batchUnsupportedEndpoints.get(rpcUrl);
+  if (requests.length > 1 && batchSkipUntil !== undefined) {
+    const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
+    if (now < batchSkipUntil) {
+      try {
+        const singles = await runParallelSingles();
+        const singleCheck = validateBatchResponses(requests, singles);
+        if (singleCheck.ok) {
+          recordRpcSuccess(rpcUrl, performance.now() - t0);
+          return { ok: true, data: singles };
+        }
+        if (singleCheck.http429 || singleCheck.rateLimited) {
+          recordRpcRateLimitFailure(rpcUrl, singleCheck.reason, Boolean(singleCheck.http429), circuitOpts);
+        }
+        return { ok: false, error: new Error(`${singleCheck.reason} (${redactRpcUrl(rpcUrl)})`) };
+      } catch (eFallback) {
+        return {
+          ok: false,
+          error:
             eFallback instanceof Error
               ? new Error(sanitizeRpcErrorText(eFallback.message, rpcUrl))
-              : new Error(sanitizeRpcErrorText(String(eFallback), rpcUrl));
-          continue;
-        }
-      } else {
-        batchUnsupportedEndpoints.delete(rpcUrl);
+              : new Error(sanitizeRpcErrorText(String(eFallback), rpcUrl)),
+        };
       }
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requests.map((r) => ({ jsonrpc: '2.0', ...r }))),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) {
-        const msg = `RPC HTTP ${res.status} (${redactRpcUrl(rpcUrl)})`;
-        if (res.status === 429) {
-          recordRpcRateLimitFailure(rpcUrl, msg, true, circuitOpts);
-        }
-        lastErr = new Error(msg);
-        continue;
-      }
-      const parsed = await res.json();
-      const arr = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{
-        id: number;
-        result?: string;
-        error?: { message: string; code?: number };
-      }>;
-
-      const batchCheck = validateBatchResponses(requests, arr);
-      if (batchCheck.ok) {
-        recordRpcSuccess(rpcUrl);
-        return arr;
-      }
-
-      const batchUnsupported =
-        requests.length > 1 &&
-        arr.length === 1 &&
-        arr[0]?.result === undefined &&
-        Boolean(arr[0]?.error) &&
-        !isTransientJsonRpcError(arr[0]?.error);
-
-      if (batchUnsupported) {
-        // Some public RPCs disable JSON-RPC batch arrays — remember this endpoint and fall back
-        // to parallel single calls while still requiring ALL critical items to succeed.
-        try {
-          const singles = await runParallelSingles(rpcUrl);
-          const singleCheck = validateBatchResponses(requests, singles);
-          if (singleCheck.ok) {
-            const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
-            batchUnsupportedEndpoints.set(rpcUrl, now + BATCH_UNSUPPORTED_TTL_MS);
-            recordRpcSuccess(rpcUrl);
-            return singles;
-          }
-          if (singleCheck.http429 || singleCheck.rateLimited) {
-            recordRpcRateLimitFailure(rpcUrl, singleCheck.reason, Boolean(singleCheck.http429), circuitOpts);
-          }
-          lastErr = new Error(`${singleCheck.reason} (${redactRpcUrl(rpcUrl)})`);
-          continue;
-        } catch (eFallback) {
-          lastErr =
-            eFallback instanceof Error
-              ? new Error(sanitizeRpcErrorText(eFallback.message, rpcUrl))
-              : new Error(sanitizeRpcErrorText(String(eFallback), rpcUrl));
-          continue;
-        }
-      }
-
-      if (batchCheck.http429 || batchCheck.rateLimited) {
-        recordRpcRateLimitFailure(rpcUrl, batchCheck.reason, Boolean(batchCheck.http429), circuitOpts);
-      }
-      lastErr = new Error(`${batchCheck.reason} (${redactRpcUrl(rpcUrl)})`);
-      continue;
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr =
-        err instanceof Error
-          ? new Error(sanitizeRpcErrorText(err.message, rpcUrl))
-          : new Error(sanitizeRpcErrorText(String(err), rpcUrl));
+    } else {
+      batchUnsupportedEndpoints.delete(rpcUrl);
     }
   }
+
+  const controller = externalController ?? new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyJson,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      const msg = `RPC HTTP ${res.status} (${redactRpcUrl(rpcUrl)})`;
+      if (res.status === 429) {
+        recordRpcRateLimitFailure(rpcUrl, msg, true, circuitOpts);
+      }
+      return { ok: false, error: new Error(msg) };
+    }
+    const parsed = await res.json();
+    const arr = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{
+      id: number;
+      result?: string;
+      error?: { message: string; code?: number };
+    }>;
+
+    const batchCheck = validateBatchResponses(requests, arr);
+    if (batchCheck.ok) {
+      recordRpcSuccess(rpcUrl, performance.now() - t0);
+      return { ok: true, data: arr };
+    }
+
+    const batchUnsupported =
+      requests.length > 1 &&
+      arr.length === 1 &&
+      arr[0]?.result === undefined &&
+      Boolean(arr[0]?.error) &&
+      !isTransientJsonRpcError(arr[0]?.error);
+
+    if (batchUnsupported) {
+      // Remember this endpoint disables JSON-RPC batch arrays and fall back to parallel single calls
+      try {
+        const singles = await runParallelSingles();
+        const singleCheck = validateBatchResponses(requests, singles);
+        if (singleCheck.ok) {
+          const now = (circuitOpts?.nowMs ?? circuitBreakerNowMs)();
+          batchUnsupportedEndpoints.set(rpcUrl, now + BATCH_UNSUPPORTED_TTL_MS);
+          recordRpcSuccess(rpcUrl, performance.now() - t0);
+          return { ok: true, data: singles };
+        }
+        if (singleCheck.http429 || singleCheck.rateLimited) {
+          recordRpcRateLimitFailure(rpcUrl, singleCheck.reason, Boolean(singleCheck.http429), circuitOpts);
+        }
+        return { ok: false, error: new Error(`${singleCheck.reason} (${redactRpcUrl(rpcUrl)})`) };
+      } catch (eFallback) {
+        return {
+          ok: false,
+          error:
+            eFallback instanceof Error
+              ? new Error(sanitizeRpcErrorText(eFallback.message, rpcUrl))
+              : new Error(sanitizeRpcErrorText(String(eFallback), rpcUrl)),
+        };
+      }
+    }
+
+    if (batchCheck.http429 || batchCheck.rateLimited) {
+      recordRpcRateLimitFailure(rpcUrl, batchCheck.reason, Boolean(batchCheck.http429), circuitOpts);
+    }
+    return { ok: false, error: new Error(`${batchCheck.reason} (${redactRpcUrl(rpcUrl)})`) };
+  } catch (err) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? new Error(sanitizeRpcErrorText(err.message, rpcUrl))
+          : new Error(sanitizeRpcErrorText(String(err), rpcUrl)),
+    };
+  }
+}
+
+export async function evmJsonRpcBatch(
+  rpcUrls: string[],
+  requests: Array<{ id: number; method: string; params: unknown[] }>,
+  timeoutMs = 4500,
+  circuitOpts?: RpcCircuitBreakerConfig
+): Promise<Array<{ id: number; result?: string; error?: { message: string; code?: number } }>> {
+  rpcTotalBatchCalls += 1;
+  const candidates = selectRpcCandidates(rpcUrls, circuitOpts);
+  const bodyJson = JSON.stringify(requests.map((r) => ({ jsonrpc: '2.0', ...r })));
+  let lastErr: unknown;
+  let startIndex = 0;
+
+  // Staggered hedged failover for candidates[0] vs candidates[1] when primary stalls >200ms
+  if (candidates.length >= 2 && timeoutMs >= 600) {
+    const hedgeDelayMs = Math.min(RPC_HEDGE_DELAY_MS, Math.floor(timeoutMs * 0.25));
+    const ctrl0 = new AbortController();
+    const ctrl1 = new AbortController();
+    const t0 = performance.now();
+    const p0 = attemptBatchOnEndpoint(candidates[0], bodyJson, requests, timeoutMs, circuitOpts, ctrl0);
+
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let hedgedStarted = false;
+    const hedgeResult = await new Promise<
+      | { won: true; data: Array<{ id: number; result?: string; error?: { message: string; code?: number } }> }
+      | { won: false; nextIndex: number; error: Error }
+    >((resolve) => {
+      let settled = false;
+      let p0Done = false;
+      let p1Done = false;
+      let err0: Error | undefined;
+      let err1: Error | undefined;
+
+      const finish = (
+        res:
+          | { won: true; data: Array<{ id: number; result?: string; error?: { message: string; code?: number } }> }
+          | { won: false; nextIndex: number; error: Error }
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        resolve(res);
+      };
+
+      p0.then((r0) => {
+        p0Done = true;
+        if (r0.ok) {
+          if (hedgedStarted) ctrl1.abort();
+          finish({ won: true, data: r0.data });
+          return;
+        }
+        err0 = r0.error;
+        if (!hedgedStarted) {
+          finish({ won: false, nextIndex: 1, error: r0.error });
+        } else if (p1Done) {
+          finish({ won: false, nextIndex: 2, error: err1 ?? r0.error });
+        }
+      });
+
+      hedgeTimer = setTimeout(() => {
+        if (settled || p0Done) return;
+        hedgedStarted = true;
+        rpcTotalFailovers += 1;
+        attemptBatchOnEndpoint(candidates[1], bodyJson, requests, timeoutMs, circuitOpts, ctrl1).then((r1) => {
+          p1Done = true;
+          if (r1.ok) {
+            recordRpcSlow(candidates[0], Math.max(400, performance.now() - t0 + 250));
+            ctrl0.abort();
+            finish({ won: true, data: r1.data });
+            return;
+          }
+          err1 = r1.error;
+          if (p0Done) {
+            finish({ won: false, nextIndex: 2, error: r1.error ?? err0! });
+          }
+        });
+      }, hedgeDelayMs);
+    });
+
+    if (hedgeResult.won) {
+      return hedgeResult.data;
+    }
+    lastErr = hedgeResult.error;
+    startIndex = hedgeResult.nextIndex;
+  }
+
+  for (let i = startIndex; i < candidates.length; i++) {
+    const rpcUrl = candidates[i];
+    if (i > 0) rpcTotalFailovers += 1;
+    const outcome = await attemptBatchOnEndpoint(rpcUrl, bodyJson, requests, timeoutMs, circuitOpts);
+    if (outcome.ok) {
+      return outcome.data;
+    }
+    lastErr = outcome.error;
+  }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'All RPC endpoints failed'));
+}
+
+type CallAttemptOutcome<T> =
+  | { ok: true; data: { result?: T; error?: { message?: string; code?: number } } }
+  | { ok: false; error: Error };
+
+async function attemptCallOnEndpoint<T>(
+  rpcUrl: string,
+  bodyJson: string,
+  timeoutMs: number,
+  circuitOpts?: RpcCircuitBreakerConfig,
+  externalController?: AbortController
+): Promise<CallAttemptOutcome<T>> {
+  const t0 = performance.now();
+  const controller = externalController ?? new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyJson,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) {
+      const msg = `RPC HTTP ${res.status} (${redactRpcUrl(rpcUrl)})`;
+      if (res.status === 429) {
+        recordRpcRateLimitFailure(rpcUrl, msg, true, circuitOpts);
+      }
+      return { ok: false, error: new Error(msg) };
+    }
+    const json = (await res.json()) as { result?: T; error?: { message?: string; code?: number } };
+    if (json.result !== undefined) {
+      recordRpcSuccess(rpcUrl, performance.now() - t0);
+      return { ok: true, data: json };
+    }
+    if (json.error !== undefined) {
+      // Short-circuit ONLY on genuine EVM execution reverts (code === 3 or /execution reverted|revert/i).
+      // Infrastructure, rate-limit, and node errors MUST fail over to the next configured RPC URL.
+      if (isEvmExecutionRevertError(json.error)) {
+        recordRpcSuccess(rpcUrl, performance.now() - t0);
+        return { ok: true, data: json };
+      }
+      const msg = sanitizeRpcErrorText(
+        json.error.message ?? `RPC error ${json.error.code ?? ''}`,
+        rpcUrl
+      );
+      if (isRateLimitRpcError(json.error)) {
+        recordRpcRateLimitFailure(rpcUrl, msg, json.error.code === 429, circuitOpts);
+      }
+      return { ok: false, error: new Error(msg) };
+    }
+    return { ok: false, error: new Error('Empty JSON-RPC response') };
+  } catch (err) {
+    clearTimeout(timer);
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? new Error(sanitizeRpcErrorText(err.message, rpcUrl))
+          : new Error(sanitizeRpcErrorText(String(err), rpcUrl)),
+    };
+  }
 }
 
 export async function evmJsonRpcCall<T = string>(
@@ -603,58 +905,90 @@ export async function evmJsonRpcCall<T = string>(
 ): Promise<{ result?: T; error?: { message?: string; code?: number } }> {
   rpcTotalCalls += 1;
   const candidates = selectRpcCandidates(rpcUrls, circuitOpts);
+  const bodyJson = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
   let lastErr: unknown;
-  for (let i = 0; i < candidates.length; i++) {
+  let startIndex = 0;
+
+  if (candidates.length >= 2 && timeoutMs >= 600) {
+    const hedgeDelayMs = Math.min(RPC_HEDGE_DELAY_MS, Math.floor(timeoutMs * 0.25));
+    const ctrl0 = new AbortController();
+    const ctrl1 = new AbortController();
+    const t0 = performance.now();
+    const p0 = attemptCallOnEndpoint<T>(candidates[0], bodyJson, timeoutMs, circuitOpts, ctrl0);
+
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    let hedgedStarted = false;
+    const hedgeResult = await new Promise<
+      | { won: true; data: { result?: T; error?: { message?: string; code?: number } } }
+      | { won: false; nextIndex: number; error: Error }
+    >((resolve) => {
+      let settled = false;
+      let p0Done = false;
+      let p1Done = false;
+      let err0: Error | undefined;
+      let err1: Error | undefined;
+
+      const finish = (
+        res:
+          | { won: true; data: { result?: T; error?: { message?: string; code?: number } } }
+          | { won: false; nextIndex: number; error: Error }
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (hedgeTimer) clearTimeout(hedgeTimer);
+        resolve(res);
+      };
+
+      p0.then((r0) => {
+        p0Done = true;
+        if (r0.ok) {
+          if (hedgedStarted) ctrl1.abort();
+          finish({ won: true, data: r0.data });
+          return;
+        }
+        err0 = r0.error;
+        if (!hedgedStarted) {
+          finish({ won: false, nextIndex: 1, error: r0.error });
+        } else if (p1Done) {
+          finish({ won: false, nextIndex: 2, error: err1 ?? r0.error });
+        }
+      });
+
+      hedgeTimer = setTimeout(() => {
+        if (settled || p0Done) return;
+        hedgedStarted = true;
+        rpcTotalFailovers += 1;
+        attemptCallOnEndpoint<T>(candidates[1], bodyJson, timeoutMs, circuitOpts, ctrl1).then((r1) => {
+          p1Done = true;
+          if (r1.ok) {
+            recordRpcSlow(candidates[0], Math.max(400, performance.now() - t0 + 250));
+            ctrl0.abort();
+            finish({ won: true, data: r1.data });
+            return;
+          }
+          err1 = r1.error;
+          if (p0Done) {
+            finish({ won: false, nextIndex: 2, error: r1.error ?? err0! });
+          }
+        });
+      }, hedgeDelayMs);
+    });
+
+    if (hedgeResult.won) {
+      return hedgeResult.data;
+    }
+    lastErr = hedgeResult.error;
+    startIndex = hedgeResult.nextIndex;
+  }
+
+  for (let i = startIndex; i < candidates.length; i++) {
     const rpcUrl = candidates[i];
     if (i > 0) rpcTotalFailovers += 1;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!res.ok) {
-        const msg = `RPC HTTP ${res.status} (${redactRpcUrl(rpcUrl)})`;
-        if (res.status === 429) {
-          recordRpcRateLimitFailure(rpcUrl, msg, true, circuitOpts);
-        }
-        lastErr = new Error(msg);
-        continue;
-      }
-      const json = (await res.json()) as { result?: T; error?: { message?: string; code?: number } };
-      if (json.result !== undefined) {
-        recordRpcSuccess(rpcUrl);
-        return json;
-      }
-      if (json.error !== undefined) {
-        // Short-circuit ONLY on genuine EVM execution reverts (code === 3 or /execution reverted|revert/i).
-        // Infrastructure, rate-limit, and node errors MUST fail over to the next configured RPC URL.
-        if (isEvmExecutionRevertError(json.error)) {
-          recordRpcSuccess(rpcUrl);
-          return json;
-        }
-        const msg = sanitizeRpcErrorText(
-          json.error.message ?? `RPC error ${json.error.code ?? ''}`,
-          rpcUrl
-        );
-        if (isRateLimitRpcError(json.error)) {
-          recordRpcRateLimitFailure(rpcUrl, msg, json.error.code === 429, circuitOpts);
-        }
-        lastErr = new Error(msg);
-        continue;
-      }
-      lastErr = new Error('Empty JSON-RPC response');
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr =
-        err instanceof Error
-          ? new Error(sanitizeRpcErrorText(err.message, rpcUrl))
-          : new Error(sanitizeRpcErrorText(String(err), rpcUrl));
+    const outcome = await attemptCallOnEndpoint<T>(rpcUrl, bodyJson, timeoutMs, circuitOpts);
+    if (outcome.ok) {
+      return outcome.data;
     }
+    lastErr = outcome.error;
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'All RPC endpoints failed'));
 }
@@ -687,18 +1021,23 @@ export async function scanSingleEvmChain(
 ): Promise<LiveChainScanOutput> {
   const balanceCallData = '0x' + BALANCE_OF_SELECTOR + pad32(walletAddress);
   const nftManagers = nftManagerAddresses?.length ? nftManagerAddresses : [];
-  const multicallData = encodeMulticall3Aggregate3([
-    ...tokens.map((t) => ({
-      target: t.address,
+  const totalCalls = tokens.length + nftManagers.length;
+  const calls = new Array<{ target: string; allowFailure: boolean; callData: string }>(totalCalls);
+  for (let i = 0; i < tokens.length; i++) {
+    calls[i] = {
+      target: tokens[i].address,
       allowFailure: true,
       callData: balanceCallData,
-    })),
-    ...nftManagers.map((managerAddr) => ({
-      target: managerAddr,
+    };
+  }
+  for (let j = 0; j < nftManagers.length; j++) {
+    calls[tokens.length + j] = {
+      target: nftManagers[j],
       allowFailure: true,
       callData: balanceCallData,
-    })),
-  ]);
+    };
+  }
+  const multicallData = encodeMulticall3Aggregate3(calls);
 
   try {
     const urls = chain.rpcUrls?.length ? chain.rpcUrls : [chain.rpcUrl];
@@ -713,11 +1052,17 @@ export async function scanSingleEvmChain(
       },
     ]);
 
-    const byId = new Map(batch.map((r) => [r.id, r]));
-    const blockHex = byId.get(1)?.result;
-    const gasHex = byId.get(2)?.result ?? '0x3b9aca00';
-    const balHex = byId.get(3)?.result;
-    const mcHex = byId.get(4)?.result;
+    let blockHex: string | undefined;
+    let gasHex = '0x3b9aca00';
+    let balHex: string | undefined;
+    let mcHex: string | undefined;
+    for (let i = 0; i < batch.length; i++) {
+      const r = batch[i];
+      if (r.id === 1) blockHex = r.result;
+      else if (r.id === 2 && r.result !== undefined) gasHex = r.result;
+      else if (r.id === 3) balHex = r.result;
+      else if (r.id === 4) mcHex = r.result;
+    }
 
     if (blockHex === undefined || balHex === undefined || mcHex === undefined) {
       throw new Error(`Incomplete RPC batch response for ${chain.name}`);
@@ -725,12 +1070,23 @@ export async function scanSingleEvmChain(
 
     const tokenBalances = new Map<string, bigint>();
     const decoded = decodeMulticall3Aggregate3(mcHex);
-    for (let i = 0; i < Math.min(tokens.length, decoded.length); i++) {
+    const limit = Math.min(tokens.length, decoded.length);
+    for (let i = 0; i < limit; i++) {
       const item = decoded[i];
       if (!item.success) continue;
-      const clean = strip0x(item.returnData);
-      if (clean.length < 64) continue;
-      const val = BigInt('0x' + clean.slice(0, 64));
+      const ret = item.returnData;
+      // ret starts with '0x'; need at least 66 chars (0x + 64 hex)
+      if (ret.length < 66) continue;
+      // Fast skip for all-zero balance words (avoids BigInt allocation on 80-95% of empty slots)
+      let allZero = true;
+      for (let j = 2; j < 66; j++) {
+        if (ret.charCodeAt(j) !== 48) {
+          allZero = false;
+          break;
+        }
+      }
+      if (allZero) continue;
+      const val = BigInt(ret.length === 66 ? ret : ret.slice(0, 66));
       if (val > 0n) {
         tokenBalances.set(tokens[i].address.toLowerCase(), val);
       }
@@ -742,9 +1098,17 @@ export async function scanSingleEvmChain(
       for (let j = 0; j < nftManagers.length; j++) {
         const item = decoded[tokens.length + j];
         if (!item?.success) continue;
-        const clean = strip0x(item.returnData);
-        if (clean.length < 64) continue;
-        const val = BigInt('0x' + clean.slice(0, 64));
+        const ret = item.returnData;
+        if (ret.length < 66) continue;
+        let allZero = true;
+        for (let k = 2; k < 66; k++) {
+          if (ret.charCodeAt(k) !== 48) {
+            allZero = false;
+            break;
+          }
+        }
+        if (allZero) continue;
+        const val = BigInt(ret.length === 66 ? ret : ret.slice(0, 66));
         if (val > 0n) {
           nftManagerCounts.set(nftManagers[j].toLowerCase(), val);
         }

@@ -11,6 +11,7 @@ export interface BoundedTtlCacheOptions {
 interface CacheEntry<V> {
   value: V;
   expiresAt: number;
+  seq: number;
 }
 
 export class BoundedTtlCache<K, V> {
@@ -19,9 +20,20 @@ export class BoundedTtlCache<K, V> {
   private readonly ttlMs: number;
   private readonly nowMs: () => number;
 
+  // Monotonic FIFO expiration queue (O(1) amortized TTL pruning independent of LRU reordering)
+  private expiryKeys: K[] = [];
+  private expiryTimes: number[] = [];
+  private expirySeqs: number[] = [];
+  private expiryHead = 0;
+  private nextSeq = 1;
+  private lastExpiresAt = -Infinity;
+  private expirySorted = true;
+
   constructor(opts: BoundedTtlCacheOptions) {
-    this.maxEntries = Math.max(1, Math.floor(opts.maxEntries));
-    this.ttlMs = Math.max(1, Math.floor(opts.ttlMs));
+    const rawMax = Number.isFinite(opts.maxEntries) ? opts.maxEntries : 1;
+    const rawTtl = Number.isFinite(opts.ttlMs) ? opts.ttlMs : 1;
+    this.maxEntries = Math.max(1, Math.floor(rawMax));
+    this.ttlMs = Math.max(1, Math.floor(rawTtl));
     this.nowMs = opts.nowMs ?? (() => Date.now());
   }
 
@@ -38,8 +50,10 @@ export class BoundedTtlCache<K, V> {
       return undefined;
     }
     // Refresh LRU order on hit
-    this.store.delete(key);
-    this.store.set(key, entry);
+    if (this.store.size > 1) {
+      this.store.delete(key);
+      this.store.set(key, entry);
+    }
     return entry.value;
   }
 
@@ -49,15 +63,39 @@ export class BoundedTtlCache<K, V> {
 
   set(key: K, value: V): this {
     const now = this.nowMs();
-    this.pruneExpired(now);
-    if (this.store.has(key)) {
-      this.store.delete(key);
+    const expiresAt = now + this.ttlMs;
+    const seq = this.nextSeq++;
+
+    // Only prune expired entries on set() when approaching/at capacity (expired items are rejected on get/size/iter)
+    if (
+      this.store.size >= this.maxEntries &&
+      (!this.expirySorted || (this.expiryHead < this.expiryTimes.length && now >= this.expiryTimes[this.expiryHead]))
+    ) {
+      this.pruneExpired(now);
     }
-    this.store.set(key, { value, expiresAt: now + this.ttlMs });
-    while (this.store.size > this.maxEntries) {
+
+    this.store.delete(key);
+    this.store.set(key, { value, expiresAt, seq });
+
+    if (expiresAt < this.lastExpiresAt) {
+      this.expirySorted = false;
+    } else {
+      this.lastExpiresAt = expiresAt;
+      this.expiryKeys.push(key);
+      this.expiryTimes.push(expiresAt);
+      this.expirySeqs.push(seq);
+    }
+
+    if (this.store.size > this.maxEntries) {
       const oldestKey = this.store.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.store.delete(oldestKey);
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+
+    // Periodically compact dead queue slots from overwritten/evicted keys
+    if (this.expirySorted && this.expiryKeys.length > this.maxEntries * 4 + 256) {
+      this.compactExpiryQueue();
     }
     return this;
   }
@@ -68,6 +106,12 @@ export class BoundedTtlCache<K, V> {
 
   clear(): void {
     this.store.clear();
+    this.expiryKeys = [];
+    this.expiryTimes = [];
+    this.expirySeqs = [];
+    this.expiryHead = 0;
+    this.lastExpiresAt = -Infinity;
+    this.expirySorted = true;
   }
 
   values(): IterableIterator<V> {
@@ -89,14 +133,79 @@ export class BoundedTtlCache<K, V> {
   }
 
   pruneExpired(now = this.nowMs()): number {
+    if (this.store.size === 0) {
+      if (this.expiryKeys.length > 0) {
+        this.expiryKeys = [];
+        this.expiryTimes = [];
+        this.expirySeqs = [];
+        this.expiryHead = 0;
+        this.lastExpiresAt = -Infinity;
+        this.expirySorted = true;
+      }
+      return 0;
+    }
+
+    if (!this.expirySorted) {
+      let removed = 0;
+      for (const [key, entry] of this.store.entries()) {
+        if (now >= entry.expiresAt) {
+          this.store.delete(key);
+          removed += 1;
+        }
+      }
+      return removed;
+    }
+
     let removed = 0;
-    for (const [key, entry] of this.store.entries()) {
-      if (now >= entry.expiresAt) {
-        this.store.delete(key);
+    const keys = this.expiryKeys;
+    const times = this.expiryTimes;
+    const seqs = this.expirySeqs;
+    const len = times.length;
+    let head = this.expiryHead;
+
+    while (head < len && times[head] <= now) {
+      const k = keys[head];
+      const entry = this.store.get(k);
+      if (entry !== undefined && entry.seq === seqs[head]) {
+        this.store.delete(k);
         removed += 1;
       }
+      head += 1;
     }
+
+    this.expiryHead = head;
+    if (head === len) {
+      this.expiryKeys = [];
+      this.expiryTimes = [];
+      this.expirySeqs = [];
+      this.expiryHead = 0;
+    } else if (head >= 1024 && head * 2 >= len) {
+      this.expiryKeys = keys.slice(head);
+      this.expiryTimes = times.slice(head);
+      this.expirySeqs = seqs.slice(head);
+      this.expiryHead = 0;
+    }
+
     return removed;
+  }
+
+  private compactExpiryQueue(): void {
+    const newKeys: K[] = [];
+    const newTimes: number[] = [];
+    const newSeqs: number[] = [];
+    for (let i = this.expiryHead; i < this.expiryKeys.length; i += 1) {
+      const k = this.expiryKeys[i];
+      const entry = this.store.get(k);
+      if (entry !== undefined && entry.seq === this.expirySeqs[i]) {
+        newKeys.push(k);
+        newTimes.push(this.expiryTimes[i]);
+        newSeqs.push(this.expirySeqs[i]);
+      }
+    }
+    this.expiryKeys = newKeys;
+    this.expiryTimes = newTimes;
+    this.expirySeqs = newSeqs;
+    this.expiryHead = 0;
   }
 }
 

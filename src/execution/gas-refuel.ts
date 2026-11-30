@@ -165,15 +165,21 @@ function estimateFallbackOriginGasUsd(chain: GasRefuelSourceChain): number {
 }
 
 function round4(n: number): number {
-  return Number.isFinite(n) ? Number(n.toFixed(4)) : 0;
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
 }
 
 function round2(n: number): number {
-  return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 100) / 100;
+  return v === 0 ? 0 : v;
 }
 
 function round6(n: number): number {
-  return Number.isFinite(n) ? Number(n.toFixed(6)) : 0;
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 1_000_000) / 1_000_000;
+  return v === 0 ? 0 : v;
 }
 
 function toHexWei(val: string | number | bigint | undefined): string {
@@ -791,7 +797,13 @@ export async function selectBestGasRefuelQuote(
     const bal = typeof c.balanceUsd === 'number' && Number.isFinite(c.balanceUsd) ? c.balanceUsd : 0;
     const addr = String(c.userAddress || '').trim();
     if (bal <= 0 || !addr) continue;
-    if (c.fromChain !== 'solana' && (!EVM_ADDRESS_RE.test(addr) || addr.toLowerCase() === ZERO_ADDRESS)) {
+    if (c.fromChain === 'solana') {
+      try {
+        new PublicKey(addr);
+      } catch {
+        continue;
+      }
+    } else if (!EVM_ADDRESS_RE.test(addr) || addr.toLowerCase() === ZERO_ADDRESS) {
       continue;
     }
     const existing = dedup.get(c.fromChain);
@@ -804,16 +816,19 @@ export async function selectBestGasRefuelQuote(
     }
   }
 
-  // Pick up to 5 candidates: highest-balance chains across ALL networks + guaranteed low-cost chains
-  const allValid = Array.from(dedup.values());
-  const byBalance = [...allValid].sort((a, b) => b.balanceUsd - a.balanceUsd);
-  const lowCost = allValid
-    .filter((c) => estimateFallbackOriginGasUsd(c.fromChain) <= 0.25)
-    .sort((a, b) => b.balanceUsd - a.balanceUsd);
+  // Pick up to 5 candidates in a single sort: top 3 low-cost chains by balance + highest-balance chains overall
+  const byBalance = Array.from(dedup.values()).sort((a, b) => b.balanceUsd - a.balanceUsd);
   const pickedSet = new Set<GasRefuelSourceChain>();
   const rankedInput: GasRefuelSourceCandidate[] = [];
-  for (const item of [...lowCost.slice(0, 3), ...byBalance]) {
-    if (rankedInput.length >= 5) break;
+  for (let i = 0; i < byBalance.length && rankedInput.length < 3; i += 1) {
+    const item = byBalance[i];
+    if (estimateFallbackOriginGasUsd(item.fromChain) <= 0.25) {
+      pickedSet.add(item.fromChain);
+      rankedInput.push(item);
+    }
+  }
+  for (let i = 0; i < byBalance.length && rankedInput.length < 5; i += 1) {
+    const item = byBalance[i];
     if (pickedSet.has(item.fromChain)) continue;
     pickedSet.add(item.fromChain);
     rankedInput.push(item);
@@ -830,7 +845,7 @@ export async function selectBestGasRefuelQuote(
   for (const c of rankedInput) {
     const estOriginGas = estimateFallbackOriginGasUsd(c.fromChain);
     const minRequiredUsd = round4(amountUsd + estOriginGas + 0.05);
-    if (c.balanceUsd < minRequiredUsd) {
+    if (c.balanceUsd + 1e-9 < minRequiredUsd) {
       evaluated.push({
         fromChain: c.fromChain,
         balanceUsd: c.balanceUsd,
@@ -891,7 +906,7 @@ export async function selectBestGasRefuelQuote(
     if (r.status === 'fulfilled') {
       const q = r.value;
       // Ensure the source chain actually has enough balance to pay input + origin gas + $0.05 safety buffer
-      if (c.balanceUsd < q.amountInUsd + q.originGasUsd + 0.05) {
+      if (c.balanceUsd + 1e-9 < q.amountInUsd + q.originGasUsd + 0.05) {
         evaluated.push({
           fromChain: c.fromChain,
           balanceUsd: c.balanceUsd,

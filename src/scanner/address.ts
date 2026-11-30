@@ -74,9 +74,15 @@ export class EnsResolutionError extends Error {
 // =====================================================================
 
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-const BASE58_MAP = new Map<string, bigint>(
-  Array.from(BASE58_ALPHABET).map((ch, idx) => [ch, BigInt(idx)])
-);
+const BASE58_ASCII = new Int8Array(128).fill(-1);
+for (let i = 0; i < BASE58_ALPHABET.length; i += 1) {
+  BASE58_ASCII[BASE58_ALPHABET.charCodeAt(i)] = i;
+}
+
+const HEX_ASCII = new Int8Array(128).fill(-1);
+for (let c = 48; c <= 57; c += 1) HEX_ASCII[c] = c - 48;
+for (let c = 65; c <= 70; c += 1) HEX_ASCII[c] = c - 55;
+for (let c = 97; c <= 102; c += 1) HEX_ASCII[c] = c - 87;
 
 function doubleSha256(data: Uint8Array): Buffer {
   const first = crypto.createHash('sha256').update(data).digest();
@@ -85,47 +91,78 @@ function doubleSha256(data: Uint8Array): Buffer {
 
 export function decodeBase58(input: string): Uint8Array | null {
   if (!input || typeof input !== 'string') return null;
-  let acc = 0n;
-  for (let i = 0; i < input.length; i += 1) {
-    const val = BASE58_MAP.get(input[i]);
-    if (val === undefined) return null;
-    acc = acc * 58n + val;
-  }
+  const len = input.length;
 
   let leadingZeros = 0;
-  while (leadingZeros < input.length && input[leadingZeros] === '1') {
+  while (leadingZeros < len && input.charCodeAt(leadingZeros) === 49) {
     leadingZeros += 1;
   }
 
-  let hex = acc === 0n ? '' : acc.toString(16);
-  if (hex.length % 2 === 1) hex = '0' + hex;
-  const decoded = hex ? Buffer.from(hex, 'hex') : Buffer.alloc(0);
+  const size = (((len - leadingZeros) * 733) / 1000 + 1) | 0;
+  const b256 = new Uint8Array(size);
+  let length = 0;
 
-  const out = new Uint8Array(leadingZeros + decoded.length);
-  out.set(decoded, leadingZeros);
+  for (let i = leadingZeros; i < len; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 128) return null;
+    let carry = BASE58_ASCII[code];
+    if (carry < 0) return null;
+
+    let j = 0;
+    for (let k = size - 1; (carry !== 0 || j < length) && k >= 0; k -= 1, j += 1) {
+      carry += 58 * b256[k];
+      b256[k] = carry & 0xff;
+      carry >>>= 8;
+    }
+    length = j;
+  }
+
+  let it = size - length;
+  while (it < size && b256[it] === 0) {
+    it += 1;
+  }
+
+  const out = new Uint8Array(leadingZeros + (size - it));
+  out.set(b256.subarray(it), leadingZeros);
   return out;
 }
 
 export function encodeBase58(bytes: Uint8Array): string {
-  if (bytes.length === 0) return '';
+  const len = bytes.length;
+  if (len === 0) return '';
   let leadingZeros = 0;
-  while (leadingZeros < bytes.length && bytes[leadingZeros] === 0) {
+  while (leadingZeros < len && bytes[leadingZeros] === 0) {
     leadingZeros += 1;
   }
 
-  let acc = 0n;
-  for (let i = leadingZeros; i < bytes.length; i += 1) {
-    acc = (acc << 8n) + BigInt(bytes[i]);
+  const size = (((len - leadingZeros) * 138) / 100 + 1) | 0;
+  const b58 = new Uint8Array(size);
+  let length = 0;
+
+  for (let i = leadingZeros; i < len; i += 1) {
+    let carry = bytes[i];
+    let j = 0;
+    for (let k = size - 1; (carry !== 0 || j < length) && k >= 0; k -= 1, j += 1) {
+      carry += 256 * b58[k];
+      b58[k] = carry % 58;
+      carry = (carry / 58) | 0;
+    }
+    length = j;
   }
 
-  let encoded = '';
-  while (acc > 0n) {
-    const rem = Number(acc % 58n);
-    acc /= 58n;
-    encoded = BASE58_ALPHABET[rem] + encoded;
+  let it = size - length;
+  while (it < size && b58[it] === 0) {
+    it += 1;
   }
 
-  return '1'.repeat(leadingZeros) + encoded;
+  const outLen = leadingZeros + (size - it);
+  const codes = new Array<number>(outLen);
+  for (let i = 0; i < leadingZeros; i += 1) codes[i] = 49; // '1'
+  let p = leadingZeros;
+  while (it < size) {
+    codes[p++] = BASE58_ALPHABET.charCodeAt(b58[it++]);
+  }
+  return String.fromCharCode(...codes);
 }
 
 export function decodeBase58Check(input: string): DecodedBase58Check | null {
@@ -136,8 +173,13 @@ export function decodeBase58Check(input: string): DecodedBase58Check | null {
   const providedChecksum = decoded.subarray(decoded.length - 4);
   const expectedChecksum = doubleSha256(rawPayload);
 
-  for (let i = 0; i < 4; i += 1) {
-    if (providedChecksum[i] !== expectedChecksum[i]) return null;
+  if (
+    providedChecksum[0] !== expectedChecksum[0] ||
+    providedChecksum[1] !== expectedChecksum[1] ||
+    providedChecksum[2] !== expectedChecksum[2] ||
+    providedChecksum[3] !== expectedChecksum[3]
+  ) {
+    return null;
   }
 
   return {
@@ -148,10 +190,13 @@ export function decodeBase58Check(input: string): DecodedBase58Check | null {
 }
 
 export function encodeBase58Check(versionAndPayload: Uint8Array): string {
-  const checksum = doubleSha256(versionAndPayload).subarray(0, 4);
+  const checksum = doubleSha256(versionAndPayload);
   const full = new Uint8Array(versionAndPayload.length + 4);
   full.set(versionAndPayload, 0);
-  full.set(checksum, versionAndPayload.length);
+  full[versionAndPayload.length] = checksum[0];
+  full[versionAndPayload.length + 1] = checksum[1];
+  full[versionAndPayload.length + 2] = checksum[2];
+  full[versionAndPayload.length + 3] = checksum[3];
   return encodeBase58(full);
 }
 
@@ -160,66 +205,79 @@ export function encodeBase58Check(versionAndPayload: Uint8Array): string {
 // =====================================================================
 
 const BECH32_CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
-const BECH32_GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+const BECH32_ASCII = new Int8Array(128).fill(-1);
+for (let i = 0; i < BECH32_CHARSET.length; i += 1) {
+  const lowerCode = BECH32_CHARSET.charCodeAt(i);
+  BECH32_ASCII[lowerCode] = i;
+  if (lowerCode >= 97 && lowerCode <= 122) {
+    BECH32_ASCII[lowerCode - 32] = i;
+  }
+}
 const BECH32_CONST = 1;
 const BECH32M_CONST = 0x2bc830a3;
 
-function bech32Polymod(values: number[]): number {
-  let chk = 1;
-  for (const v of values) {
-    const top = chk >>> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ v;
-    for (let i = 0; i < 5; i += 1) {
-      if ((top >>> i) & 1) chk ^= BECH32_GEN[i];
-    }
-  }
-  return chk >>> 0;
-}
-
-function bech32HrpExpand(hrp: string): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < hrp.length; i += 1) out.push(hrp.charCodeAt(i) >>> 5);
-  out.push(0);
-  for (let i = 0; i < hrp.length; i += 1) out.push(hrp.charCodeAt(i) & 31);
-  return out;
+function polymodStep(chk: number, v: number): number {
+  const top = chk >>> 25;
+  let next = ((chk & 0x1ffffff) << 5) ^ v;
+  if (top & 1) next ^= 0x3b6a57b2;
+  if (top & 2) next ^= 0x26508e6d;
+  if (top & 4) next ^= 0x1ea119fa;
+  if (top & 8) next ^= 0x3d4233dd;
+  if (top & 16) next ^= 0x2a1462b3;
+  return next;
 }
 
 export function decodeBech32Strict(raw: string): DecodedBech32Strict | null {
   if (!raw || typeof raw !== 'string') return null;
-  const s = raw.trim();
-  if (s !== raw) return null;
-  if (s.length < 8 || s.length > 90) return null;
+  const len = raw.length;
+  if (len < 8 || len > 90) return null;
 
   let hasLower = false;
   let hasUpper = false;
-  for (let i = 0; i < s.length; i += 1) {
-    const code = s.charCodeAt(i);
+  let sep = -1;
+  for (let i = 0; i < len; i += 1) {
+    const code = raw.charCodeAt(i);
     if (code < 33 || code > 126) return null;
     if (code >= 97 && code <= 122) hasLower = true;
-    if (code >= 65 && code <= 90) hasUpper = true;
+    else if (code >= 65 && code <= 90) hasUpper = true;
+    if (code === 49) sep = i; // '1'
   }
   // BIP-173 / BIP-350 strictly forbid mixed case
   if (hasLower && hasUpper) return null;
+  if (sep < 1 || sep + 7 > len) return null;
 
-  const lower = s.toLowerCase();
-  const sep = lower.lastIndexOf('1');
-  if (sep < 1 || sep + 7 > lower.length) return null;
-
-  const hrp = lower.slice(0, sep);
-  const dataPart = lower.slice(sep + 1);
-  const data: number[] = [];
-  for (let i = 0; i < dataPart.length; i += 1) {
-    const idx = BECH32_CHARSET.indexOf(dataPart[i]);
-    if (idx === -1) return null;
-    data.push(idx);
+  // Stream HRP expansion + data words directly through polymod with zero intermediate arrays
+  let chk = 1;
+  for (let i = 0; i < sep; i += 1) {
+    let c = raw.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    chk = polymodStep(chk, c >>> 5);
+  }
+  chk = polymodStep(chk, 0);
+  for (let i = 0; i < sep; i += 1) {
+    let c = raw.charCodeAt(i);
+    if (c >= 65 && c <= 90) c += 32;
+    chk = polymodStep(chk, c & 31);
   }
 
-  const mod = bech32Polymod([...bech32HrpExpand(hrp), ...data]);
+  const dataLen = len - sep - 1;
+  const wordLen = dataLen - 6;
+  const words = new Array<number>(wordLen);
+  for (let i = 0; i < dataLen; i += 1) {
+    const code = raw.charCodeAt(sep + 1 + i);
+    const val = code < 128 ? BECH32_ASCII[code] : -1;
+    if (val < 0) return null;
+    chk = polymodStep(chk, val);
+    if (i < wordLen) words[i] = val;
+  }
+
+  const mod = chk >>> 0;
   if (mod !== BECH32_CONST && mod !== BECH32M_CONST) return null;
 
+  const hrp = hasUpper ? raw.slice(0, sep).toLowerCase() : raw.slice(0, sep);
   return {
     hrp,
-    words: data.slice(0, -6),
+    words,
     encoding: mod === BECH32_CONST ? 'bech32' : 'bech32m',
   };
 }
@@ -231,13 +289,23 @@ export function encodeBech32Strict(
 ): string {
   const cleanHrp = hrp.trim().toLowerCase();
   const specConst = encoding === 'bech32m' ? BECH32M_CONST : BECH32_CONST;
-  const polymod =
-    bech32Polymod([...bech32HrpExpand(cleanHrp), ...words, 0, 0, 0, 0, 0, 0]) ^ specConst;
-  const checksum: number[] = [];
-  for (let i = 0; i < 6; i += 1) {
-    checksum.push((polymod >>> (5 * (5 - i))) & 31);
+
+  let chk = 1;
+  for (let i = 0; i < cleanHrp.length; i += 1) chk = polymodStep(chk, cleanHrp.charCodeAt(i) >>> 5);
+  chk = polymodStep(chk, 0);
+  for (let i = 0; i < cleanHrp.length; i += 1) chk = polymodStep(chk, cleanHrp.charCodeAt(i) & 31);
+  for (let i = 0; i < words.length; i += 1) chk = polymodStep(chk, words[i]);
+  for (let i = 0; i < 6; i += 1) chk = polymodStep(chk, 0);
+  const polymod = (chk >>> 0) ^ specConst;
+
+  const outChars = new Array<number>(words.length + 6);
+  for (let i = 0; i < words.length; i += 1) {
+    outChars[i] = BECH32_CHARSET.charCodeAt(words[i]);
   }
-  return `${cleanHrp}1${[...words, ...checksum].map((w) => BECH32_CHARSET[w]).join('')}`;
+  for (let i = 0; i < 6; i += 1) {
+    outChars[words.length + i] = BECH32_CHARSET.charCodeAt((polymod >>> (5 * (5 - i))) & 31);
+  }
+  return `${cleanHrp}1${String.fromCharCode(...outChars)}`;
 }
 
 export function convertBits(
@@ -251,7 +319,8 @@ export function convertBits(
   const maxv = (1 << toBits) - 1;
   const out: number[] = [];
 
-  for (const value of data) {
+  for (let i = 0; i < data.length; i += 1) {
+    const value = data[i];
     if (value < 0 || value >>> fromBits !== 0) return null;
     acc = (acc << fromBits) | value;
     bits += fromBits;
@@ -273,20 +342,22 @@ export function convertBits(
 }
 
 // =====================================================================
-// CRC16-XMODEM (TON Friendly Address Checksum)
+// CRC16-XMODEM (TON Friendly Address Checksum) — 256-entry lookup table
 // =====================================================================
+
+const CRC16_XMODEM_TABLE = new Uint16Array(256);
+for (let i = 0; i < 256; i += 1) {
+  let c = i << 8;
+  for (let bit = 0; bit < 8; bit += 1) {
+    c = (c & 0x8000) !== 0 ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff;
+  }
+  CRC16_XMODEM_TABLE[i] = c;
+}
 
 export function crc16Xmodem(data: Uint8Array): number {
   let crc = 0;
-  for (let i = 0; i < data.length; i += 1) {
-    crc ^= data[i] << 8;
-    for (let bit = 0; bit < 8; bit += 1) {
-      if ((crc & 0x8000) !== 0) {
-        crc = ((crc << 1) ^ 0x1021) & 0xffff;
-      } else {
-        crc = (crc << 1) & 0xffff;
-      }
-    }
+  for (let i = 0, len = data.length; i < len; i += 1) {
+    crc = ((crc << 8) & 0xffff) ^ CRC16_XMODEM_TABLE[((crc >>> 8) ^ data[i]) & 0xff];
   }
   return crc;
 }
@@ -295,49 +366,93 @@ export function crc16Xmodem(data: Uint8Array): number {
 // 1. EVM (EIP-55 Checksum) & ENS (.eth)
 // =====================================================================
 
+const EIP55_IN_BUF = new Uint8Array(40);
+const EIP55_OUT_CODES = new Array<number>(42);
+EIP55_OUT_CODES[0] = 48; // '0'
+EIP55_OUT_CODES[1] = 120; // 'x'
+
 export function toChecksumEvmAddress(address: string): string {
   const clean = address.trim();
-  if (!/^0x[0-9a-fA-F]{40}$/.test(clean)) {
+  if (clean.length !== 42 || clean.charCodeAt(0) !== 48 || clean.charCodeAt(1) !== 120) {
     throw new Error(`Invalid EVM hex address: ${address}`);
   }
-  const lowerHex = clean.slice(2).toLowerCase();
-  const hashHex = Buffer.from(keccak_256(Buffer.from(lowerHex, 'utf8'))).toString('hex');
-  let out = '0x';
   for (let i = 0; i < 40; i += 1) {
-    const ch = lowerHex[i];
-    if (ch >= 'a' && ch <= 'f' && parseInt(hashHex[i], 16) >= 8) {
-      out += ch.toUpperCase();
+    let code = clean.charCodeAt(i + 2);
+    if (code >= 128 || HEX_ASCII[code] < 0) {
+      throw new Error(`Invalid EVM hex address: ${address}`);
+    }
+    if (code >= 65 && code <= 70) code += 32; // lowercase ASCII
+    EIP55_IN_BUF[i] = code;
+  }
+  const hash = keccak_256(EIP55_IN_BUF);
+  for (let i = 0; i < 40; i += 1) {
+    const ch = EIP55_IN_BUF[i];
+    if (ch >= 97) {
+      const byte = hash[i >>> 1];
+      const nibble = (i & 1) === 0 ? byte >>> 4 : byte & 0x0f;
+      EIP55_OUT_CODES[i + 2] = nibble >= 8 ? ch - 32 : ch;
     } else {
-      out += ch;
+      EIP55_OUT_CODES[i + 2] = ch;
     }
   }
-  return out;
+  return String.fromCharCode(...EIP55_OUT_CODES);
 }
 
 export function validateEvmHexAddress(
   address: string
 ): AddressValidationResult<{ checksummed: boolean }> {
   const clean = address.trim();
-  if (!/^0x[0-9a-fA-F]{40}$/.test(clean)) {
+  if (clean.length !== 42 || clean.charCodeAt(0) !== 48 || clean.charCodeAt(1) !== 120) {
     return { valid: false, reason: 'Expected 0x followed by 40 hexadecimal characters.' };
   }
-  const hex = clean.slice(2);
-  const isAllLower = hex === hex.toLowerCase();
-  const isAllUpper = hex === hex.toUpperCase();
-  const checksummed = toChecksumEvmAddress(clean);
-
-  if (isAllLower || isAllUpper) {
-    return { valid: true, normalized: checksummed, meta: { checksummed: false } };
+  let hasLower = false;
+  let hasUpper = false;
+  for (let i = 0; i < 40; i += 1) {
+    let code = clean.charCodeAt(i + 2);
+    if (code >= 128 || HEX_ASCII[code] < 0) {
+      return { valid: false, reason: 'Expected 0x followed by 40 hexadecimal characters.' };
+    }
+    if (code >= 97) {
+      hasLower = true;
+    } else if (code >= 65) {
+      hasUpper = true;
+      code += 32;
+    }
+    EIP55_IN_BUF[i] = code;
   }
 
-  if (clean !== checksummed) {
+  const hash = keccak_256(EIP55_IN_BUF);
+  let matchesInput = true;
+  for (let i = 0; i < 40; i += 1) {
+    const ch = EIP55_IN_BUF[i];
+    let outCode = ch;
+    if (ch >= 97) {
+      const byte = hash[i >>> 1];
+      const nibble = (i & 1) === 0 ? byte >>> 4 : byte & 0x0f;
+      if (nibble >= 8) outCode = ch - 32;
+    }
+    EIP55_OUT_CODES[i + 2] = outCode;
+    if (outCode !== clean.charCodeAt(i + 2)) {
+      matchesInput = false;
+    }
+  }
+
+  if (!hasLower || !hasUpper) {
+    return {
+      valid: true,
+      normalized: String.fromCharCode(...EIP55_OUT_CODES),
+      meta: { checksummed: false },
+    };
+  }
+
+  if (!matchesInput) {
     return {
       valid: false,
       reason: 'Invalid EIP-55 mixed-case checksum on EVM address.',
     };
   }
 
-  return { valid: true, normalized: checksummed, meta: { checksummed: true } };
+  return { valid: true, normalized: clean, meta: { checksummed: true } };
 }
 
 const ENS_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -763,14 +878,30 @@ export function validateTonAddress(
   if (clean.length !== 48) {
     return { valid: false, reason: 'Invalid TON friendly address length (expected 48 characters).' };
   }
-  const isBase64Url = /^[A-Za-z0-9_-]{48}$/.test(clean);
-  const isBase64Std = /^[A-Za-z0-9+/]{48}$/.test(clean);
-  if (!isBase64Url && !isBase64Std) {
+  let hasUrlSpecial = false;
+  let hasStdSpecial = false;
+  for (let i = 0; i < 48; i += 1) {
+    const code = clean.charCodeAt(i);
+    if (
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57)
+    ) {
+      continue;
+    }
+    if (code === 45 || code === 95) {
+      hasUrlSpecial = true;
+    } else if (code === 43 || code === 47) {
+      hasStdSpecial = true;
+    } else {
+      return { valid: false, reason: 'Invalid TON Base64/Base64URL characters (do not mix variants).' };
+    }
+  }
+  if (hasUrlSpecial && hasStdSpecial) {
     return { valid: false, reason: 'Invalid TON Base64/Base64URL characters (do not mix variants).' };
   }
-
-  const stdB64 = isBase64Url ? clean.replace(/-/g, '+').replace(/_/g, '/') : clean;
-  const buf = Buffer.from(stdB64, 'base64');
+  const isBase64Url = !hasStdSpecial;
+  const buf = Buffer.from(clean, isBase64Url ? 'base64url' : 'base64');
   if (buf.length !== 36) {
     return { valid: false, reason: 'Decoded TON friendly address must be exactly 36 bytes.' };
   }
@@ -866,45 +997,50 @@ export function detectAddress(
 ): DetectedAddress | null {
   if (!rawAddress || typeof rawAddress !== 'string') return null;
   const addr = rawAddress.trim();
-  if (!addr) return null;
+  const len = addr.length;
+  if (len === 0) return null;
 
-  // 1. Exact 40-hex 0x... -> EVM ONLY (prevents collision with short Move addresses & rejects bad EIP-55)
-  if (/^0x[0-9a-fA-F]{40}$/.test(addr)) {
-    const evm = validateEvmHexAddress(addr);
-    if (!evm.valid || !evm.normalized) return null;
-    return {
-      family: 'evm',
-      normalized: evm.normalized,
-      ambiguous: false,
-      possibleFamilies: ['evm'],
-      isEns: false,
-    };
-  }
+  const c0 = addr.charCodeAt(0);
+  const c1 = len > 1 ? addr.charCodeAt(1) : 0;
 
-  // 2. Exact 64-hex 0x... -> Move (Sui / Aptos), disambiguated by preferredFamily
-  if (/^0x[0-9a-fA-F]{64}$/.test(addr)) {
-    const normalized = addr.toLowerCase();
-    if (preferredFamily === 'aptos' || preferredFamily === 'sui') {
+  // 1-3. 0x... hex prefix (without '.' so ENS names like 0xfoobar.eth fall through to step 4)
+  // -> EVM (40-hex) or Move (64-hex / short with preferredFamily)
+  if (c0 === 48 && c1 === 120 && addr.indexOf('.') === -1) {
+    if (len === 42) {
+      const evm = validateEvmHexAddress(addr);
+      if (!evm.valid || !evm.normalized) return null;
       return {
-        family: preferredFamily,
-        normalized,
+        family: 'evm',
+        normalized: evm.normalized,
         ambiguous: false,
-        possibleFamilies: [preferredFamily],
+        possibleFamilies: ['evm'],
+        isEns: false,
       };
     }
-    return {
-      family: 'sui',
-      normalized,
-      ambiguous: true,
-      possibleFamilies: ['sui', 'aptos'],
-      disambiguationHint:
-        '64-hex Move address is valid on both Sui and Aptos; specify preferredFamily ("sui" or "aptos") to disambiguate.',
-    };
-  }
-
-  // 3. Short Move address (0x1..0x + 63 hex, excluding 40-hex handled above) when Move preferredFamily is set
-  if (/^0x[0-9a-fA-F]{1,63}$/.test(addr)) {
-    if (preferredFamily === 'sui' || preferredFamily === 'aptos') {
+    if (len === 66) {
+      for (let i = 2; i < 66; i += 1) {
+        const code = addr.charCodeAt(i);
+        if (code >= 128 || HEX_ASCII[code] < 0) return null;
+      }
+      const normalized = addr.toLowerCase();
+      if (preferredFamily === 'aptos' || preferredFamily === 'sui') {
+        return {
+          family: preferredFamily,
+          normalized,
+          ambiguous: false,
+          possibleFamilies: [preferredFamily],
+        };
+      }
+      return {
+        family: 'sui',
+        normalized,
+        ambiguous: true,
+        possibleFamilies: ['sui', 'aptos'],
+        disambiguationHint:
+          '64-hex Move address is valid on both Sui and Aptos; specify preferredFamily ("sui" or "aptos") to disambiguate.',
+      };
+    }
+    if (len >= 3 && len <= 65 && (preferredFamily === 'sui' || preferredFamily === 'aptos')) {
       const move = validateMoveAddress(addr);
       if (move.valid && move.normalized) {
         return {
@@ -918,8 +1054,15 @@ export function detectAddress(
     return null;
   }
 
-  // 4. ENS .eth domain (supports vitalik.eth and multi-label subdomains like sub.name.eth)
-  if (isValidEnsName(addr)) {
+  // 4. ENS .eth domain (fast suffix check before lowercasing/splitting)
+  if (
+    len >= 5 &&
+    addr.charCodeAt(len - 4) === 46 && // '.'
+    (addr.charCodeAt(len - 3) | 32) === 101 && // 'e'
+    (addr.charCodeAt(len - 2) | 32) === 116 && // 't'
+    (addr.charCodeAt(len - 1) | 32) === 104 && // 'h'
+    isValidEnsName(addr)
+  ) {
     return {
       family: 'evm',
       normalized: addr.toLowerCase(),
@@ -929,7 +1072,56 @@ export function detectAddress(
     };
   }
 
-  // 5. Cosmos Bech32 (single or comma-separated multi-chain Cosmos addresses)
+  // 5. TON raw (-1:... or 0:...) or friendly 48-char Base64/Base64URL (mainnet starts with 'E' or 'U')
+  if (
+    addr.indexOf(':') !== -1 ||
+    (len === 48 && (c0 === 69 || c0 === 85))
+  ) {
+    const ton = validateTonAddress(addr);
+    if (ton.valid && ton.normalized && ton.meta) {
+      return {
+        family: 'ton',
+        normalized: ton.normalized,
+        ambiguous: false,
+        possibleFamilies: ['ton'],
+        tonFormat: ton.meta.format,
+      };
+    }
+  }
+
+  // 6. Tron (Base58Check 'T...' or 42-char '41...' hex)
+  if (c0 === 84 || (len === 42 && c0 === 52 && c1 === 49)) {
+    const tron = validateTronAddress(addr);
+    if (tron.valid && tron.normalized && tron.meta) {
+      return {
+        family: 'tron',
+        normalized: tron.normalized,
+        ambiguous: false,
+        possibleFamilies: ['tron'],
+        tronFormat: tron.meta.format,
+      };
+    }
+  }
+
+  // 7. Bitcoin (Base58Check '1...'/'3...' or BIP-173/350 Bech32/Bech32m 'bc1...'/'BC1...')
+  if (
+    c0 === 49 ||
+    c0 === 51 ||
+    (len >= 8 && (c0 | 32) === 98 && (c1 | 32) === 99 && addr.charCodeAt(2) === 49)
+  ) {
+    const btc = validateBitcoinAddress(addr);
+    if (btc.valid && btc.normalized && btc.meta) {
+      return {
+        family: 'btc',
+        normalized: btc.normalized,
+        ambiguous: false,
+        possibleFamilies: ['btc'],
+        bitcoinType: btc.meta.type,
+      };
+    }
+  }
+
+  // 8. Cosmos Bech32 (single or comma-separated multi-chain Cosmos addresses)
   const cosmos = validateCosmosAddressList(addr);
   if (cosmos.valid && cosmos.normalized && cosmos.meta) {
     return {
@@ -939,42 +1131,6 @@ export function detectAddress(
       possibleFamilies: ['cosmos'],
       cosmosChain: cosmos.meta.chains[0],
       cosmosChains: cosmos.meta.chains,
-    };
-  }
-
-  // 6. Tron (Base58Check 0x41 or 42-char 41... hex)
-  const tron = validateTronAddress(addr);
-  if (tron.valid && tron.normalized && tron.meta) {
-    return {
-      family: 'tron',
-      normalized: tron.normalized,
-      ambiguous: false,
-      possibleFamilies: ['tron'],
-      tronFormat: tron.meta.format,
-    };
-  }
-
-  // 7. TON (CRC16-XMODEM mainnet friendly Base64/Base64URL or raw -1:/0:)
-  const ton = validateTonAddress(addr);
-  if (ton.valid && ton.normalized && ton.meta) {
-    return {
-      family: 'ton',
-      normalized: ton.normalized,
-      ambiguous: false,
-      possibleFamilies: ['ton'],
-      tonFormat: ton.meta.format,
-    };
-  }
-
-  // 8. Bitcoin (Base58Check 0x00/0x05 or BIP-173/350 Bech32/Bech32m bc1q/bc1p)
-  const btc = validateBitcoinAddress(addr);
-  if (btc.valid && btc.normalized && btc.meta) {
-    return {
-      family: 'btc',
-      normalized: btc.normalized,
-      ambiguous: false,
-      possibleFamilies: ['btc'],
-      bitcoinType: btc.meta.type,
     };
   }
 

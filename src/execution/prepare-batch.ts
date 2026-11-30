@@ -72,11 +72,15 @@ export interface PrepareBatchResponse {
 }
 
 function round2(n: number): number {
-  return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 100) / 100;
+  return v === 0 ? 0 : v;
 }
 
 function round4(n: number): number {
-  return Number.isFinite(n) ? Number(n.toFixed(4)) : 0;
+  if (!Number.isFinite(n)) return 0;
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
 }
 
 function isDefiEvmAsset(asset: ScannedAsset): boolean {
@@ -155,6 +159,94 @@ export async function prepareBatchExecutions(
     )
   );
 
+  // Request-scoped memoization shared between `preflightDefiAsset` and `prepareRealExecution`
+  // so multiple DeFi assets on the same lending pool don't re-query Aave/Compound RPCs redundantly.
+  const aaveSafetyMemo = new Map<string, Promise<AaveAccountSafety>>();
+  const memoizedAaveSafety = (
+    chain: EvmChainId,
+    addr: string,
+    poolAddress?: string
+  ): Promise<AaveAccountSafety> => {
+    const key = `${chain}:${addr.toLowerCase()}:${(poolAddress ?? '').toLowerCase()}`;
+    let p = aaveSafetyMemo.get(key);
+    if (!p) {
+      p = checkAaveV3AccountSafety(chain, addr, poolAddress);
+      aaveSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+  const compoundSafetyMemo = new Map<string, Promise<CompoundAccountSafety>>();
+  const memoizedCompoundSafety = (pArgs: {
+    chain: EvmChainId;
+    userAddress: string;
+    protocolId: 'compound_v3' | 'compound_v2';
+    targetAddress: string;
+  }): Promise<CompoundAccountSafety> => {
+    const key = `${pArgs.chain}:${pArgs.protocolId}:${pArgs.userAddress.toLowerCase()}:${pArgs.targetAddress.toLowerCase()}`;
+    let p = compoundSafetyMemo.get(key);
+    if (!p) {
+      p = checkCompoundAccountSafety(pArgs);
+      compoundSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+
+  const isAssetShortCircuited = (asset: ScannedAsset): boolean =>
+    asset?.action === 'SKIP_HONEYPOT' ||
+    asset?.action === 'SKIP_UNPRICED' ||
+    asset?.action === 'SKIP_GAS_NEGATIVE' ||
+    asset?.action === 'SKIP_NEGATIVE_ROI' ||
+    (asset?.defiExitPlan?.preflightStatus === 'blocked' &&
+      !(isLiquidReceiptToken(String(asset?.symbol || ''), asset.address) && asset.defiExitPlan.cooldownDetected));
+
+  // Start DeFi preflight immediately in parallel with native gas balance fetching
+  // (DeFi preflight does not depend on nativeBalancesByChain, removing it from the critical path).
+  const preflightPromises = new Array<Promise<DefiPreflightResult | undefined> | undefined>(
+    clampedAssets.length
+  );
+  if (includePreflight) {
+    const defiIndices: number[] = [];
+    for (let i = 0; i < clampedAssets.length; i += 1) {
+      if (!isAssetShortCircuited(clampedAssets[i]) && isDefiEvmAsset(clampedAssets[i])) {
+        defiIndices.push(i);
+      }
+    }
+    if (defiIndices.length > 0) {
+      const preflightLimit = Math.min(concurrency, defiIndices.length);
+      let pfCursor = 0;
+      const resolvers = new Array<(val: DefiPreflightResult | undefined) => void>(clampedAssets.length);
+      for (const idx of defiIndices) {
+        preflightPromises[idx] = new Promise<DefiPreflightResult | undefined>((resolve) => {
+          resolvers[idx] = resolve;
+        });
+      }
+      const runPreflightWorker = async () => {
+        while (pfCursor < defiIndices.length) {
+          const idx = defiIndices[pfCursor++];
+          try {
+            const val = await preflightFn({
+              asset: clampedAssets[idx],
+              walletAddress: userAddress,
+              outputAsset,
+              ...(!params.preflightAssetFn
+                ? {
+                    aaveSafetyCheckFn: memoizedAaveSafety,
+                    compoundSafetyCheckFn: memoizedCompoundSafety,
+                  }
+                : {}),
+            });
+            resolvers[idx](val);
+          } catch {
+            resolvers[idx](undefined);
+          }
+        }
+      };
+      for (let w = 0; w < preflightLimit; w += 1) {
+        void runPreflightWorker();
+      }
+    }
+  }
+
   // Fetch live native balances across unique EVM chains once in parallel (~80ms)
   // so route auctions disqualify routes whose msg.value (e.g. deBridge 0.5 POL fixFee) exceeds balance
   // and the UI can flag zero-gas chains BEFORE opening the user's wallet.
@@ -199,42 +291,10 @@ export async function prepareBatchExecutions(
         }
       : undefined);
 
-  // Request-scoped memoization shared between `preflightDefiAsset` and `prepareRealExecution`
-  // so multiple DeFi assets on the same lending pool don't re-query Aave/Compound RPCs redundantly.
-  const aaveSafetyMemo = new Map<string, Promise<AaveAccountSafety>>();
-  const memoizedAaveSafety = (
-    chain: EvmChainId,
-    addr: string,
-    poolAddress?: string
-  ): Promise<AaveAccountSafety> => {
-    const key = `${chain}:${addr.toLowerCase()}:${(poolAddress ?? '').toLowerCase()}`;
-    let p = aaveSafetyMemo.get(key);
-    if (!p) {
-      p = checkAaveV3AccountSafety(chain, addr, poolAddress);
-      aaveSafetyMemo.set(key, p);
-    }
-    return p;
-  };
-  const compoundSafetyMemo = new Map<string, Promise<CompoundAccountSafety>>();
-  const memoizedCompoundSafety = (pArgs: {
-    chain: EvmChainId;
-    userAddress: string;
-    protocolId: 'compound_v3' | 'compound_v2';
-    targetAddress: string;
-  }): Promise<CompoundAccountSafety> => {
-    const key = `${pArgs.chain}:${pArgs.protocolId}:${pArgs.userAddress.toLowerCase()}:${pArgs.targetAddress.toLowerCase()}`;
-    let p = compoundSafetyMemo.get(key);
-    if (!p) {
-      p = checkCompoundAccountSafety(pArgs);
-      compoundSafetyMemo.set(key, p);
-    }
-    return p;
-  };
-
   const items = await mapWithConcurrency(
     clampedAssets,
     concurrency,
-    async (asset): Promise<PrepareBatchItemResult> => {
+    async (asset, idx): Promise<PrepareBatchItemResult> => {
       const assetId = typeof asset?.id === 'string' ? asset.id : 'unknown';
       const chain = typeof asset?.chain === 'string' ? asset.chain : 'unknown';
       const symbol = typeof asset?.symbol === 'string' ? asset.symbol : 'UNKNOWN';
@@ -269,10 +329,10 @@ export async function prepareBatchExecutions(
         };
       }
 
-      const shouldPreflight = includePreflight && isDefiEvmAsset(asset);
       const chainNativeBal = Object.hasOwn(EVM_CHAINS, chain)
         ? nativeBalancesByChain[chain as EvmChainId]
         : undefined;
+      const pfPromise = preflightPromises[idx];
 
       const [prepSettled, preflightSettled] = await Promise.allSettled([
         prepareFn({
@@ -297,19 +357,7 @@ export async function prepareBatchExecutions(
             ...(defaultSimulateTxFn ? { simulateTxFn: defaultSimulateTxFn } : {}),
           },
         }),
-        shouldPreflight
-          ? preflightFn({
-              asset,
-              walletAddress: userAddress,
-              outputAsset,
-              ...(!params.preflightAssetFn
-                ? {
-                    aaveSafetyCheckFn: memoizedAaveSafety,
-                    compoundSafetyCheckFn: memoizedCompoundSafety,
-                  }
-                : {}),
-            })
-          : Promise.resolve(undefined),
+        pfPromise ?? Promise.resolve(undefined),
       ]);
 
       const preflight =

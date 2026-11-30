@@ -672,7 +672,12 @@ contract TurgaliumFlashUnwind {
         bool[] memory repayFullFlags = new bool[](n);
 
         for (uint256 i = 0; i < n; i++) {
-            if (p.debtAssets[i] == address(0)) revert InvalidAddress();
+            address dAsset = p.debtAssets[i];
+            if (dAsset == address(0)) revert InvalidAddress();
+            for (uint256 j = 0; j < i; ) {
+                if (p.debtAssets[j] == dAsset) revert InvalidInput(2);
+                unchecked { ++j; }
+            }
             if (p.interestRateModes[i] != 1 && p.interestRateModes[i] != 2) {
                 revert InvalidInput(3);
             }
@@ -680,7 +685,7 @@ contract TurgaliumFlashUnwind {
             flashAmounts[i] = _resolveAaveFlashDebt(
                 pool,
                 false,
-                p.debtAssets[i],
+                dAsset,
                 p.debtAmounts[i],
                 p.interestRateModes[i],
                 msg.sender
@@ -1070,8 +1075,12 @@ contract TurgaliumFlashUnwind {
                 ctx.protocolData,
                 (IMorphoBlue.MarketParams, bool)
             );
-            if (mp.loanToken != debtAsset) revert InvalidInput(4);
-            if (ctx.collaterals.length != 1 || ctx.collaterals[0].asset != mp.collateralToken) {
+            if (
+                mp.loanToken != debtAsset ||
+                mp.collateralToken == address(0) ||
+                ctx.collaterals.length != 1 ||
+                ctx.collaterals[0].asset != mp.collateralToken
+            ) {
                 revert InvalidInput(4);
             }
 
