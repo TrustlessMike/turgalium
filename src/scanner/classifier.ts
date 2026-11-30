@@ -1183,13 +1183,21 @@ export async function scanLiveWallet(
               .join(' + ') + ' borrowed'
           : undefined;
 
+      const isRewardsOnly = pos.supplyTokens.length === 0 && pos.rewardTokens.length > 0;
+      const isProxyOwned = Boolean(pos.adapterId && /proxy/i.test(pos.adapterId));
+      const resolvedPositionType = isRewardsOnly
+        ? 'Rewards'
+        : isProxyOwned
+        ? `Proxy ${pos.positionType}`
+        : pos.positionType;
+
       rawAssets.push({
         chain: pos.chain,
         address: pos.poolAddress,
         symbol: primary.symbol,
         name: pos.description
           ? `${pos.protocolName} · ${pos.description}`
-          : `${pos.protocolName} ${pos.positionType} (${primary.symbol})`,
+          : `${pos.protocolName} ${resolvedPositionType} (${primary.symbol})`,
         decimals,
         kind: 'defi_position',
         protocol: pos.protocolName,
@@ -1203,7 +1211,7 @@ export async function scanLiveWallet(
         priceUsd: effectivePriceUsd,
         liquidityUsd: 1_000_000,
         dexLiquidityVerified: true,
-        defiPositionType: pos.positionType,
+        defiPositionType: resolvedPositionType,
         defiDebtUsd: pos.debtUsdValue > 0 ? pos.debtUsdValue : undefined,
         defiHealthFactor: pos.healthRate,
         defiUnlockAt: pos.unlockAt,

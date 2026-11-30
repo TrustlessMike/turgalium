@@ -9,10 +9,13 @@ import { SlidingWindowRateLimiter } from '../src/server/rate-limit.js';
 import { detectAddress } from '../src/scanner/address.js';
 import { computeRelayerBreakEven } from '../src/scanner/roi.js';
 import { selectBestGasRefuelQuote } from '../src/execution/gas-refuel.js';
+import { prepareBatchExecutions } from '../src/execution/prepare-batch.js';
 import {
   runLiveParallelRouteAuction,
   validateRouterCallTarget,
 } from '../src/execution/route-auction.js';
+import { prepareRealExecution } from '../src/execution/tx-builder.js';
+import { identifyProtocolExtractorId, resolveDefiExitPlan } from '../src/defi/extractors.js';
 import {
   decodeMulticall3Aggregate3,
   encodeMulticall3Aggregate3,
@@ -379,4 +382,142 @@ test('Perf & Hardening regressions: CE-04, CE-05, CE-07, BUG-TS16, and RPC hedge
   });
   assert.equal(auctionWithApprove.winner.provider, 'relay');
   assert.equal(simCalledOnUnapproved, 0, 'Must skip eth_call simulation when prior approve step exists');
+
+  // 11. Proxy-owned Aave positions (aave3_proxy_lending / aave2_proxy_lending), unclaimed rewards-only
+  //     entries, and Comptroller-indexed Venus entries must route to external_protocol (blocked) instead
+  //     of generating reverting EOA Pool.withdraw() / cToken.redeem() calldata.
+  const proxyOpAave = {
+    id: 'op_aave3_proxy',
+    chain: 'optimism' as const,
+    chainName: 'Optimism',
+    address: '0x794a61358d6845594f94dc1db02a252b5b4814ad',
+    symbol: 'USDCBridged',
+    name: 'Aave V3 Proxy Lending (USDCBridged)',
+    decimals: 6,
+    kind: 'defi_position' as const,
+    protocol: 'Aave V3',
+    protocolAddress: '0x794a61358d6845594f94dc1db02a252b5b4814ad',
+    underlyingSymbol: 'USDCBridged',
+    underlyingAddress: '0x7f5c764cbc14f9669b88837ca1490cca17c31607',
+    rawBalance: '716905',
+    uiBalance: 0.7169,
+    priceUsd: 1,
+    grossUsd: 0.72,
+    liquidityUsd: 1_000_000,
+    estimatedGasUsd: 0.01,
+    batchedGasUsd: 0.01,
+    estimatedSlippageUsd: 0,
+    netUsdcSingle: 0.71,
+    netUsdcBatched: 0.71,
+    action: 'WITHDRAW_AND_BRIDGE' as const,
+    actionReason: 'test',
+    selectedByDefault: false,
+    honeypotSafe: true,
+    eip2612Supported: false,
+    permit2Approved: false,
+    defiPositionType: 'Proxy Lending',
+  };
+  assert.equal(identifyProtocolExtractorId(proxyOpAave), 'external_protocol');
+  const proxyPlan = resolveDefiExitPlan({ asset: proxyOpAave, outputAsset: 'USDC' });
+  assert.equal(proxyPlan.preflightStatus, 'blocked');
+  assert.match(proxyPlan.preflightReason, /smart proxy/i);
+
+  const rewardsPolyAave = {
+    ...proxyOpAave,
+    id: 'poly_aave3_rewards',
+    chain: 'polygon' as const,
+    chainName: 'Polygon',
+    symbol: 'LDO',
+    defiPositionType: 'Rewards',
+  };
+  assert.equal(identifyProtocolExtractorId(rewardsPolyAave), 'external_protocol');
+  const rewardsPlan = resolveDefiExitPlan({ asset: rewardsPolyAave, outputAsset: 'USDC' });
+  assert.equal(rewardsPlan.preflightStatus, 'blocked');
+  assert.match(rewardsPlan.preflightReason, /Unclaimed.*rewards/i);
+
+  const venusComptroller = {
+    ...proxyOpAave,
+    id: 'bnb_venus_comptroller',
+    chain: 'bnb' as const,
+    chainName: 'BNB Chain',
+    address: '0xfd36e2c2a6789db23113685031d7f16329158384',
+    protocol: 'Venus',
+    protocolAddress: '0xfd36e2c2a6789db23113685031d7f16329158384',
+    symbol: 'XVS',
+    defiPositionType: 'Lending',
+    defiDebtUsd: 0.07,
+    defiHealthFactor: 0.89,
+  };
+  assert.equal(identifyProtocolExtractorId(venusComptroller), 'external_protocol');
+  const venusPlan = resolveDefiExitPlan({ asset: venusComptroller, outputAsset: 'USDC' });
+  assert.equal(venusPlan.preflightStatus, 'blocked');
+  assert.match(venusPlan.preflightReason, /Active borrow/i);
+
+  // Direct onchain Aave V3 withdrawal must STILL fail closed if eth_call simulation reverts (e.g. 0x2c5211c6)
+  const directAaveAsset = {
+    ...proxyOpAave,
+    defiPositionType: undefined,
+  };
+  await assert.rejects(
+    () =>
+      prepareRealExecution({
+        asset: directAaveAsset,
+        userAddress: validEvm,
+        solanaDestination: validSol,
+        outputAsset: 'USDC',
+        protocolFeeBps: 0,
+        aaveSafetyCheckFn: async () => ({
+          checked: true,
+          hasActiveDebt: false,
+          totalDebtUsd: 0,
+          totalCollateralUsd: 0,
+          healthFactor: 999,
+          currentLiquidationThresholdBps: 8000,
+          safeForMaxWithdraw: true,
+          reason: 'No debt',
+        }),
+        routeAuctionOptions: {
+          simulateTxFn: async () => ({ ok: false, reason: 'execution reverted (0x2c5211c6)' }),
+        },
+      }),
+    /reverted during pre-flight simulation/i
+  );
+
+  // prepareBatchExecutions must fail closed when preflight reports canExecute1Click === false
+  const batchBlocked = await prepareBatchExecutions({
+    assets: [directAaveAsset],
+    userAddress: validEvm,
+    solanaDestination: validSol,
+    includeGasCheck: false,
+    prepareAssetFn: async () => ({
+      assetId: directAaveAsset.id,
+      action: directAaveAsset.action,
+      provider: 'aave_v3',
+      chain: 'optimism',
+      chainId: 10,
+      chainName: 'Optimism',
+      explorerUrl: 'https://optimistic.etherscan.io',
+      estimatedOutput: '0.72 USDC',
+      estimatedSeconds: 10,
+      transactions: [],
+      notes: [],
+    }),
+    preflightAssetFn: async () => ({
+      assetId: directAaveAsset.id,
+      chain: 'optimism',
+      symbol: 'USDCBridged',
+      protocol: 'Aave V3',
+      defiExitPlan: {
+        ...proxyPlan,
+        preflightStatus: 'blocked',
+        preflightReason: 'Aave V3 withdraw reverted onchain (InvalidAmount)',
+      },
+      simulatedCalls: [],
+      canExecute1Click: false,
+      blockNumber: 1,
+    }),
+  });
+  assert.equal(batchBlocked.readyCount, 0);
+  assert.equal(batchBlocked.failedCount, 1);
+  assert.match(batchBlocked.items[0].error || '', /InvalidAmount/i);
 });
