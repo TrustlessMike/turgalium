@@ -2226,6 +2226,19 @@ export async function runLiveParallelRouteAuction(
     }
   };
 
+  // Helper: any prior ERC-20 approve step (stepId "approve" from Relay/LI.FI, "approve_*" from
+  // Mayan/deBridge, or raw ERC-20 approve(address,uint256) calldata) makes pre-approval eth_call
+  // simulation on the downstream bridge tx always revert with "insufficient allowance".
+  const hasPriorApprovalStep = (txs: AuctionExecutableTx[]): boolean => {
+    for (let i = 0; i < txs.length - 1; i += 1) {
+      const tx = txs[i];
+      if (/^approve(?:_|$)/i.test(tx.stepId || '') || decodeApproveSpender(tx.data) !== null) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // Optional live eth_call simulation gate with automatic runner-up fallback:
   // When no candidate defers an allowance check, fire eth_call simulations in parallel (saves N-1 RTTs
   // when top-ranked routes revert); when deferred approvals exist, resolve lazily in ranked order so
@@ -2235,9 +2248,7 @@ export async function runLiveParallelRouteAuction(
     if (!hasDeferredApprovals) {
       const simResults = await Promise.all(
         validWinners.map(async (candidate) => {
-          const hasPriorApprove = candidate.quote.transactions.some((tx) =>
-            /^approve_/i.test(tx.stepId || '')
-          );
+          const hasPriorApprove = hasPriorApprovalStep(candidate.quote.transactions);
           const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
           if (!bridgeTx || hasPriorApprove) return { ok: true as const };
           try {
@@ -2270,9 +2281,7 @@ export async function runLiveParallelRouteAuction(
       for (let idx = 0; idx < validWinners.length; idx += 1) {
         const candidate = validWinners[idx];
         await materializePendingApproval(candidate);
-        const hasPriorApprove = candidate.quote.transactions.some((tx) =>
-          /^approve_/i.test(tx.stepId || '')
-        );
+        const hasPriorApprove = hasPriorApprovalStep(candidate.quote.transactions);
         const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
         if (!bridgeTx || hasPriorApprove) {
           survivingWinners.push(...validWinners.slice(idx));

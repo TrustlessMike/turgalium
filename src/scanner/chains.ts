@@ -442,7 +442,7 @@ export const EVM_CHAINS: Record<EvmChainId, ChainConfig> = {
     rpcUrl: process.env.ETH_RPC_URL ?? 'https://ethereum-rpc.publicnode.com',
     rpcUrls: buildRpcUrls(process.env.ETH_RPC_URL, [
       'https://ethereum-rpc.publicnode.com',
-      'https://eth.drpc.org',
+      'https://rpc.flashbots.net/fast',
       'https://1rpc.io/eth',
     ]),
     explorerUrl: 'https://etherscan.io',
@@ -934,7 +934,6 @@ export const EVM_CHAINS: Record<EvmChainId, ChainConfig> = {
     rpcUrls: buildRpcUrls(process.env.GNOSIS_RPC_URL, [
       'https://gnosis-rpc.publicnode.com',
       'https://gnosis.drpc.org',
-      'https://1rpc.io/gnosis',
       'https://rpc.gnosischain.com',
     ]),
     explorerUrl: 'https://gnosisscan.io',

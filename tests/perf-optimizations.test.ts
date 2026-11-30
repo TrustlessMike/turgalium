@@ -9,7 +9,10 @@ import { SlidingWindowRateLimiter } from '../src/server/rate-limit.js';
 import { detectAddress } from '../src/scanner/address.js';
 import { computeRelayerBreakEven } from '../src/scanner/roi.js';
 import { selectBestGasRefuelQuote } from '../src/execution/gas-refuel.js';
-import { validateRouterCallTarget } from '../src/execution/route-auction.js';
+import {
+  runLiveParallelRouteAuction,
+  validateRouterCallTarget,
+} from '../src/execution/route-auction.js';
 import {
   decodeMulticall3Aggregate3,
   encodeMulticall3Aggregate3,
@@ -286,4 +289,94 @@ test('Perf & Hardening regressions: CE-04, CE-05, CE-07, BUG-TS16, and RPC hedge
     tokenAddresses: [eip55Usdc],
   });
   assert.equal(tokenSpoof.valid, false, 'Lowercase to must be blocked when matching EIP-55 tokenAddress');
+
+  // 10. Relay/LI.FI ERC-20 quotes with stepId "approve" (no underscore) must NOT be falsely rejected
+  //     by pre-approval eth_call simulation of the downstream deposit tx.
+  let simCalledOnUnapproved = 0;
+  const auctionWithApprove = await runLiveParallelRouteAuction({
+    asset: {
+      id: 'gnosis_usdc',
+      chain: 'gnosis',
+      chainName: 'Gnosis',
+      address: '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83',
+      symbol: 'USDC',
+      name: 'USD Coin on xDai',
+      decimals: 6,
+      kind: 'erc20',
+      rawBalance: '200000',
+      uiBalance: 0.2,
+      priceUsd: 1,
+      grossUsd: 0.2,
+      liquidityUsd: 1_000_000,
+      estimatedGasUsd: 0,
+      batchedGasUsd: 0,
+      estimatedSlippageUsd: 0,
+      netUsdcSingle: 0.2,
+      netUsdcBatched: 0.2,
+      action: 'SELL_AND_BRIDGE',
+      actionReason: 'test',
+      selectedByDefault: true,
+      honeypotSafe: true,
+      eip2612Supported: false,
+      permit2Approved: false,
+    },
+    userAddress: validEvm,
+    solanaDestination: validSol,
+    outputAsset: 'USDC',
+    feeConfig: {
+      feeBps: 0,
+      feePercent: 0,
+      minFeeBps: 0,
+      maxFeeBps: 1000,
+      feeRecipientEvm: null,
+      feeRecipientSol: null,
+      feeDestinationType: 'contract',
+      treasuryConfigured: false,
+    },
+    allowHighCost: true,
+    simulateTxFn: async () => {
+      simCalledOnUnapproved += 1;
+      return { ok: false, reason: 'ERC20: transfer amount exceeds allowance' };
+    },
+    providers: {
+      relay: async () => ({
+        provider: 'relay',
+        estimatedOutput: '0.19 USDC',
+        quotedOutUsd: 0.19,
+        estimatedGasUsd: 0.001,
+        estimatedSeconds: 5,
+        transactions: [
+          {
+            stepId: 'approve',
+            label: 'Approve USDC',
+            description: 'ERC-20 approve',
+            chain: 'gnosis',
+            chainId: 100,
+            chainName: 'Gnosis',
+            explorerUrl: 'https://gnosisscan.io',
+            from: validEvm,
+            to: '0xDDAfbb505ad214D7b80b1f830fcCc89B60fb7A83',
+            data: '0x095ea7b3000000000000000000000000f70da97812cb96acdf810712aa562db8dfa3dbef0000000000000000000000000000000000000000000000000000000000030d40',
+            value: '0x0',
+          },
+          {
+            stepId: 'deposit',
+            label: 'Bridge USDC',
+            description: 'Relay deposit',
+            chain: 'gnosis',
+            chainId: 100,
+            chainName: 'Gnosis',
+            explorerUrl: 'https://gnosisscan.io',
+            from: validEvm,
+            to: '0xf70da97812cb96acdf810712aa562db8dfa3dbef',
+            data: '0x12345678',
+            value: '0x0',
+          },
+        ],
+        notes: [],
+      }),
+    },
+  });
+  assert.equal(auctionWithApprove.winner.provider, 'relay');
+  assert.equal(simCalledOnUnapproved, 0, 'Must skip eth_call simulation when prior approve step exists');
 });
