@@ -1,0 +1,260 @@
+{
+  "version": 1,
+  "recordedAt": "2026-11-29T16:07:41.006Z",
+  "gitSha": "aea65a8",
+  "nodeVersion": "v26.11.1",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpuModel": "Apple M5 Pro",
+  "cpuCount": 18,
+  "benchmarks": {
+    "multicall3_encode_100": {
+      "name": "multicall3_encode_100",
+      "category": "abi",
+      "unit": "100-call encode",
+      "iterations": 300,
+      "totalMs": 13.334,
+      "meanMs": 0.0444,
+      "medianMs": 0.0369,
+      "p95Ms": 0.0563,
+      "opsPerSec": 22499.6
+    },
+    "multicall3_decode_100": {
+      "name": "multicall3_decode_100",
+      "category": "abi",
+      "unit": "100-call decode",
+      "iterations": 300,
+      "totalMs": 12.585,
+      "meanMs": 0.042,
+      "medianMs": 0.0411,
+      "p95Ms": 0.0455,
+      "opsPerSec": 23837.4
+    },
+    "format_units_10k": {
+      "name": "format_units_10k",
+      "category": "abi",
+      "unit": "10k formatUnits",
+      "iterations": 30,
+      "totalMs": 15.131,
+      "meanMs": 0.5044,
+      "medianMs": 0.496,
+      "p95Ms": 0.552,
+      "opsPerSec": 19826842.9
+    },
+    "address_detect_mixed": {
+      "name": "address_detect_mixed",
+      "category": "address",
+      "unit": "1,100 detectAddress calls",
+      "iterations": 20,
+      "totalMs": 39.256,
+      "meanMs": 1.9628,
+      "medianMs": 1.948,
+      "p95Ms": 2.1753,
+      "opsPerSec": 560426.9
+    },
+    "address_eip55_checksum": {
+      "name": "address_eip55_checksum",
+      "category": "address",
+      "unit": "200 distinct EIP-55 checksums",
+      "iterations": 40,
+      "totalMs": 32.227,
+      "meanMs": 0.8057,
+      "medianMs": 0.7927,
+      "p95Ms": 0.8858,
+      "opsPerSec": 248241.7
+    },
+    "address_base58check_roundtrip": {
+      "name": "address_base58check_roundtrip",
+      "category": "address",
+      "unit": "200 encode+decode Base58Check",
+      "iterations": 25,
+      "totalMs": 22.547,
+      "meanMs": 0.9019,
+      "medianMs": 0.7598,
+      "p95Ms": 1.5692,
+      "opsPerSec": 221756.1
+    },
+    "address_bech32_decode": {
+      "name": "address_bech32_decode",
+      "category": "address",
+      "unit": "600 decodeBech32Strict",
+      "iterations": 40,
+      "totalMs": 16.164,
+      "meanMs": 0.4041,
+      "medianMs": 0.4033,
+      "p95Ms": 0.4639,
+      "opsPerSec": 1484781.2
+    },
+    "address_crc16_xmodem": {
+      "name": "address_crc16_xmodem",
+      "category": "address",
+      "unit": "10k crc16Xmodem (34B)",
+      "iterations": 40,
+      "totalMs": 62.485,
+      "meanMs": 1.5621,
+      "medianMs": 1.573,
+      "p95Ms": 1.6164,
+      "opsPerSec": 6401528.1
+    },
+    "roi_chain_batch_60_dust": {
+      "name": "roi_chain_batch_60_dust",
+      "category": "roi",
+      "unit": "60-asset chain batch ROI",
+      "iterations": 100,
+      "totalMs": 27.641,
+      "meanMs": 0.2764,
+      "medianMs": 0.2683,
+      "p95Ms": 0.3335,
+      "opsPerSec": 3617.9
+    },
+    "roi_report_120_assets": {
+      "name": "roi_report_120_assets",
+      "category": "roi",
+      "unit": "120-asset 6-chain report ROI",
+      "iterations": 50,
+      "totalMs": 22.101,
+      "meanMs": 0.442,
+      "medianMs": 0.43,
+      "p95Ms": 0.5314,
+      "opsPerSec": 2262.3
+    },
+    "cache_bounded_ttl_5k": {
+      "name": "cache_bounded_ttl_5k",
+      "category": "server",
+      "unit": "5k set+get @ maxEntries=1000",
+      "iterations": 20,
+      "totalMs": 243.757,
+      "meanMs": 12.1879,
+      "medianMs": 12.1375,
+      "p95Ms": 12.612,
+      "opsPerSec": 410243.9
+    },
+    "rate_limiter_20k": {
+      "name": "rate_limiter_20k",
+      "category": "server",
+      "unit": "20k sliding-window consume ops",
+      "iterations": 20,
+      "totalMs": 138.137,
+      "meanMs": 6.9069,
+      "medianMs": 6.1781,
+      "p95Ms": 14.6833,
+      "opsPerSec": 2895671.7
+    },
+    "rpc_scan_10chains_healthy": {
+      "name": "rpc_scan_10chains_healthy",
+      "category": "rpc",
+      "unit": "10-chain parallel scan (50 tokens/chain)",
+      "iterations": 10,
+      "totalMs": 8.29,
+      "meanMs": 0.829,
+      "medianMs": 0.8171,
+      "p95Ms": 1.0159,
+      "opsPerSec": 1206.3
+    },
+    "rpc_scan_10chains_degraded_primary": {
+      "name": "rpc_scan_10chains_degraded_primary",
+      "category": "rpc",
+      "unit": "10-chain scan w/ 900ms slow primary + 15ms backup",
+      "iterations": 3,
+      "totalMs": 2707.825,
+      "meanMs": 902.6082,
+      "medianMs": 902.3342,
+      "p95Ms": 903.2923,
+      "opsPerSec": 1.1
+    },
+    "prices_100keys_cold": {
+      "name": "prices_100keys_cold",
+      "category": "prices",
+      "unit": "100-key cold DeFiLlama fetch (15ms/req)",
+      "iterations": 5,
+      "totalMs": 86.329,
+      "meanMs": 17.2659,
+      "medianMs": 17.2597,
+      "p95Ms": 17.34,
+      "opsPerSec": 57.9,
+      "meta": {
+        "httpRequestsPerCall": 4
+      }
+    },
+    "prices_100keys_warm": {
+      "name": "prices_100keys_warm",
+      "category": "prices",
+      "unit": "100-key warm cache lookup x 50",
+      "iterations": 20,
+      "totalMs": 5.702,
+      "meanMs": 0.2851,
+      "medianMs": 0.2635,
+      "p95Ms": 0.5367,
+      "opsPerSec": 175384.8
+    },
+    "route_auction_4providers_sim": {
+      "name": "route_auction_4providers_sim",
+      "category": "auction",
+      "unit": "4-provider auction + 35ms sim/candidate",
+      "iterations": 5,
+      "totalMs": 851.529,
+      "meanMs": 170.3057,
+      "medianMs": 170.6977,
+      "p95Ms": 171.6785,
+      "opsPerSec": 5.9
+    },
+    "route_auction_validation_hot": {
+      "name": "route_auction_validation_hot",
+      "category": "auction",
+      "unit": "5k validateQuoteTransactions + slippage",
+      "iterations": 30,
+      "totalMs": 74.764,
+      "meanMs": 2.4921,
+      "medianMs": 2.5166,
+      "p95Ms": 2.6469,
+      "opsPerSec": 2006310.9
+    },
+    "gas_refuel_auction_8candidates": {
+      "name": "gas_refuel_auction_8candidates",
+      "category": "auction",
+      "unit": "8-candidate parallel Gas Unifier auction",
+      "iterations": 10,
+      "totalMs": 171.096,
+      "meanMs": 17.1096,
+      "medianMs": 17.1052,
+      "p95Ms": 17.1492,
+      "opsPerSec": 58.4
+    },
+    "prepare_batch_12assets_4defi": {
+      "name": "prepare_batch_12assets_4defi",
+      "category": "execution",
+      "unit": "12-asset prepareBatch (4 DeFi + gas check)",
+      "iterations": 5,
+      "totalMs": 501.302,
+      "meanMs": 100.2604,
+      "medianMs": 100.5959,
+      "p95Ms": 101.3972,
+      "opsPerSec": 10
+    },
+    "server_http_health_50": {
+      "name": "server_http_health_50",
+      "category": "server",
+      "unit": "50 sequential GET /api/health",
+      "iterations": 5,
+      "totalMs": 34.028,
+      "meanMs": 6.8056,
+      "medianMs": 7.1878,
+      "p95Ms": 8.7932,
+      "opsPerSec": 7346.9,
+      "meta": {
+        "serverStartMs": 2.55
+      }
+    },
+    "server_http_hydrate": {
+      "name": "server_http_hydrate",
+      "category": "server",
+      "unit": "POST /api/workspace/hydrate (preset)",
+      "iterations": 10,
+      "totalMs": 15.441,
+      "meanMs": 1.5441,
+      "medianMs": 1.3916,
+      "p95Ms": 2.3808,
+      "opsPerSec": 647.6
+    }
+  }
+}

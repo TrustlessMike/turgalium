@@ -255,18 +255,59 @@ const STABLE_OR_MAJOR_SYMBOLS = new Set<string>([
   'MATIC',
 ]);
 
+const DEAD_BURN_LOWER = DEAD_BURN_ADDRESS.toLowerCase();
+
 function r2(n: number): number {
   if (!Number.isFinite(n)) return 0;
-  return Number(n.toFixed(2));
+  const v = Math.round(n * 100) / 100;
+  return v === 0 ? 0 : v;
 }
 
 function r4(n: number): number {
   if (!Number.isFinite(n)) return 0;
-  return Number(n.toFixed(4));
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
+}
+
+function isHexCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
 }
 
 function isValidEvmAddressFormat(val: string | undefined | null): val is string {
-  return typeof val === 'string' && /^0x[0-9a-fA-F]{40}$/.test(val.trim());
+  if (typeof val !== 'string') return false;
+  let start = 0;
+  let end = val.length;
+  while (start < end && val.charCodeAt(start) <= 32) start += 1;
+  while (end > start && val.charCodeAt(end - 1) <= 32) end -= 1;
+  if (end - start !== 42) return false;
+  if (val.charCodeAt(start) !== 48 || val.charCodeAt(start + 1) !== 120) return false;
+  for (let i = start + 2; i < end; i += 1) {
+    if (!isHexCode(val.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function isValidHexCalldata(s: string): boolean {
+  const len = s.length;
+  if (len < 10 || (len & 1) !== 0) return false;
+  if (s.charCodeAt(0) !== 48 || s.charCodeAt(1) !== 120) return false;
+  for (let i = 2; i < len; i += 1) {
+    if (!isHexCode(s.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function evmAddrEquals(a: string, b: string): boolean {
+  if (a.length !== 42 || b.length !== 42) return false;
+  for (let i = 2; i < 42; i += 1) {
+    let ca = a.charCodeAt(i);
+    let cb = b.charCodeAt(i);
+    if (ca === cb) continue;
+    if (ca >= 65 && ca <= 90) ca += 32;
+    if (cb >= 65 && cb <= 90) cb += 32;
+    if (ca !== cb) return false;
+  }
+  return true;
 }
 
 function toHexWei(val: string | number | bigint | undefined): string {
@@ -297,9 +338,25 @@ function encodeErc20Transfer(to: string, amount: bigint): string {
 }
 
 function decodeApproveSpender(data: string): string | null {
-  const clean = data.trim().toLowerCase();
-  if (!clean.startsWith('0x095ea7b3') || clean.length < 138) return null;
-  const spender = `0x${clean.slice(34, 74)}`;
+  if (!data || data.length < 138) return null;
+  const clean = data.charCodeAt(0) === 48 ? data : data.trim();
+  if (clean.length < 138) return null;
+  // Fast case-insensitive check for selector `0x095ea7b3` without lowercasing entire calldata
+  if (
+    clean.charCodeAt(0) !== 48 ||
+    (clean.charCodeAt(1) | 32) !== 120 ||
+    clean.charCodeAt(2) !== 48 ||
+    clean.charCodeAt(3) !== 57 ||
+    clean.charCodeAt(4) !== 53 ||
+    (clean.charCodeAt(5) | 32) !== 101 ||
+    (clean.charCodeAt(6) | 32) !== 97 ||
+    clean.charCodeAt(7) !== 55 ||
+    (clean.charCodeAt(8) | 32) !== 98 ||
+    clean.charCodeAt(9) !== 51
+  ) {
+    return null;
+  }
+  const spender = `0x${clean.slice(34, 74).toLowerCase()}`;
   return isValidEvmAddressFormat(spender) ? spender : null;
 }
 
@@ -422,21 +479,29 @@ export function validateRouterCallTarget(params: {
   if (!isValidEvmAddressFormat(to)) {
     return { valid: false, reason: 'Invalid router target: expected 20-byte 0x EVM address.' };
   }
-  const targetLower = to.trim().toLowerCase();
+  const cleanTo = to.length === 42 && to.charCodeAt(0) === 48 ? to : to.trim();
 
-  if (targetLower === ZERO_ADDRESS) {
+  if (evmAddrEquals(cleanTo, ZERO_ADDRESS)) {
     return { valid: false, reason: 'Blocked router target: zero address is forbidden.' };
   }
-  if (targetLower === DEAD_BURN_ADDRESS.toLowerCase()) {
+  if (evmAddrEquals(cleanTo, DEAD_BURN_LOWER)) {
     return { valid: false, reason: 'Blocked router target: dead burn address is forbidden.' };
   }
-  if (isValidEvmAddressFormat(userAddress) && targetLower === userAddress.trim().toLowerCase()) {
-    return { valid: false, reason: 'Blocked router target: spoofed user self-address is forbidden.' };
+  if (isValidEvmAddressFormat(userAddress)) {
+    const cleanUser =
+      userAddress.length === 42 && userAddress.charCodeAt(0) === 48
+        ? userAddress
+        : userAddress.trim();
+    if (evmAddrEquals(cleanTo, cleanUser)) {
+      return { valid: false, reason: 'Blocked router target: spoofed user self-address is forbidden.' };
+    }
   }
 
-  for (const tok of tokenAddresses) {
+  for (let i = 0; i < tokenAddresses.length; i += 1) {
+    const tok = tokenAddresses[i];
     if (tok && tok !== 'native' && isValidEvmAddressFormat(tok)) {
-      if (targetLower === tok.trim().toLowerCase()) {
+      const cleanTok = tok.length === 42 && tok.charCodeAt(0) === 48 ? tok : tok.trim();
+      if (evmAddrEquals(cleanTo, cleanTok)) {
         return {
           valid: false,
           reason: `Blocked router target: target matches token contract ${tok} (possible direct transfer spoof).`,
@@ -446,6 +511,7 @@ export function validateRouterCallTarget(params: {
   }
 
   if (allowedTargets) {
+    const targetLower = cleanTo.toLowerCase();
     const allowedNormalized = new Set<string>();
     for (const addr of allowedTargets) {
       if (isValidEvmAddressFormat(addr)) {
@@ -455,7 +521,7 @@ export function validateRouterCallTarget(params: {
     if (allowedNormalized.size > 0 && !allowedNormalized.has(targetLower)) {
       return {
         valid: false,
-        reason: `Blocked router target: ${to.trim()} is not in the canonical router allowlist.`,
+        reason: `Blocked router target: ${cleanTo} is not in the canonical router allowlist.`,
       };
     }
   }
@@ -464,8 +530,9 @@ export function validateRouterCallTarget(params: {
     if (typeof data !== 'string') {
       return { valid: false, reason: 'Blocked router call: missing hex calldata.' };
     }
-    const cleanData = data.trim();
-    if (!/^0x[0-9a-fA-F]{8,}$/.test(cleanData) || (cleanData.length - 2) % 2 !== 0) {
+    const cleanData =
+      data.charCodeAt(0) === 48 && data.charCodeAt(data.length - 1) > 32 ? data : data.trim();
+    if (!isValidHexCalldata(cleanData)) {
       return {
         valid: false,
         reason: 'Blocked router call: calldata must be non-empty valid even-length hex with 4-byte selector.',
@@ -2160,37 +2227,73 @@ export async function runLiveParallelRouteAuction(
   };
 
   // Optional live eth_call simulation gate with automatic runner-up fallback:
-  // Simulate candidates in ranked order and stop immediately once the top-ranked candidate passes
-  // (keeping remaining candidates in `survivingWinners` so runner-up telemetry is preserved without
-  // paying 1–3 extra eth_call round-trips on already-beaten routes).
+  // When no candidate defers an allowance check, fire eth_call simulations in parallel (saves N-1 RTTs
+  // when top-ranked routes revert); when deferred approvals exist, resolve lazily in ranked order so
+  // losing routes don't pay extra allowance RPCs.
   if (simulateTxFn && validWinners.length > 0) {
-    const survivingWinners: typeof validWinners = [];
-    for (let idx = 0; idx < validWinners.length; idx += 1) {
-      const candidate = validWinners[idx];
-      await materializePendingApproval(candidate);
-      const hasPriorApprove = candidate.quote.transactions.some((tx) =>
-        /^approve_/i.test(tx.stepId || '')
+    const hasDeferredApprovals = validWinners.some((c) => Boolean(c.quote.pendingApproval));
+    if (!hasDeferredApprovals) {
+      const simResults = await Promise.all(
+        validWinners.map(async (candidate) => {
+          const hasPriorApprove = candidate.quote.transactions.some((tx) =>
+            /^approve_/i.test(tx.stepId || '')
+          );
+          const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
+          if (!bridgeTx || hasPriorApprove) return { ok: true as const };
+          try {
+            const sim = await simulateTxFn(bridgeTx);
+            if (sim && sim.ok === false) {
+              return {
+                ok: false as const,
+                reason: sim.reason || 'Transaction reverted during eth_call pre-flight simulation.',
+              };
+            }
+          } catch {
+            // Simulation RPC error should not falsely block otherwise valid quotes
+          }
+          return { ok: true as const };
+        })
       );
-      const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
-      if (!bridgeTx || hasPriorApprove) {
+      const survivingWinners: typeof validWinners = [];
+      for (let idx = 0; idx < validWinners.length; idx += 1) {
+        const res = simResults[idx];
+        if (!res.ok) {
+          validWinners[idx].summary.status = 'rejected_simulation';
+          validWinners[idx].summary.reason = res.reason;
+          continue;
+        }
+        survivingWinners.push(validWinners[idx]);
+      }
+      validWinners.splice(0, validWinners.length, ...survivingWinners);
+    } else {
+      const survivingWinners: typeof validWinners = [];
+      for (let idx = 0; idx < validWinners.length; idx += 1) {
+        const candidate = validWinners[idx];
+        await materializePendingApproval(candidate);
+        const hasPriorApprove = candidate.quote.transactions.some((tx) =>
+          /^approve_/i.test(tx.stepId || '')
+        );
+        const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
+        if (!bridgeTx || hasPriorApprove) {
+          survivingWinners.push(...validWinners.slice(idx));
+          break;
+        }
+        try {
+          const sim = await simulateTxFn(bridgeTx);
+          if (sim && sim.ok === false) {
+            candidate.summary.status = 'rejected_simulation';
+            candidate.summary.reason =
+              sim.reason || 'Transaction reverted during eth_call pre-flight simulation.';
+            continue;
+          }
+        } catch {
+          // Simulation RPC error should not falsely block otherwise valid quotes
+        }
         survivingWinners.push(...validWinners.slice(idx));
         break;
       }
-      try {
-        const sim = await simulateTxFn(bridgeTx);
-        if (sim && sim.ok === false) {
-          candidate.summary.status = 'rejected_simulation';
-          candidate.summary.reason =
-            sim.reason || 'Transaction reverted during eth_call pre-flight simulation.';
-          continue;
-        }
-      } catch {
-        // Simulation RPC error should not falsely block otherwise valid quotes
-      }
-      survivingWinners.push(...validWinners.slice(idx));
-      break;
+      validWinners.splice(0, validWinners.length, ...survivingWinners);
     }
-    validWinners.splice(0, validWinners.length, ...survivingWinners);
   } else if (validWinners.length > 0) {
     await materializePendingApproval(validWinners[0]);
   }

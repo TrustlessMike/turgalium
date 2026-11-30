@@ -151,35 +151,56 @@ export async function fetchLiveUsdPricesWithStatus(
   keys: string[],
   opts?: FetchLiveUsdPricesOptions
 ): Promise<LiveUsdPricesResult> {
-  const unique = Array.from(new Set(keys.filter(Boolean)));
   const now = Date.now();
   const refresh = Boolean(opts?.refresh);
   const prices = new Map<string, number>();
-  const toFetch: string[] = [];
-  const waitingKeys: Array<{ key: string; promise: Promise<{ price: number | null; failed: boolean }> }> = [];
   const failedKeys = new Set<string>();
   const usedFallbackKeys = new Set<string>();
   let hadError = false;
 
-  for (const k of unique) {
+  let missedSet: Set<string> | null = null;
+  let toFetch: string[] | null = null;
+  let waitingKeys: Array<{ key: string; promise: Promise<{ price: number | null; failed: boolean }> }> | null = null;
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (!k) continue;
+
     if (!refresh) {
       const cached = priceCache.get(k);
-      if (cached && now - cached.ts < CACHE_TTL_MS) {
+      if (cached !== undefined && now - cached.ts < CACHE_TTL_MS) {
         prices.set(k, cached.price);
         continue;
       }
+    }
+
+    if (missedSet === null) {
+      missedSet = new Set<string>();
+    } else if (missedSet.has(k)) {
+      continue;
+    }
+    missedSet.add(k);
+
+    if (!refresh) {
       const existing = inFlightKeyPrices.get(k);
-      if (existing) {
+      if (existing !== undefined) {
+        if (waitingKeys === null) waitingKeys = [];
         waitingKeys.push({ key: k, promise: existing });
         continue;
       }
     }
+    if (toFetch === null) toFetch = [];
     toFetch.push(k);
+  }
+
+  // Fast path: 100% warm cache hit (zero Set allocations, zero promises, zero fallback scan)
+  if (missedSet === null) {
+    return { prices, hadError, failedKeys, usedFallbackKeys };
   }
 
   const fetchPromises: Array<Promise<void>> = [];
 
-  if (toFetch.length > 0) {
+  if (toFetch !== null && toFetch.length > 0) {
     const chunks: string[][] = [];
     for (let i = 0; i < toFetch.length; i += LLAMA_PRICE_BATCH_SIZE) {
       chunks.push(toFetch.slice(i, i + LLAMA_PRICE_BATCH_SIZE));
@@ -216,12 +237,19 @@ export async function fetchLiveUsdPricesWithStatus(
               coins?: Record<string, { price?: number; confidence?: number }>;
             };
             const coins = json.coins ?? {};
-            const coinsLower = new Map<string, { price?: number; confidence?: number }>(
-              Object.entries(coins).map(([ck, cv]) => [ck.toLowerCase(), cv])
-            );
+            let coinsLower: Map<string, { price?: number; confidence?: number }> | null = null;
             const fetchedTs = Date.now();
             for (const k of chunk) {
-              const entry = coins[k] ?? coinsLower.get(k.toLowerCase());
+              let entry = coins[k];
+              if (entry === undefined) {
+                if (coinsLower === null) {
+                  coinsLower = new Map();
+                  for (const ck of Object.keys(coins)) {
+                    coinsLower.set(ck.toLowerCase(), coins[ck]);
+                  }
+                }
+                entry = coinsLower.get(k.toLowerCase()) as { price?: number; confidence?: number };
+              }
               if (entry && typeof entry.price === 'number' && Number.isFinite(entry.price) && entry.price > 0) {
                 prices.set(k, entry.price);
                 priceCache.set(k, { price: entry.price, ts: fetchedTs });
@@ -247,7 +275,7 @@ export async function fetchLiveUsdPricesWithStatus(
     }
   }
 
-  if (waitingKeys.length > 0) {
+  if (waitingKeys !== null && waitingKeys.length > 0) {
     fetchPromises.push(
       Promise.all(
         waitingKeys.map(async ({ key, promise }) => {
@@ -267,7 +295,7 @@ export async function fetchLiveUsdPricesWithStatus(
     await Promise.all(fetchPromises);
   }
 
-  for (const k of unique) {
+  for (const k of missedSet) {
     if (!prices.has(k)) {
       const fb = FALLBACK_PRICES[k] ?? FALLBACK_PRICES_LOWER.get(k.toLowerCase());
       if (fb !== undefined && fb > 0) {

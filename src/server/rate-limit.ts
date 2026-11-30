@@ -67,6 +67,9 @@ function normalizeClientIp(raw: string | undefined): string {
  *   - Under `trustProxy: true`, reads the rightmost untrusted IP in `X-Forwarded-For` rather than
  *     the client-spoofable leftmost entry.
  */
+const TOKEN_KEY_CACHE = new Map<string, string>();
+const MAX_TOKEN_KEY_CACHE = 1024;
+
 export function extractRateLimitKey(
   req: IncomingMessage,
   trustProxy = false,
@@ -75,8 +78,17 @@ export function extractRateLimitKey(
   const verifiedTokenId =
     typeof opts.verifiedTokenId === 'string' ? opts.verifiedTokenId.trim() : '';
   if (verifiedTokenId) {
-    const digest = crypto.createHash('sha256').update(verifiedTokenId).digest('hex').slice(0, 16);
-    return `token:${digest}`;
+    let cached = TOKEN_KEY_CACHE.get(verifiedTokenId);
+    if (!cached) {
+      const digest = crypto.createHash('sha256').update(verifiedTokenId).digest('hex').slice(0, 16);
+      cached = `token:${digest}`;
+      if (TOKEN_KEY_CACHE.size >= MAX_TOKEN_KEY_CACHE) {
+        const oldest = TOKEN_KEY_CACHE.keys().next().value;
+        if (oldest !== undefined) TOKEN_KEY_CACHE.delete(oldest);
+      }
+      TOKEN_KEY_CACHE.set(verifiedTokenId, cached);
+    }
+    return cached;
   }
 
   if (trustProxy) {
@@ -91,20 +103,31 @@ export function extractRateLimitKey(
     const xff = req.headers['x-forwarded-for'];
     const xffVal = Array.isArray(xff) ? xff.join(',') : xff;
     if (typeof xffVal === 'string' && xffVal.trim()) {
-      const parts = xffVal
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const rightmost = parts[parts.length - 1];
-      if (rightmost) return `ip:${normalizeClientIp(rightmost)}`;
+      // Extract rightmost non-empty comma-separated entry without intermediate split/map/filter arrays
+      let end = xffVal.length;
+      while (end > 0) {
+        const comma = xffVal.lastIndexOf(',', end - 1);
+        const seg = xffVal.slice(comma + 1, end).trim();
+        if (seg) return `ip:${normalizeClientIp(seg)}`;
+        if (comma === -1) break;
+        end = comma;
+      }
     }
   }
 
   return `ip:${normalizeClientIp(req.socket?.remoteAddress)}`;
 }
 
+interface RingBucket {
+  buf: Float64Array;
+  head: number;
+  count: number;
+  lastTs: number;
+}
+
 /**
- * Exact sliding-window rate limiter with bounded key cardinality and injectable clock.
+ * Exact sliding-window rate limiter with bounded key cardinality, zero-allocation
+ * O(1) amortized ring-buffer buckets, and injectable clock.
  */
 export class SlidingWindowRateLimiter {
   readonly enabled: boolean;
@@ -114,22 +137,28 @@ export class SlidingWindowRateLimiter {
   readonly trustFlyClientIp: boolean;
   private readonly maxKeys: number;
   private readonly nowMs: () => number;
-  private readonly buckets = new Map<string, number[]>();
+  private readonly buckets = new Map<string, RingBucket>();
   private allowedTotal = 0;
   private blockedTotal = 0;
 
   constructor(opts: RateLimiterOptions = {}, env: NodeJS.ProcessEnv = process.env) {
     const envDisabled = parseBoolEnv(env.TURGALIUM_RATE_LIMIT_DISABLED);
     this.enabled = opts.enabled ?? (envDisabled === true ? false : true);
-    this.maxRequests = Math.max(
-      1,
-      Math.floor(opts.maxRequests ?? parsePositiveInt(env.TURGALIUM_RATE_LIMIT_MAX, DEFAULT_MAX_REQUESTS))
-    );
-    this.windowMs = Math.max(
-      100,
-      Math.floor(opts.windowMs ?? parsePositiveInt(env.TURGALIUM_RATE_LIMIT_WINDOW_MS, DEFAULT_WINDOW_MS))
-    );
-    this.maxKeys = Math.max(100, Math.floor(opts.maxKeys ?? DEFAULT_MAX_KEYS));
+    const rawMaxReq =
+      typeof opts.maxRequests === 'number' && Number.isFinite(opts.maxRequests)
+        ? opts.maxRequests
+        : parsePositiveInt(env.TURGALIUM_RATE_LIMIT_MAX, DEFAULT_MAX_REQUESTS);
+    this.maxRequests = Math.max(1, Math.floor(rawMaxReq));
+    const rawWindowMs =
+      typeof opts.windowMs === 'number' && Number.isFinite(opts.windowMs)
+        ? opts.windowMs
+        : parsePositiveInt(env.TURGALIUM_RATE_LIMIT_WINDOW_MS, DEFAULT_WINDOW_MS);
+    this.windowMs = Math.max(100, Math.floor(rawWindowMs));
+    const rawMaxKeys =
+      typeof opts.maxKeys === 'number' && Number.isFinite(opts.maxKeys)
+        ? opts.maxKeys
+        : DEFAULT_MAX_KEYS;
+    this.maxKeys = Math.max(100, Math.floor(rawMaxKeys));
     const envTrustProxy = parseBoolEnv(env.TURGALIUM_TRUST_PROXY);
     this.trustFlyClientIp = opts.trustFlyClientIp ?? Boolean(env.FLY_APP_NAME?.trim());
     this.trustProxy = opts.trustProxy ?? (envTrustProxy ?? this.trustFlyClientIp);
@@ -151,39 +180,99 @@ export class SlidingWindowRateLimiter {
     }
 
     const cutoff = now - this.windowMs;
-    const existing = this.buckets.get(key) ?? [];
-    const active = existing.filter((ts) => ts > cutoff);
+    let bucket = this.buckets.get(key);
 
-    if (active.length >= this.maxRequests) {
-      // Refresh LRU placement while retaining active timestamps
-      this.buckets.delete(key);
-      this.buckets.set(key, active);
-      this.blockedTotal += 1;
-      const oldestTs = active[0] ?? now;
-      const resetAtMs = oldestTs + this.windowMs;
-      const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - now) / 1000));
-      return {
-        allowed: false,
-        key,
-        limit: this.maxRequests,
-        remaining: 0,
-        retryAfterSec,
-        resetAtMs,
-      };
+    if (bucket !== undefined) {
+      // O(1) amortized eviction of expired timestamps from ring buffer head
+      const buf = bucket.buf;
+      const cap = buf.length;
+      let head = bucket.head;
+      let count = bucket.count;
+
+      if (count > 0 && now < bucket.lastTs) {
+        // Non-monotonic clock fallback: compact in-place retaining timestamps > cutoff
+        let write = 0;
+        for (let i = 0; i < count; i += 1) {
+          const ts = buf[(head + i) % cap];
+          if (ts > cutoff) {
+            buf[write++] = ts;
+          }
+        }
+        bucket.head = 0;
+        bucket.count = write;
+        bucket.lastTs = write > 0 ? buf[write - 1] : -Infinity;
+      } else {
+        while (count > 0 && buf[head] <= cutoff) {
+          head += 1;
+          if (head === cap) head = 0;
+          count -= 1;
+        }
+        bucket.head = head;
+        bucket.count = count;
+      }
+
+      if (bucket.count >= this.maxRequests) {
+        // Always refresh LRU order on blocked hits so actively hammering keys survive Pass 2 eviction
+        bucket.lastTs = now;
+        this.buckets.delete(key);
+        this.buckets.set(key, bucket);
+        this.blockedTotal += 1;
+        const oldestTs = bucket.count > 0 ? bucket.buf[bucket.head] : now;
+        const resetAtMs = oldestTs + this.windowMs;
+        const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - now) / 1000));
+        return {
+          allowed: false,
+          key,
+          limit: this.maxRequests,
+          remaining: 0,
+          retryAfterSec,
+          resetAtMs,
+        };
+      }
+
+      // Grow ring buffer lazily up to maxRequests if needed
+      if (bucket.count === bucket.buf.length) {
+        const nextCap = Math.min(this.maxRequests, bucket.buf.length * 2);
+        const nextBuf = new Float64Array(nextCap);
+        const oldBuf = bucket.buf;
+        const oldCap = oldBuf.length;
+        const firstPart = Math.min(bucket.count, oldCap - bucket.head);
+        nextBuf.set(oldBuf.subarray(bucket.head, bucket.head + firstPart), 0);
+        if (firstPart < bucket.count) {
+          nextBuf.set(oldBuf.subarray(0, bucket.count - firstPart), firstPart);
+        }
+        bucket.buf = nextBuf;
+        bucket.head = 0;
+      }
+
+      const writeIdx = (bucket.head + bucket.count) % bucket.buf.length;
+      bucket.buf[writeIdx] = now;
+      bucket.count += 1;
+      bucket.lastTs = now;
+
+      // Refresh Map LRU order whenever table approaches capacity so active keys are never evicted ahead of idle keys
+      if (this.buckets.size > (this.maxKeys >>> 1)) {
+        this.buckets.delete(key);
+        this.buckets.set(key, bucket);
+      }
+    } else {
+      const initCap = Math.min(this.maxRequests, 16);
+      const buf = new Float64Array(initCap);
+      buf[0] = now;
+      bucket = { buf, head: 0, count: 1, lastTs: now };
+      this.buckets.set(key, bucket);
+      if (this.buckets.size > this.maxKeys) {
+        this.evictIfNeeded(cutoff);
+      }
     }
 
-    active.push(now);
-    this.buckets.delete(key);
-    this.buckets.set(key, active);
-    this.evictIfNeeded(cutoff);
     this.allowedTotal += 1;
-
-    const resetAtMs = (active[0] ?? now) + this.windowMs;
+    const resetAtMs = bucket.buf[bucket.head] + this.windowMs;
     return {
       allowed: true,
       key,
       limit: this.maxRequests,
-      remaining: Math.max(0, this.maxRequests - active.length),
+      remaining: Math.max(0, this.maxRequests - bucket.count),
       retryAfterSec: 0,
       resetAtMs,
     };
@@ -200,8 +289,8 @@ export class SlidingWindowRateLimiter {
   private evictIfNeeded(cutoff: number): void {
     if (this.buckets.size <= this.maxKeys) return;
     // Pass 1: remove stale keys with no active timestamps
-    for (const [k, list] of this.buckets.entries()) {
-      if (list.length === 0 || list[list.length - 1] <= cutoff) {
+    for (const [k, bucket] of this.buckets.entries()) {
+      if (bucket.count === 0 || bucket.lastTs <= cutoff) {
         this.buckets.delete(k);
         if (this.buckets.size <= this.maxKeys) return;
       }

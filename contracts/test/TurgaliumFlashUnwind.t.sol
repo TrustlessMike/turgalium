@@ -1158,6 +1158,259 @@ contract TurgaliumFlashUnwindTest is TestBase {
     /// @notice Live Monad Mainnet fork verification: uses 0.00% FREE Morpho Blue flash loan
     ///         (0xD5D960E8C380B724a48AC59E2DfF1b2CB4a1eAee) to unwind Malik's REAL live Neverland
     ///         position (0xb7b570Dc117b4946925bc39166418516FB011CbB) with 0% Turgalium fee AND 0% flash fee!
+    /// @notice Regression test for CE-01 (HIGH): Morpho Blue collateral withdrawal must reject
+    ///         mismatched `collaterals[0].asset != mp.collateralToken`, extra collateral entries
+    ///         (`collaterals.length != 1`), and zero `mp.collateralToken`, while accurately
+    ///         enforcing `minRemainingOut` and sweeping leftover `mp.collateralToken` on valid calls.
+    function testRegressionCE01_MorphoBlueRejectsMismatchedOrMultiCollateral() public {
+        IMorphoBlue.MarketParams memory mp = IMorphoBlue.MarketParams({
+            loanToken: address(usdc),
+            collateralToken: address(weth),
+            oracle: address(0x1111),
+            irm: address(0x2222),
+            lltv: 86e16
+        });
+        morphoBlue.seedPosition(mp, USER, 1_000e6, 2e18);
+
+        vm.startPrank(USER);
+        morphoBlue.setAuthorization(address(flashUnwind), true);
+
+        TurgaliumFlashUnwind.SwapStep[] memory swaps = new TurgaliumFlashUnwind.SwapStep[](1);
+        swaps[0] = TurgaliumFlashUnwind.SwapStep({
+            router: address(dexRouter),
+            tokenIn: address(weth),
+            tokenOut: address(usdc),
+            amountIn: 1e18,
+            minAmountOut: 1_000e6,
+            callData: abi.encodeWithSelector(MockDexRouter.swap.selector, address(weth), address(usdc), 1e18, 1_000e6)
+        });
+
+        // Case 1: Mismatched collaterals[0].asset (smon instead of mp.collateralToken weth) reverts fail-closed
+        TurgaliumFlashUnwind.CollateralPull[] memory mismatchedCols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        mismatchedCols[0] = TurgaliumFlashUnwind.CollateralPull({
+            asset: address(smon),
+            aTokenAmount: 2e18,
+            minRemainingOut: 0
+        });
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, uint8(4)));
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_000e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: mismatchedCols,
+                swaps: swaps,
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+        assertEq(weth.balanceOf(address(flashUnwind)), 0, "Zero WETH stranded after rejected mismatch");
+
+        // Case 2: Multiple collateral entries (collaterals.length != 1) reverts fail-closed
+        TurgaliumFlashUnwind.CollateralPull[] memory multiCols = new TurgaliumFlashUnwind.CollateralPull[](2);
+        multiCols[0] = TurgaliumFlashUnwind.CollateralPull({ asset: address(weth), aTokenAmount: 2e18, minRemainingOut: 0 });
+        multiCols[1] = TurgaliumFlashUnwind.CollateralPull({ asset: address(smon), aTokenAmount: 1e18, minRemainingOut: 0 });
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, uint8(4)));
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_000e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: multiCols,
+                swaps: swaps,
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+
+        // Case 3: Zero mp.collateralToken (even if collaterals[0].asset == address(0)) reverts fail-closed
+        IMorphoBlue.MarketParams memory zeroColMp = IMorphoBlue.MarketParams({
+            loanToken: address(usdc),
+            collateralToken: address(0),
+            oracle: address(0x1111),
+            irm: address(0x2222),
+            lltv: 86e16
+        });
+        TurgaliumFlashUnwind.CollateralPull[] memory zeroCols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        zeroCols[0] = TurgaliumFlashUnwind.CollateralPull({ asset: address(0), aTokenAmount: 1e18, minRemainingOut: 0 });
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, uint8(4)));
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_000e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(zeroColMp, true),
+                collaterals: zeroCols,
+                swaps: swaps,
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+
+        // Case 4: Valid matched collateral enforces minRemainingOut on mp.collateralToken (WETH)
+        TurgaliumFlashUnwind.CollateralPull[] memory strictCols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        strictCols[0] = TurgaliumFlashUnwind.CollateralPull({
+            asset: address(weth),
+            aTokenAmount: 2e18,
+            minRemainingOut: 1e18 + 1
+        });
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                TurgaliumFlashUnwind.SlippageOrRepayShortfall.selector,
+                address(weth),
+                1e18,
+                1e18 + 1
+            )
+        );
+        flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_000e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: strictCols,
+                swaps: swaps,
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+
+        // Case 5: Valid matched collateral succeeds and sweeps full leftover 1 WETH to USER (0 stranded)
+        TurgaliumFlashUnwind.CollateralPull[] memory validCols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        validCols[0] = TurgaliumFlashUnwind.CollateralPull({
+            asset: address(weth),
+            aTokenAmount: 2e18,
+            minRemainingOut: 1e18
+        });
+        uint256 userWethBefore = weth.balanceOf(USER);
+        (uint256 repaid, uint256 surplus) = flashUnwind.unwindUniversal(
+            TurgaliumFlashUnwind.UniversalUnwindParams({
+                flashProviderKind: TurgaliumFlashUnwind.FlashProviderKind.MORPHO_BLUE,
+                flashProvider: address(morphoBlue),
+                lendingKind: TurgaliumFlashUnwind.LendingProtocolKind.MORPHO_BLUE,
+                lendingMarket: address(morphoBlue),
+                debtAsset: address(usdc),
+                debtAmount: 1_000e6,
+                interestRateMode: 0,
+                protocolData: abi.encode(mp, true),
+                collaterals: validCols,
+                swaps: swaps,
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurplus: 0,
+                deadline: block.timestamp + 600
+            })
+        );
+        vm.stopPrank();
+
+        assertEq(repaid, 1_000e6, "Morpho debt fully repaid");
+        assertEq(surplus, 0, "Exact USDC repayment");
+        assertEq(weth.balanceOf(USER) - userWethBefore, 1e18, "Leftover 1 WETH swept to recipient");
+        assertEq(weth.balanceOf(address(flashUnwind)), 0, "Zero WETH stranded in FlashUnwind");
+    }
+
+    /// @notice Regression test for CE-02 (MEDIUM): `unwindMulti` must reject duplicate `debtAssets`
+    ///         fail-closed with `InvalidInput(2)` before initiating a flash loan, preventing
+    ///         approval overwrites and surplus double-accounting.
+    function testRegressionCE02_UnwindMultiRejectsDuplicateDebtAssets() public {
+        nSmon.mint(USER, 100_000e18);
+        neverlandPool.mintDebt(USER, address(usdc), 1_000e6);
+        neverlandPool.mintDebt(USER, address(wmon), 50_000e18);
+
+        vm.startPrank(USER);
+        nSmon.approve(address(flashUnwind), type(uint256).max);
+
+        TurgaliumFlashUnwind.CollateralPull[] memory cols = new TurgaliumFlashUnwind.CollateralPull[](1);
+        cols[0] = TurgaliumFlashUnwind.CollateralPull({ asset: address(smon), aTokenAmount: type(uint256).max, minRemainingOut: 0 });
+
+        // Case 1: Adjacent duplicate debtAssets [USDC, USDC] with stable + variable modes [1, 2]
+        address[] memory dupAdjAssets = new address[](2);
+        dupAdjAssets[0] = address(usdc);
+        dupAdjAssets[1] = address(usdc);
+        uint256[] memory dupAdjAmounts = new uint256[](2);
+        dupAdjAmounts[0] = 600e6;
+        dupAdjAmounts[1] = 400e6;
+        uint256[] memory dupAdjModes = new uint256[](2);
+        dupAdjModes[0] = 1;
+        dupAdjModes[1] = 2;
+        uint256[] memory dupAdjMinSurplus = new uint256[](2);
+
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, uint8(2)));
+        flashUnwind.unwindMulti(
+            address(neverlandPool),
+            TurgaliumFlashUnwind.MultiUnwindParams({
+                debtAssets: dupAdjAssets,
+                debtAmounts: dupAdjAmounts,
+                interestRateModes: dupAdjModes,
+                collaterals: cols,
+                swaps: new TurgaliumFlashUnwind.SwapStep[](0),
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurpluses: dupAdjMinSurplus,
+                deadline: block.timestamp + 600
+            })
+        );
+
+        // Case 2: Non-adjacent duplicate debtAssets [WMON, USDC, WMON]
+        address[] memory dupNonAdjAssets = new address[](3);
+        dupNonAdjAssets[0] = address(wmon);
+        dupNonAdjAssets[1] = address(usdc);
+        dupNonAdjAssets[2] = address(wmon);
+        uint256[] memory dupNonAdjAmounts = new uint256[](3);
+        dupNonAdjAmounts[0] = 10_000e18;
+        dupNonAdjAmounts[1] = 500e6;
+        dupNonAdjAmounts[2] = 10_000e18;
+        uint256[] memory dupNonAdjModes = new uint256[](3);
+        dupNonAdjModes[0] = 2;
+        dupNonAdjModes[1] = 2;
+        dupNonAdjModes[2] = 1;
+        uint256[] memory dupNonAdjMinSurplus = new uint256[](3);
+
+        vm.expectRevert(abi.encodeWithSelector(TurgaliumFlashUnwind.InvalidInput.selector, uint8(2)));
+        flashUnwind.unwindMulti(
+            address(neverlandPool),
+            TurgaliumFlashUnwind.MultiUnwindParams({
+                debtAssets: dupNonAdjAssets,
+                debtAmounts: dupNonAdjAmounts,
+                interestRateModes: dupNonAdjModes,
+                collaterals: cols,
+                swaps: new TurgaliumFlashUnwind.SwapStep[](0),
+                permits: new TurgaliumFlashUnwind.PermitApproval[](0),
+                recipient: USER,
+                minDebtSurpluses: dupNonAdjMinSurplus,
+                deadline: block.timestamp + 600
+            })
+        );
+        vm.stopPrank();
+    }
+
+
     function testForkMonadZeroFeeMorphoToNeverlandLiveUnwind() public {
         if (block.chainid != 143) {
             vm.skip(true);

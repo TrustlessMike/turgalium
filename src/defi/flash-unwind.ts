@@ -455,7 +455,7 @@ function padBytes32(hex: string): string {
 }
 
 function encodeDynamicBytes(hexData: string): string {
-  const clean = hexData.startsWith('0x') ? hexData.slice(2).toLowerCase() : hexData.toLowerCase();
+  const clean = hexData.replace(/^0x/i, '').toLowerCase();
   const byteLen = clean.length / 2;
   const paddedLen = Math.ceil(clean.length / 64) * 64;
   return `${padUint256(byteLen)}${clean.padEnd(paddedLen, '0')}`;
