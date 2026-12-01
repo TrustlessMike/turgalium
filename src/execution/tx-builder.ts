@@ -790,6 +790,26 @@ async function buildDefiWithdrawExecution(params: {
     })),
   ];
 
+  // Live pre-flight simulation guard on direct DeFi extraction calls:
+  // If no repay/approval step precedes transactions[0] and an eth_call simulator is supplied,
+  // simulate transactions[0] before returning so guaranteed-to-revert withdraws (e.g. 0 EOA aToken
+  // balance, proxy-owned positions, or wrong contract target) never prompt the user's wallet.
+  if (
+    routeAuctionOptions?.simulateTxFn &&
+    aaveRepayPreSteps.length === 0 &&
+    transactions.length > 0 &&
+    !/^approve(?:_|$)/i.test(transactions[0].stepId || '')
+  ) {
+    const sim = await routeAuctionOptions
+      .simulateTxFn(transactions[0])
+      .catch((): { ok: boolean; reason?: string } => ({ ok: true }));
+    if (sim && sim.ok === false) {
+      throw new Error(
+        `${asset.protocol || extractor.name} withdrawal reverted during pre-flight simulation (${sim.reason || 'execution reverted'}) — blocking to prevent wasted gas.`
+      );
+    }
+  }
+
   const chainedFollowUpPlan: ChainedFollowUpPlan | undefined = built.unlockedAssets.length
     ? {
         sourceAssetId: asset.id,

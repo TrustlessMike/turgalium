@@ -49,7 +49,7 @@ import {
   isSponsorRelayerConfigured,
   submitAndBroadcastSignedGaslessIntent,
 } from '../relayer/sponsor.js';
-import { getRpcCircuitBreakerMetrics } from '../scanner/rpc.js';
+import { evmJsonRpcCall, getRpcCircuitBreakerMetrics } from '../scanner/rpc.js';
 import { createStateStore, type TurgaliumStateStore } from '../storage/state-store.js';
 import {
   buildRateLimitHeaders,
@@ -65,6 +65,7 @@ import {
 import {
   CHAIN_LIST,
   DEAD_BURN_ADDRESS,
+  EVM_CHAINS,
   getProtocolFeeConfig,
   PROTOCOL_FEE_BPS,
   SOLANA_CCTP_DOMAIN,
@@ -2007,6 +2008,42 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         assertNoFeeRecipientOverride(body.feeRecipientEvm);
 
         try {
+          const chainCfg = isEvmChain(body.asset.chain) ? EVM_CHAINS[body.asset.chain] : undefined;
+          const simulateTxFn = chainCfg
+            ? async (tx: {
+                chain: EvmChainId;
+                from: string;
+                to: string;
+                data: string;
+                value?: string;
+              }) => {
+                const txCfg = EVM_CHAINS[tx.chain] ?? chainCfg;
+                const res = await evmJsonRpcCall<string>(
+                  txCfg.rpcUrls,
+                  'eth_call',
+                  [
+                    {
+                      from: tx.from,
+                      to: tx.to,
+                      data: tx.data,
+                      ...(tx.value && tx.value !== '0x0' ? { value: tx.value } : {}),
+                    },
+                    'latest',
+                  ],
+                  2_200
+                ).catch(() => null);
+                if (res?.error) {
+                  const msg = String(res.error.message || 'execution reverted');
+                  if (
+                    res.error.code === 3 ||
+                    /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
+                  ) {
+                    return { ok: false, reason: msg.slice(0, 140) };
+                  }
+                }
+                return { ok: true };
+              }
+            : undefined;
           const prepared = await prepareRealExecution({
             asset: body.asset,
             userAddress: body.userAddress,
@@ -2015,6 +2052,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             bridgePreference: body.bridgePreference ?? 'auto',
             protocolFeeBps: body.protocolFeeBps,
             feeRecipientEvm: undefined,
+            ...(simulateTxFn ? { routeAuctionOptions: { simulateTxFn } } : {}),
           });
           return reply(200, prepared);
         } catch (err) {
@@ -2237,6 +2275,40 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
         try {
           if (isEvmChain(body.chain)) {
+            const chainCfg = EVM_CHAINS[body.chain];
+            const simulateTxFn = async (tx: {
+              chain: EvmChainId;
+              from: string;
+              to: string;
+              data: string;
+              value?: string;
+            }) => {
+              const txCfg = EVM_CHAINS[tx.chain] ?? chainCfg;
+              const res = await evmJsonRpcCall<string>(
+                txCfg.rpcUrls,
+                'eth_call',
+                [
+                  {
+                    from: tx.from,
+                    to: tx.to,
+                    data: tx.data,
+                    ...(tx.value && tx.value !== '0x0' ? { value: tx.value } : {}),
+                  },
+                  'latest',
+                ],
+                2_200
+              ).catch(() => null);
+              if (res?.error) {
+                const msg = String(res.error.message || 'execution reverted');
+                if (
+                  res.error.code === 3 ||
+                  /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
+                ) {
+                  return { ok: false, reason: msg.slice(0, 140) };
+                }
+              }
+              return { ok: true };
+            };
             const batch = await prepareChainBatchExecution({
               chain: body.chain,
               assets: body.assets,
@@ -2249,6 +2321,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
               feeRecipientEvm: undefined,
               allowHighCost: body.allowHighCost ?? false,
               consolidateMultiInputDust: body.consolidateMultiInputDust ?? true,
+              routeAuctionOptions: { simulateTxFn },
             });
             return reply(200, batch);
           }

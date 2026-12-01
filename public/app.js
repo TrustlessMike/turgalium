@@ -1680,10 +1680,16 @@ function renderChainFilterBar() {
     </button>`,
   ];
 
-  for (const c of currentScan.chains) {
-    if (c.assetCount === 0) continue;
-    const leg = currentPlan.legs.find((l) => l.chain === c.chain);
-    const val = leg ? leg.bridgedUsdc : 0;
+  const visibleChains = currentScan.chains
+    .filter((c) => c.assetCount > 0)
+    .map((c) => {
+      const leg = currentPlan.legs.find((l) => l.chain === c.chain);
+      const val = leg && leg.bridgedUsdc > 0 ? leg.bridgedUsdc : Number(c.grossUsd || 0);
+      return { c, val, hasLeg: Boolean(leg && leg.bridgedUsdc > 0) };
+    })
+    .sort((a, b) => Number(b.val || 0) - Number(a.val || 0));
+
+  for (const { c, val } of visibleChains) {
     const logoPath = getChainLogoPath(c.chain);
     const darkCls = needsDarkLogoBacking(c.chain) ? ' logo-dark-backing' : '';
     chips.push(`
@@ -2310,11 +2316,23 @@ function renderDefiUnwindPanel() {
     });
     return grp;
   });
+  const hasFlashUnwindCandidate = (grp) =>
+    grp.positions.some(
+      (p) =>
+        p.category === 'debt_guard' &&
+        !p.isReady &&
+        /aave|neverland|hyperlend|hypurrfi|spark|seamless|lendle|zerolend|kinza|radiant|tydro|compound|venus|benqi|moonwell|mendi|morpho/i.test(
+          String(p.asset?.protocol || grp.name || '')
+        )
+    );
   const readyGroups = allGroups
-    .filter((g) => g.readyCount > 0)
-    .sort((a, b) => b.readyUsd - a.readyUsd || b.totalUsd - a.totalUsd);
+    .filter((g) => g.readyCount > 0 || hasFlashUnwindCandidate(g))
+    .sort((a, b) => {
+      if ((a.readyCount > 0) !== (b.readyCount > 0)) return a.readyCount > 0 ? -1 : 1;
+      return b.readyUsd - a.readyUsd || b.totalUsd - a.totalUsd;
+    });
   const unavailableGroups = allGroups
-    .filter((g) => g.readyCount === 0)
+    .filter((g) => g.readyCount === 0 && !hasFlashUnwindCandidate(g))
     .sort((a, b) => b.totalUsd - a.totalUsd);
   const unavailablePositionsCount = unavailableGroups.reduce((s, g) => s + g.positions.length, 0);
 
@@ -2532,10 +2550,11 @@ function renderDefiUnwindPanel() {
 }
 
 async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aave_v3', protocolName, triggerBtn }) {
+  const scannedAddr = currentScan?.walletAddress || currentScan?.address;
   const userAddress =
     getConnectedEvmAddress() ||
-    (currentScan?.address && /^0x[0-9a-fA-F]{40}$/.test(currentScan.address)
-      ? currentScan.address
+    (scannedAddr && /^0x[0-9a-fA-F]{40}$/.test(scannedAddr)
+      ? scannedAddr
       : null);
   if (!userAddress) {
     showToast('Connect or scan an EVM wallet first to quote Flash Unwind.');

@@ -751,6 +751,7 @@ export interface DiscoveredProtocolPosition {
   protocolLogoUrl?: string;
   protocolSiteUrl?: string;
   positionType: string;
+  adapterId?: string;
   detailTypes: string[];
   poolAddress: string;
   positionIndex?: string;
@@ -849,6 +850,7 @@ export async function discoverDefiProtocolPositions(
         pool?: {
           id?: string;
           controller?: string;
+          adapter_id?: string;
         };
       }>;
     };
@@ -893,7 +895,7 @@ export async function discoverDefiProtocolPositions(
         if (assetUsdValue < 0.01 && debtUsdValue < 0.01) continue;
 
         const supplyTokens = (
-          item.detail?.supply_token_list?.length
+          Array.isArray(item.detail?.supply_token_list)
             ? item.detail.supply_token_list
             : (item.asset_token_list ?? []).filter((t) => Number(t.amount ?? 0) > 0)
         )
@@ -935,6 +937,7 @@ export async function discoverDefiProtocolPositions(
           protocolLogoUrl,
           protocolSiteUrl,
           positionType: sanitizeTokenName(item.name || 'Position', 'Position'),
+          adapterId: item.pool?.adapter_id ? String(item.pool.adapter_id) : undefined,
           detailTypes: Array.isArray(item.detail_types) ? item.detail_types.map(String) : [],
           poolAddress,
           positionIndex: item.position_index ? String(item.position_index) : undefined,

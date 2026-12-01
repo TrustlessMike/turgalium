@@ -283,7 +283,10 @@ export async function prepareBatchExecutions(
           ).catch(() => null);
           if (res?.error) {
             const msg = String(res.error.message || 'execution reverted');
-            if (/revert|exceeds balance|insufficient|execution reverted/i.test(msg)) {
+            if (
+              res.error.code === 3 ||
+              /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
+            ) {
               return { ok: false, reason: msg.slice(0, 140) };
             }
           }
@@ -364,6 +367,21 @@ export async function prepareBatchExecutions(
         preflightSettled.status === 'fulfilled' ? preflightSettled.value : undefined;
 
       if (prepSettled.status === 'fulfilled') {
+        if (
+          preflight &&
+          (!preflight.canExecute1Click || preflight.defiExitPlan?.preflightStatus === 'blocked')
+        ) {
+          return {
+            assetId,
+            chain,
+            symbol,
+            ok: false,
+            error:
+              preflight.defiExitPlan?.preflightReason ||
+              `${asset.protocol || 'DeFi position'} (${symbol}) failed pre-flight dry-run simulation.`,
+            preflight,
+          };
+        }
         return {
           assetId,
           chain,

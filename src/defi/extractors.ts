@@ -2148,6 +2148,13 @@ export function identifyProtocolExtractorId(
   if (asset.defiExitPlan?.protocolId === 'external_protocol') {
     return 'external_protocol';
   }
+  const posTypeLow = (asset.defiPositionType || '').toLowerCase();
+  // Smart-proxy-owned positions (e.g. DeBank `aave3_proxy_lending` / `aave2_proxy_lending` held inside
+  // DSProxy / DeFi Saver / Instadapp) and unclaimed protocol rewards (`reward_token_list` with no supply)
+  // CANNOT be withdrawn via direct EOA `Pool.withdraw()` — route to `external_protocol` fail-closed.
+  if (posTypeLow.includes('proxy') || posTypeLow.includes('reward')) {
+    return 'external_protocol';
+  }
   const proto = (asset.protocol ?? '').toLowerCase();
   if (
     asset.nftTokenId ||
@@ -2227,6 +2234,11 @@ export function identifyProtocolExtractorId(
     proto.includes('moonwell') ||
     proto.includes('mendi')
   ) {
+    // Protocol-indexed entries (e.g. DeBank Venus Lending) point `address` at the Comptroller rather than
+    // a verified onchain cToken/vToken ERC-20 receipt — calling cToken.redeem() on a Comptroller always reverts.
+    if (asset.defiPositionType) {
+      return 'external_protocol';
+    }
     return 'compound_v2';
   }
   if (proto.includes('compound')) return 'compound_v3';
@@ -2431,17 +2443,29 @@ export function resolveDefiExitPlan(input: ResolveDefiExitPlanInput): DefiExitPl
       };
     }
 
+    const posTypeLower = posType.toLowerCase();
+    const isProxyPosition = posTypeLower.includes('proxy');
+    const isRewardsOnly = posTypeLower.includes('reward');
+    const defaultReason = isProxyPosition
+      ? `${protocolName} position ($${asset.grossUsd.toFixed(2)} ${uSym}) is held via a smart proxy (e.g. DSProxy / DeFi Saver / Instadapp), not directly by your EOA — withdraw from the proxy app, then sweep to Solana ${outputAsset}.`
+      : isRewardsOnly
+      ? `Unclaimed ${uSym} rewards ($${asset.grossUsd.toFixed(2)}) on ${protocolName} — claim rewards on ${protocolName} before sweeping to Solana ${outputAsset}.`
+      : `${protocolName} ${posType} ($${asset.grossUsd.toFixed(2)} ${uSym}) uses custom protocol contracts — withdraw on ${protocolName}, then sweep to Solana ${outputAsset}.`;
+    const firstStep = isProxyPosition
+      ? `Withdraw ${asset.uiBalance} ${uSym} through your ${protocolName} smart proxy app`
+      : isRewardsOnly
+      ? `Claim ${asset.uiBalance} ${uSym} rewards directly on ${protocolName}`
+      : `Withdraw ${asset.uiBalance} ${uSym} directly on ${protocolName}`;
+
     return {
       protocolId: 'external_protocol',
       protocolName,
       routeKind: 'external_app',
       exitStrategy: 'external_app_exit',
       preflightStatus: 'blocked',
-      preflightReason:
-        input.preflightReason ||
-        `${protocolName} ${posType} ($${asset.grossUsd.toFixed(2)} ${uSym}) uses custom protocol contracts — withdraw on ${protocolName}, then sweep to Solana ${outputAsset}.`,
+      preflightReason: input.preflightReason || defaultReason,
       plainEnglishSteps: [
-        `Withdraw ${asset.uiBalance} ${uSym} directly on ${protocolName}`,
+        firstStep,
         `Sweep unlocked ${uSym} to Solana ${outputAsset} in 1 click`,
       ],
       underlyingSymbol: uSym,
