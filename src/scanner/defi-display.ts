@@ -96,12 +96,10 @@ export function computeDefiDisplayMetadata(
       modeRaw.includes('swap') ||
       asset.stakedExitMode === 'instant_liquid_stake'
   );
-  const hasCooldown = Boolean(
+  const hasTrueCooldown = Boolean(
     !explicitSwapStrategy &&
       (plan?.cooldownDetected ||
-        modeRaw.includes('cooldown') ||
         modeRaw.includes('unbonding') ||
-        modeRaw.includes('lock') ||
         modeRaw.includes('unstake') ||
         statusRaw === 'cooldown' ||
         statusRaw === 'locked' ||
@@ -109,10 +107,15 @@ export function computeDefiDisplayMetadata(
         asset.stakedExitMode === 'native_unstake' ||
         asset.stakedExitMode === 'scheduled_authz_autosweep')
   );
+  const hasCooldown = Boolean(
+    hasTrueCooldown ||
+      (!explicitSwapStrategy && !hasDebt && (modeRaw.includes('cooldown') || modeRaw.includes('lock')))
+  );
   const isInstantSwap = Boolean(explicitSwapStrategy || (!hasCooldown && protoLow.includes('lido')));
 
   let category: DefiDisplayCategory = 'one_click';
-  if (hasCooldown) category = 'cooldown';
+  if (hasDebt && !hasTrueCooldown) category = 'debt_guard';
+  else if (hasCooldown) category = 'cooldown';
   else if (hasDebt) category = 'debt_guard';
   else if (isInstantSwap) category = 'instant_swap';
   else if (isExternalApp) category = 'external_app';
@@ -122,7 +125,9 @@ export function computeDefiDisplayMetadata(
     instant_swap: { icon: 'refresh-cw', text: 'Instant Swap (Skips Cooldown)' },
     debt_guard: isExternalApp
       ? { icon: 'shield-alert', text: 'Active Borrow · Protocol App' }
-      : { icon: 'shield-check', text: 'Safe Partial (Debt Guard)' },
+      : statusRaw === 'blocked'
+        ? { icon: 'zap', text: 'Active Debt · Flash Unwind' }
+        : { icon: 'shield-check', text: 'Safe Partial (Debt Guard)' },
     cooldown: { icon: 'clock', text: 'Cooldown / Locked' },
     external_app: { icon: 'external-link', text: 'Protocol App Position' },
   };

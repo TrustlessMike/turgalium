@@ -16,6 +16,7 @@ import {
 } from '../src/execution/route-auction.js';
 import { prepareRealExecution } from '../src/execution/tx-builder.js';
 import { identifyProtocolExtractorId, resolveDefiExitPlan } from '../src/defi/extractors.js';
+import { computeDefiDisplayMetadata } from '../src/scanner/defi-display.js';
 import {
   decodeMulticall3Aggregate3,
   encodeMulticall3Aggregate3,
@@ -520,4 +521,27 @@ test('Perf & Hardening regressions: CE-04, CE-05, CE-07, BUG-TS16, and RPC hedge
   assert.equal(batchBlocked.readyCount, 0);
   assert.equal(batchBlocked.failedCount, 1);
   assert.match(batchBlocked.items[0].error || '', /InvalidAmount/i);
+
+  // 12. Blocked lending positions with active debt (e.g. Monad Neverland nsMON / HyperEVM Aave v3)
+  //     must classify as 'debt_guard' (not 'cooldown') so the Flash Unwind ($0 Upfront) button renders.
+  const neverlandDebtMeta = computeDefiDisplayMetadata({
+    chain: 'monad',
+    symbol: 'nsMON',
+    name: 'Neverland sMON',
+    uiBalance: 65000,
+    protocol: 'Neverland',
+    underlyingSymbol: 'sMON',
+    aaveDebtUsd: 767.1,
+    defiExitPlan: {
+      protocolId: 'aave_v3',
+      protocolName: 'Neverland',
+      routeKind: 'partial_unwind',
+      exitStrategy: 'cooldown_blocked',
+      preflightStatus: 'blocked',
+      preflightReason: 'Active debt blocks partial withdraw',
+      plainEnglishSteps: ['Repay debt or Flash Unwind'],
+    },
+  });
+  assert.equal(neverlandDebtMeta.category, 'debt_guard');
+  assert.match(neverlandDebtMeta.badgeText, /Flash Unwind/i);
 });
