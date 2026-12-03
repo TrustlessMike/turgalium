@@ -17,6 +17,11 @@ import {
   fetchSolanaOverview,
   type SolanaOverviewResult,
 } from '../solana/overview.js';
+import {
+  fetchSolanaPositionMonitor,
+  validateSolanaMonitorAddress,
+  type SolanaIncomingTransferInput,
+} from '../solana/position-monitor.js';
 import type { InFlightCoalescer } from './cache.js';
 
 const MAX_SOLANA_JSON_BODY_BYTES = 32_768; // 32 KiB strict cap for Solana rent/yield/dust endpoints
@@ -36,8 +41,10 @@ export interface SolanaRouteContext {
 }
 
 /**
- * Modular HTTP routes for Solana post-arrival capital efficiency:
+ * Modular HTTP routes for Solana post-arrival capital efficiency & live position monitoring:
  *  - GET  /api/solana/yield-strategies
+ *  - GET  /api/solana/positions
+ *  - POST /api/solana/positions
  *  - POST /api/solana/overview
  *  - POST /api/solana/rent-scan
  *  - POST /api/solana/yield-park
@@ -45,12 +52,169 @@ export interface SolanaRouteContext {
  *  - POST /api/solana/dust-sweep
  */
 export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boolean> {
-  const { method, pathname, req, reply, readJsonBody, overviewCoalescer } = ctx;
+  const { method, pathname, url, req, reply, readJsonBody, overviewCoalescer } = ctx;
 
   if (method === 'GET' && pathname === '/api/solana/yield-strategies') {
     reply(200, {
       strategies: listSolanaYieldStrategies(),
     });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/positions') {
+    const rawAddr =
+      url.searchParams.get('address') ??
+      url.searchParams.get('ownerAddress') ??
+      url.searchParams.get('solanaAddress') ??
+      '';
+    let cleanAddress: string;
+    try {
+      cleanAddress = validateSolanaMonitorAddress(rawAddr);
+    } catch (err) {
+      reply(400, {
+        error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+      });
+      return true;
+    }
+
+    let dustMaxUsd: number | undefined;
+    const rawDustMax = url.searchParams.get('dustMaxUsd');
+    if (rawDustMax !== null && rawDustMax.trim() !== '') {
+      const parsed = Number(rawDustMax);
+      if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 5_000) {
+        reply(400, { error: 'dustMaxUsd must be a finite number between 0 and 5000.' });
+        return true;
+      }
+      dustMaxUsd = parsed;
+    }
+
+    const refreshParam = (url.searchParams.get('refresh') ?? '').trim().toLowerCase();
+    const refresh = refreshParam === '1' || refreshParam === 'true';
+
+    const includeEmptyParam = (url.searchParams.get('includeEmptyAccounts') ?? '').trim().toLowerCase();
+    const includeEmptyAccounts =
+      includeEmptyParam === '0' || includeEmptyParam === 'false' ? false : true;
+
+    const rawTxHashes = url.searchParams.get('txHashes');
+    let recentTxHashes: string[] | undefined;
+    if (rawTxHashes && rawTxHashes.trim()) {
+      const parts = rawTxHashes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (parts.length > 10) {
+        reply(400, { error: 'txHashes accepts at most 10 Solana transaction signatures.' });
+        return true;
+      }
+      recentTxHashes = parts;
+    }
+
+    try {
+      const result = await fetchSolanaPositionMonitor({
+        address: cleanAddress,
+        refresh,
+        dustMaxUsd,
+        includeEmptyAccounts,
+        recentTxHashes,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana positions.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/solana/positions') {
+    const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+    if (!isPlainRecord(rawBody)) {
+      reply(400, { error: 'Request body must be a JSON object.' });
+      return true;
+    }
+
+    const rawAddr =
+      rawBody.address !== undefined
+        ? rawBody.address
+        : rawBody.ownerAddress !== undefined
+        ? rawBody.ownerAddress
+        : rawBody.solanaAddress;
+    let cleanAddress: string;
+    try {
+      cleanAddress = validateSolanaMonitorAddress(rawAddr);
+    } catch (err) {
+      reply(400, {
+        error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+      });
+      return true;
+    }
+
+    if (rawBody.refresh !== undefined && typeof rawBody.refresh !== 'boolean') {
+      reply(400, { error: 'refresh must be a boolean.' });
+      return true;
+    }
+    if (
+      rawBody.includeEmptyAccounts !== undefined &&
+      typeof rawBody.includeEmptyAccounts !== 'boolean'
+    ) {
+      reply(400, { error: 'includeEmptyAccounts must be a boolean.' });
+      return true;
+    }
+    if (rawBody.dustMaxUsd !== undefined) {
+      if (
+        typeof rawBody.dustMaxUsd !== 'number' ||
+        !Number.isFinite(rawBody.dustMaxUsd) ||
+        rawBody.dustMaxUsd <= 0 ||
+        rawBody.dustMaxUsd > 5_000
+      ) {
+        reply(400, { error: 'dustMaxUsd must be a finite number between 0 and 5000.' });
+        return true;
+      }
+    }
+
+    let recentTxHashes: string[] | undefined;
+    if (rawBody.recentTxHashes !== undefined) {
+      if (
+        !Array.isArray(rawBody.recentTxHashes) ||
+        rawBody.recentTxHashes.length > 10 ||
+        !rawBody.recentTxHashes.every((s) => typeof s === 'string')
+      ) {
+        reply(400, {
+          error: 'recentTxHashes must be an array of at most 10 Solana signature strings.',
+        });
+        return true;
+      }
+      recentTxHashes = rawBody.recentTxHashes as string[];
+    }
+
+    let incomingTransfers: SolanaIncomingTransferInput[] | undefined;
+    if (rawBody.incomingTransfers !== undefined) {
+      if (
+        !Array.isArray(rawBody.incomingTransfers) ||
+        rawBody.incomingTransfers.length > 20 ||
+        !rawBody.incomingTransfers.every((item) => isPlainRecord(item))
+      ) {
+        reply(400, {
+          error: 'incomingTransfers must be an array of at most 20 transfer objects.',
+        });
+        return true;
+      }
+      incomingTransfers = rawBody.incomingTransfers as SolanaIncomingTransferInput[];
+    }
+
+    try {
+      const result = await fetchSolanaPositionMonitor({
+        address: cleanAddress,
+        refresh: rawBody.refresh === true,
+        dustMaxUsd: rawBody.dustMaxUsd as number | undefined,
+        includeEmptyAccounts: rawBody.includeEmptyAccounts as boolean | undefined,
+        recentTxHashes,
+        incomingTransfers,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana positions.';
+      reply(400, { error: msg });
+    }
     return true;
   }
 

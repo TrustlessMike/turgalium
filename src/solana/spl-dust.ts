@@ -54,13 +54,24 @@ const DEFAULT_SOLANA_RPC_URLS = [
 ].filter((u): u is string => Boolean(u));
 
 /**
- * Core Solana base / yield / stablecoin mints that must NEVER be treated as sweepable dust.
+ * Core Solana base / LST / yield / stablecoin mints that must NEVER be treated as sweepable dust.
  */
 export const PROTECTED_SOLANA_MINTS: ReadonlySet<string> = new Set<string>([
   SOLANA_WSOL_MINT,
   SOLANA_USDC_MINT,
+  'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB', // USDT
   SOLANA_JUPSOL_MINT,
+  'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', // JitoSOL
+  'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So', // mSOL
+  'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1', // bSOL
+  '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm', // INF
+  'he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A', // hSOL
+  'Dso1bDeDjCQxTrWHqUUi63oBvV7Mdm6WaobLbQ7gnPQ', // dSOL
+  'vSoLxydx6akxyMD9XEcPvGYNGq6Nn66oqVb3UkGkei7', // vSOL
   SOLANA_JUPITER_LEND_JLUSDC_MINT,
+  '2uQsyo1fXXQkDtcpXnLofWy88PxcvnfH2L8FPSE62FVU', // jlWSOL
+  'Cmn4v2wipYV41dkakDvCgFJpxhtaaKt11NyWV8pjSE8A', // jlUSDT
+  '7GxATsNMnaC88vdwd2t3mwrFuQwwGvmYPrUQ4D6FotXk', // jlJupUSD
 ]);
 
 export type SolanaDustTargetAsset = 'usdc' | 'sol';
@@ -530,6 +541,34 @@ async function fetchSplPricesUsd(
       }
     })
   );
+
+  // 1b. Secondary Jupiter Price API v3 fallback for any mints missing from v2 (e.g. mainnet v2 sunset)
+  const missingAfterV2 = queryMints.filter((m) => !prices.has(m));
+  if (missingAfterV2.length > 0) {
+    const v3Base = priceUrl.replace('/price/v2', '/price/v3');
+    const v3Chunks: string[][] = [];
+    for (let i = 0; i < missingAfterV2.length; i += 50) {
+      v3Chunks.push(missingAfterV2.slice(i, i + 50));
+    }
+    await Promise.all(
+      v3Chunks.map(async (chunk) => {
+        const url = `${v3Base}?ids=${encodeURIComponent(chunk.join(','))}`;
+        const res = await fetchJsonWithTimeout<
+          Record<string, { usdPrice?: string | number; price?: string | number } | null>
+        >(url, { method: 'GET', headers }, priceTimeout);
+        if (res.ok && res.data && typeof res.data === 'object') {
+          for (const mint of chunk) {
+            if (!Object.hasOwn(res.data, mint)) continue;
+            const entry = res.data[mint];
+            const p = Number(entry?.usdPrice ?? entry?.price ?? NaN);
+            if (Number.isFinite(p) && p > 0) {
+              prices.set(mint, { priceUsd: p, source: 'jupiter' });
+            }
+          }
+        }
+      })
+    );
+  }
 
   // 2. Fallback: DeFiLlama coins API for any missing mints + SOL (parallel chunks of 40)
   const missing = queryMints.filter((m) => !prices.has(m));
