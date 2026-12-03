@@ -28,11 +28,28 @@ import {
 import {
   AAVE_V3_UNWIND_SELECTORS,
   buildAaveRepayPreSteps,
+  clearCanonicalDeploymentsCacheForTest,
   encodeErc20AllowanceCalldata,
   encodeErc20ApproveCalldata,
+  getCanonicalFlashUnwindDeployment,
+  getFlashUnwindDeploymentStatus,
+  loadCanonicalDeploymentsManifest,
   type AaveActiveDebtItem,
   type AaveRepayStepTx,
+  type FlashUnwindDeploymentStatus,
+  type TurgaliumDeploymentsManifest,
+  type VerifiedContractDeployment,
 } from './aave-unwind.js';
+
+export {
+  clearCanonicalDeploymentsCacheForTest,
+  getCanonicalFlashUnwindDeployment,
+  getFlashUnwindDeploymentStatus,
+  loadCanonicalDeploymentsManifest,
+  type FlashUnwindDeploymentStatus,
+  type TurgaliumDeploymentsManifest,
+  type VerifiedContractDeployment,
+};
 import {
   AAVE_V2_LENDING_POOLS,
   BALANCER_V2_FLASH_VAULTS,
@@ -231,6 +248,8 @@ export interface AaveFlashUnwindPlan {
   recipient: string;
   flashUnwindContract: string | null;
   contractDeployed: boolean;
+  /** Canonical contract deployment status (`deployed` vs `needs_deploy`) with address/source/estimatedGas metadata */
+  deploymentStatus: FlashUnwindDeploymentStatus;
   previewOnly: boolean;
   flashLoanPremiumBps: number;
   slippageBps: number;
@@ -425,15 +444,7 @@ export function getDefaultLendingMarket(
 }
 
 export function getFlashUnwindContractAddress(chain: EvmChainId): string | null {
-  const specific = process.env[`TURGALIUM_FLASH_UNWIND_${chain.toUpperCase()}`]?.trim();
-  if (specific && EVM_ADDR_RE.test(specific) && specific.toLowerCase() !== ZERO_ADDRESS) {
-    return specific;
-  }
-  const shared = process.env.TURGALIUM_FLASH_UNWIND_DEFAULT?.trim();
-  if (shared && EVM_ADDR_RE.test(shared) && shared.toLowerCase() !== ZERO_ADDRESS) {
-    return shared;
-  }
-  return null;
+  return getFlashUnwindDeploymentStatus(chain).address;
 }
 
 // ---------------------------------------------------------------------------
@@ -1877,15 +1888,11 @@ export async function buildAaveFlashUnwindPlan(params: {
   const recipient =
     params.recipient && EVM_ADDR_RE.test(params.recipient) ? params.recipient : params.userAddress;
   const slippageBps = Math.max(25, Math.min(500, params.slippageBps ?? 100));
-  const flashUnwindContract =
-    params.flashUnwindContractOverride !== undefined
-      ? params.flashUnwindContractOverride
-      : getFlashUnwindContractAddress(params.chain);
-  const contractDeployed = Boolean(
-    flashUnwindContract &&
-      EVM_ADDR_RE.test(flashUnwindContract) &&
-      flashUnwindContract.toLowerCase() !== ZERO_ADDRESS
-  );
+  const deploymentStatus = getFlashUnwindDeploymentStatus(params.chain, {
+    contractOverride: params.flashUnwindContractOverride,
+  });
+  const flashUnwindContract = deploymentStatus.address;
+  const contractDeployed = deploymentStatus.status === 'deployed' && Boolean(flashUnwindContract);
 
   const baseResult = (overrides: Partial<AaveFlashUnwindPlan>): AaveFlashUnwindPlan => ({
     checked: false,
@@ -1903,6 +1910,7 @@ export async function buildAaveFlashUnwindPlan(params: {
     recipient,
     flashUnwindContract: contractDeployed ? flashUnwindContract : null,
     contractDeployed,
+    deploymentStatus,
     previewOnly: !contractDeployed,
     flashLoanPremiumBps: 5,
     slippageBps,
@@ -2416,8 +2424,12 @@ export async function buildAaveFlashUnwindPlan(params: {
     );
   }
   if (!contractDeployed) {
+    const deployHint = deploymentStatus.deployCommand
+      ? `run \`${deploymentStatus.deployCommand}\``
+      : `deploy TurgaliumFlashUnwind on ${cfg.name} (contracts/script/DeployTurgaliumFlashUnwind.s.sol)`;
+    const extraNote = deploymentStatus.deployNote ? ` ${deploymentStatus.deployNote}` : '';
     notes.push(
-      `Preview quote ready: deploy TurgaliumFlashUnwind on ${cfg.name} (contracts/script/DeployTurgaliumFlashUnwind.s.sol) and set TURGALIUM_FLASH_UNWIND_${params.chain.toUpperCase()} to emit live signable calldata.`
+      `Preview quote ready: ${deployHint} (est. ~${deploymentStatus.estimatedGas.toLocaleString('en-US')} gas) or set TURGALIUM_FLASH_UNWIND_${params.chain.toUpperCase()} to emit live signable calldata.${extraNote}`
     );
   }
 

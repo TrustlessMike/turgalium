@@ -732,3 +732,258 @@ test('Unified gas: buildAaveFlashUnwindPlan reports 0-gas nativeGasStatus & vali
   assert.equal(injectedQuote, null);
   assert.equal(fetched, false, 'Invalid address must be rejected before outbound HTTP fetch');
 });
+
+test('Canonical deployments.json fallback, env-var precedence, and deploymentStatus metadata work cleanly', async () => {
+  const {
+    clearCanonicalDeploymentsCacheForTest,
+    getFlashUnwindContractAddress,
+    getFlashUnwindDeploymentStatus,
+  } = await import('../src/defi/flash-unwind.js');
+
+  const prevMonad = process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+  const prevHyper = process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+  const prevDefault = process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+  delete process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+  delete process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+  delete process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+  clearCanonicalDeploymentsCacheForTest();
+
+  try {
+    // 1. Monad resolves live canonical address from contracts/deployments.json when env unset
+    assert.equal(
+      getFlashUnwindContractAddress('monad'),
+      '0x1F76416972DbB2e49761d3148455537A0aa14975'
+    );
+    const monadStatus = getFlashUnwindDeploymentStatus('monad');
+    assert.equal(monadStatus.status, 'deployed');
+    assert.equal(monadStatus.source, 'canonical_manifest');
+    assert.equal(monadStatus.chainId, 143);
+    assert.equal(monadStatus.estimatedGas, 0);
+    assert.equal(monadStatus.blockNumber, 127585775);
+    assert.equal(monadStatus.pendingOwner, '0xb7b570Dc117b4946925bc39166418516FB011CbB');
+    assert.match(monadStatus.deployTx ?? '', /^0x[0-9a-fA-F]{64}$/);
+
+    // 2. HyperEVM (not yet deployed) reports needs_deploy + estimatedGas + Big Blocks note
+    assert.equal(getFlashUnwindContractAddress('hyperevm'), null);
+    const hyperStatus = getFlashUnwindDeploymentStatus('hyperevm');
+    assert.equal(hyperStatus.status, 'needs_deploy');
+    assert.equal(hyperStatus.source, 'none');
+    assert.equal(hyperStatus.address, null);
+    assert.equal(hyperStatus.chainId, 999);
+    assert.equal(hyperStatus.estimatedGas, 7_600_000);
+    assert.match(hyperStatus.deployCommand ?? '', /deploy-needed-contracts\.ts --chain hyperevm --broadcast/);
+    assert.match(hyperStatus.deployNote ?? '', /Big Blocks/i);
+
+    // 3. Explicit env var ALWAYS wins over canonical contracts/deployments.json
+    const envOverride = '0x7777777777777777777777777777777777777777';
+    process.env.TURGALIUM_FLASH_UNWIND_MONAD = envOverride;
+    const envWin = getFlashUnwindDeploymentStatus('monad');
+    assert.equal(envWin.status, 'deployed');
+    assert.equal(envWin.source, 'env_chain');
+    assert.equal(envWin.address, envOverride);
+    assert.equal(getFlashUnwindContractAddress('monad'), envOverride);
+    delete process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+
+    // 4. Default env var fallback wins over undeployed chains, while chain-specific wins over default
+    process.env.TURGALIUM_FLASH_UNWIND_DEFAULT = '0x8888888888888888888888888888888888888888';
+    assert.equal(getFlashUnwindDeploymentStatus('hyperevm').source, 'env_default');
+    process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM = '0x9999999999999999999999999999999999999999';
+    assert.equal(getFlashUnwindDeploymentStatus('hyperevm').source, 'env_chain');
+    assert.equal(
+      getFlashUnwindContractAddress('hyperevm'),
+      '0x9999999999999999999999999999999999999999'
+    );
+    delete process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+    delete process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+
+    // 5. buildAaveFlashUnwindPlan resolves Monad live automatically (previewOnly: false) & HyperEVM as needs_deploy (previewOnly: true)
+    const monadPlan = await buildAaveFlashUnwindPlan({
+      chain: 'monad',
+      poolAddress: NEVERLAND_POOL,
+      userAddress: USER,
+      positionInspectorFn: async () => MOCK_NEVERLAND_POSITION,
+      swapQuoterFn: async () => ({
+        provider: 'kyberswap',
+        router: CANONICAL_FLASH_SWAP_ROUTERS.kyberswapV2,
+        tokenIn: MONAD_SMON,
+        tokenInSymbol: 'sMON',
+        tokenOut: MONAD_WMON,
+        tokenOutSymbol: 'WMON',
+        amountInRaw: 75_000n * 10n ** 18n,
+        amountInUi: 75_000,
+        expectedOutRaw: 84_542n * 10n ** 18n,
+        expectedOutUi: 84_542,
+        minAmountOutRaw: 83_696n * 10n ** 18n,
+        minAmountOutUi: 83_696,
+        callData: '0xe21fd0e900000001',
+      }),
+      rpcCallFn: async (_u, method) =>
+        method === 'eth_getBalance' ? ({ result: '0x0', rpcUrl: 'mock' } as any) : ({ result: '0x', rpcUrl: 'mock' } as any),
+    });
+    assert.equal(monadPlan.contractDeployed, true);
+    assert.equal(monadPlan.previewOnly, false);
+    assert.equal(monadPlan.flashUnwindContract, '0x1F76416972DbB2e49761d3148455537A0aa14975');
+    assert.equal(monadPlan.deploymentStatus.status, 'deployed');
+    assert.equal(monadPlan.deploymentStatus.source, 'canonical_manifest');
+
+    const hyperPlan = await buildAaveFlashUnwindPlan({
+      chain: 'hyperevm',
+      poolAddress: '0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b',
+      userAddress: USER,
+      positionInspectorFn: async () => ({
+        ...MOCK_NEVERLAND_POSITION,
+        chain: 'hyperevm',
+        poolAddress: '0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b',
+      }),
+      swapQuoterFn: async () => ({
+        provider: 'kyberswap',
+        router: CANONICAL_FLASH_SWAP_ROUTERS.kyberswapV2,
+        tokenIn: MONAD_SMON,
+        tokenInSymbol: 'sMON',
+        tokenOut: MONAD_WMON,
+        tokenOutSymbol: 'WMON',
+        amountInRaw: 75_000n * 10n ** 18n,
+        amountInUi: 75_000,
+        expectedOutRaw: 84_542n * 10n ** 18n,
+        expectedOutUi: 84_542,
+        minAmountOutRaw: 83_696n * 10n ** 18n,
+        minAmountOutUi: 83_696,
+        callData: '0xe21fd0e900000001',
+      }),
+      rpcCallFn: async (_u, method) =>
+        method === 'eth_getBalance' ? ({ result: '0x0', rpcUrl: 'mock' } as any) : ({ result: '0x', rpcUrl: 'mock' } as any),
+    });
+    assert.equal(hyperPlan.contractDeployed, false);
+    assert.equal(hyperPlan.previewOnly, true);
+    assert.equal(hyperPlan.flashUnwindContract, null);
+    assert.equal(hyperPlan.deploymentStatus.status, 'needs_deploy');
+    assert.equal(hyperPlan.deploymentStatus.estimatedGas, 7_600_000);
+    assert.equal(hyperPlan.transactions.length, 0);
+  } finally {
+    if (prevMonad !== undefined) process.env.TURGALIUM_FLASH_UNWIND_MONAD = prevMonad;
+    else delete process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+    if (prevHyper !== undefined) process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM = prevHyper;
+    else delete process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+    if (prevDefault !== undefined) process.env.TURGALIUM_FLASH_UNWIND_DEFAULT = prevDefault;
+    else delete process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+  }
+});
+
+test('deploy-needed-contracts runner: CREATE2 prediction, funding math, fail-closed CLI parsing, secret scrubbing, and atomic manifest upsert', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const {
+    computeFlashUnwindCreate2Address,
+    computeFundingRequirement,
+    DEFAULT_DEPLOYER_ADDRESS,
+    getScriptCandidateRouters,
+    parseCliArgs,
+    redactSecrets,
+    SCRIPT_POOLS_BY_CHAIN_ID,
+    upsertDeploymentRecord,
+  } = await import('../scripts/deploy-needed-contracts.js');
+
+  // 1. CLI parsing is fail-closed
+  const defaultOpts = parseCliArgs([]);
+  assert.equal(defaultOpts.chainTarget, 'needed');
+  assert.equal(defaultOpts.dryRun, true);
+  assert.equal(defaultOpts.broadcast, false);
+
+  assert.throws(() => parseCliArgs(['--dry-run', '--broadcast']), /Cannot pass both/);
+  assert.throws(() => parseCliArgs(['--chain', 'fakenet']), /Unsupported --chain/);
+  assert.throws(() => parseCliArgs(['--owner', '0x0000000000000000000000000000000000000000']), /Invalid --owner/);
+
+  // 2. Funding calculation flags underfunded vs funded accurately
+  const underfunded = computeFundingRequirement({
+    deployer: DEFAULT_DEPLOYER_ADDRESS,
+    nativeSymbol: 'HYPE',
+    balanceWei: 0n,
+    gasPriceWei: 150_000_000n, // 0.15 gwei
+    chain: 'hyperevm',
+  });
+  assert.equal(underfunded.isFunded, false);
+  assert.ok(underfunded.shortfallWei > 0n);
+  assert.ok(underfunded.recommendedTopUpUi >= 0.05);
+
+  const funded = computeFundingRequirement({
+    deployer: DEFAULT_DEPLOYER_ADDRESS,
+    nativeSymbol: 'HYPE',
+    balanceWei: 50_000_000_000_000_000n, // 0.05 HYPE
+    gasPriceWei: 150_000_000n,
+    chain: 'hyperevm',
+  });
+  assert.equal(funded.isFunded, true);
+  assert.equal(funded.shortfallWei, 0n);
+
+  // 3. Secret scrubbing never leaks private keys
+  const fakeKey = '0x' + 'ab'.repeat(32);
+  const scrubbed = redactSecrets(
+    `TURGALIUM_DEPLOYER_PRIVATE_KEY=${fakeKey} --private-key ${fakeKey.slice(2)} raw=${fakeKey}`,
+    [fakeKey]
+  );
+  assert.ok(!scrubbed.includes('abababababababab'), 'Private key must be completely redacted');
+
+  // 4. Deterministic CREATE2 matches live Monad & simulated HyperEVM when artifact present
+  const artifactPath = path.resolve(process.cwd(), 'out/TurgaliumFlashUnwind.sol/TurgaliumFlashUnwind.json');
+  if (fs.existsSync(artifactPath)) {
+    const artifact = JSON.parse(fs.readFileSync(artifactPath, 'utf8')) as { bytecode: { object: string } };
+    const monadPred = computeFlashUnwindCreate2Address({
+      creationBytecodeHex: artifact.bytecode.object,
+      deployer: DEFAULT_DEPLOYER_ADDRESS,
+      pools: SCRIPT_POOLS_BY_CHAIN_ID[143],
+      routers: getScriptCandidateRouters(143),
+    });
+    assert.equal(monadPred, '0x1F76416972DbB2e49761d3148455537A0aa14975');
+
+    const hyperPred = computeFlashUnwindCreate2Address({
+      creationBytecodeHex: artifact.bytecode.object,
+      deployer: DEFAULT_DEPLOYER_ADDRESS,
+      pools: SCRIPT_POOLS_BY_CHAIN_ID[999],
+      routers: getScriptCandidateRouters(999),
+    });
+    assert.equal(hyperPred, '0xC19cdcf09507A9db407D10ce7Cd2C209fBF9E07f');
+  }
+
+  // 5. Atomic manifest upsert updates/sorts without duplicates
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'turgalium-deploy-test-'));
+  try {
+    const tmpManifest = path.join(tmpDir, 'deployments.json');
+    upsertDeploymentRecord(tmpManifest, {
+      chainId: 999,
+      chainKey: 'hyperevm',
+      chainName: 'HyperEVM',
+      contractName: 'TurgaliumFlashUnwind',
+      address: '0xC19cdcf09507A9db407D10ce7Cd2C209fBF9E07f',
+      deployTx: '0x' + '11'.repeat(32),
+      blockNumber: 52951040,
+      verifiedAt: '2026-12-03T23:30:00Z',
+      owner: DEFAULT_DEPLOYER_ADDRESS,
+      pendingOwner: USER,
+    });
+    const m2 = upsertDeploymentRecord(tmpManifest, {
+      chainId: 143,
+      chainKey: 'monad',
+      chainName: 'Monad',
+      contractName: 'TurgaliumFlashUnwind',
+      address: '0x1F76416972DbB2e49761d3148455537A0aa14975',
+      deployTx: '0x72c0447418f1a949240f62b85379e74d22ce4d4d370bc42fe0a36d1ebf988927',
+      blockNumber: 127585775,
+      verifiedAt: '2026-12-03T23:16:36Z',
+      owner: DEFAULT_DEPLOYER_ADDRESS,
+      pendingOwner: USER,
+    });
+    assert.equal(m2.deployments.length, 2);
+    assert.equal(m2.deployments[0].chainId, 143);
+    assert.equal(m2.deployments[1].chainId, 999);
+    // Upserting same chainId replaces instead of duplicating
+    const m3 = upsertDeploymentRecord(tmpManifest, {
+      ...m2.deployments[1],
+      blockNumber: 52951099,
+    });
+    assert.equal(m3.deployments.length, 2);
+    assert.equal(m3.deployments[1].blockNumber, 52951099);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
