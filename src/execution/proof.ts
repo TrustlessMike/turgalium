@@ -417,12 +417,108 @@ export async function buildPreSignSimulationProof(params: {
   const expectedBytes32 = solanaOwnerToUsdcAtaBytes32(batch.solanaDestination);
 
   // Parallel live RPC checks: blockNumber, user native balance, Solana pre-sweep balance snapshot
-  const [blockRes, balRes, solSnap] = await Promise.all([
+  let mintRecipientVerified = true;
+  const cctpWarnings: string[] = [];
+
+  // Pre-classify every call synchronously BEFORE launching network calls so we can fire
+  // eth_blockNumber, eth_getBalance, Solana pre-state, AND all independent eth_call probes
+  // in ONE single parallel wave (eliminating both the header-vs-probe RTT barrier and the
+  // 12x serial probe waterfall) while strictly preserving per-asset mutation ordering (MED-10)
+  // and fail-closed revert / ERC-20 false-return detection (CRIT-10).
+  const mutatedAssets = new Set<string>();
+  let probesScheduled = 0;
+
+  interface PlannedCallCheck {
+    call: PreparedChainBatch['calls'][number];
+    decoded: { actionType: string; summary: string };
+    mode: 'eth_call' | 'native_balance' | 'dependent' | 'budget_skipped';
+  }
+
+  const planned: PlannedCallCheck[] = [];
+  for (const call of batch.calls) {
+    const decoded = decodeCallSummary(call.to, call.data, call.value);
+
+    // CRIT-04 / CRIT-05: Verify Circle CCTP V1 & V2 mintRecipient bytes32 matches canonical Solana USDC ATA PDA!
+    if (decoded.actionType === 'cctp_deposit_for_burn' && call.data.length >= 202) {
+      const encodedRecipient = '0x' + call.data.slice(138, 202).toLowerCase();
+      if (encodedRecipient !== expectedBytes32.toLowerCase()) {
+        mintRecipientVerified = false;
+        cctpWarnings.push(
+          'CRITICAL: CCTP mintRecipient bytes32 does not match canonical Solana USDC ATA PDA!'
+        );
+      }
+    }
+
+    const assetMutated = mutatedAssets.has(call.assetId);
+    const isDependent =
+      assetMutated &&
+      (decoded.actionType === 'bridge_or_swap' ||
+        decoded.actionType === 'cctp_deposit_for_burn' ||
+        call.stepId.includes('after_defi'));
+
+    let mode: PlannedCallCheck['mode'] = 'dependent';
+    if (!isDependent && probesScheduled < 12 && call.data && call.data !== '0x') {
+      probesScheduled += 1;
+      mode = 'eth_call';
+    } else if (!isDependent && call.data === '0x') {
+      mode = 'native_balance';
+    } else if (!isDependent) {
+      mode = 'budget_skipped';
+    }
+
+    planned.push({ call, decoded, mode });
+
+    if (
+      decoded.actionType === 'erc20_approve' ||
+      decoded.actionType === 'aave_v3_withdraw' ||
+      decoded.actionType === 'compound_v3_withdraw' ||
+      decoded.actionType === 'compound_v2_redeem' ||
+      decoded.actionType === 'erc4626_redeem' ||
+      decoded.actionType === 'uniswap_v2_remove_liquidity' ||
+      decoded.actionType === 'uniswap_v3_nft_multicall'
+    ) {
+      mutatedAssets.add(call.assetId);
+    }
+  }
+
+  type RawEthCallOutcome =
+    | { kind: 'ok'; result: string | undefined; error?: { code?: number; message?: string } }
+    | { kind: 'throw'; message: string };
+
+  const [blockRes, balRes, solSnap, ethCallOutcomes] = await Promise.all([
     evmJsonRpcCall<string>(cfg.rpcUrls, 'eth_blockNumber', [], 4000).catch(() => ({ result: '0x0' })),
     evmJsonRpcCall<string>(cfg.rpcUrls, 'eth_getBalance', [batch.userAddress, 'latest'], 4000).catch(
       () => ({ result: '0x0' })
     ),
     fetchSolanaWalletBalances(batch.solanaDestination).catch(() => null),
+    Promise.all(
+      planned.map(async (item): Promise<RawEthCallOutcome | null> => {
+        if (item.mode !== 'eth_call') return null;
+        try {
+          // CRIT-10: NEVER discard evmJsonRpcCall return value! Inspect simRes.error AND simRes.result.
+          const simRes = await evmJsonRpcCall<string>(
+            cfg.rpcUrls,
+            'eth_call',
+            [
+              {
+                from: batch.userAddress,
+                to: item.call.to,
+                data: item.call.data,
+                value: item.call.value || '0x0',
+              },
+              'latest',
+            ],
+            3500
+          );
+          return { kind: 'ok', result: simRes.result, error: simRes.error };
+        } catch (err) {
+          return {
+            kind: 'throw',
+            message: err instanceof Error ? err.message : 'simulation reverted',
+          };
+        }
+      })
+    ),
   ]);
 
   const blockNumber = blockRes.result ? Number(BigInt(blockRes.result)) : 0;
@@ -446,90 +542,33 @@ export async function buildPreSignSimulationProof(params: {
   );
   const hasEnoughNativeGas = nativeBalanceUsd >= Math.max(0.15, estimatedGasUsd * 1.35);
 
-  let mintRecipientVerified = true;
   const warnings: string[] = [];
   if (!hasEnoughNativeGas) {
     warnings.push(
       `Wallet has ${nativeBalanceUi} ${cfg.nativeSymbol} (~$${nativeBalanceUsd.toFixed(2)}) on ${cfg.name}, below safe gas threshold (~$${(estimatedGasUsd * 1.35).toFixed(2)}). Use 1-Signature Sponsored Gasless Sweep.`
     );
   }
+  warnings.push(...cctpWarnings);
 
-  // Track mutating calls per asset/target instead of a single global flag (MED-10)
-  const mutatedAssets = new Set<string>();
-  let probesRun = 0;
-  const checks: DecodedCallCheck[] = [];
-
-  for (const call of batch.calls) {
-    const decoded = decodeCallSummary(call.to, call.data, call.value);
-
-    // CRIT-04 / CRIT-05: Verify Circle CCTP V1 & V2 mintRecipient bytes32 matches canonical Solana USDC ATA PDA!
-    if (decoded.actionType === 'cctp_deposit_for_burn' && call.data.length >= 202) {
-      const encodedRecipient = '0x' + call.data.slice(138, 202).toLowerCase();
-      if (encodedRecipient !== expectedBytes32.toLowerCase()) {
-        mintRecipientVerified = false;
-        warnings.push(
-          'CRITICAL: CCTP mintRecipient bytes32 does not match canonical Solana USDC ATA PDA!'
-        );
-      }
+  const probeResults: Array<{
+    preflightStatus: DecodedCallCheck['preflightStatus'];
+    preflightDetail: string;
+    warning?: string;
+  }> = planned.map((item, idx) => {
+    const { call, decoded, mode } = item;
+    if (mode === 'dependent') {
+      return {
+        preflightStatus: 'dependent_ok',
+        preflightDetail: 'Sequenced after prior approval/withdrawal for this asset in atomic bundle',
+      };
     }
-
-    const assetMutated = mutatedAssets.has(call.assetId);
-    const isDependent =
-      assetMutated &&
-      (decoded.actionType === 'bridge_or_swap' ||
-        decoded.actionType === 'cctp_deposit_for_burn' ||
-        call.stepId.includes('after_defi'));
-
-    let preflightStatus: DecodedCallCheck['preflightStatus'] = 'dependent_ok';
-    let preflightDetail = 'Sequenced after prior approval/withdrawal for this asset in atomic bundle';
-
-    if (!isDependent && probesRun < 12 && call.data && call.data !== '0x') {
-      probesRun += 1;
-      try {
-        // CRIT-10: NEVER discard evmJsonRpcCall return value! Inspect simRes.error AND simRes.result.
-        const simRes = await evmJsonRpcCall<string>(
-          cfg.rpcUrls,
-          'eth_call',
-          [{ from: batch.userAddress, to: call.to, data: call.data, value: call.value || '0x0' }, 'latest'],
-          3500
-        );
-
-        if (simRes.error) {
-          const errMsg = simRes.error.message || `JSON-RPC error code ${simRes.error.code ?? 'unknown'}`;
-          preflightStatus = 'reverted';
-          preflightDetail = `Reverted in eth_call: ${errMsg.slice(0, 120)}`;
-          warnings.push(`${call.assetSymbol}: ${preflightDetail}`);
-        } else if (simRes.result === undefined) {
-          preflightStatus = 'rpc_skipped';
-          preflightDetail = 'RPC returned empty eth_call result';
-        } else if (
-          (decoded.actionType === 'erc20_approve' ||
-            decoded.actionType === 'erc20_transfer' ||
-            decoded.actionType === 'burn_dead') &&
-          isFalseErc20BoolReturn(simRes.result)
-        ) {
-          preflightStatus = 'reverted';
-          preflightDetail = 'ERC-20 call returned false in eth_call simulation';
-          warnings.push(`${call.assetSymbol}: ${preflightDetail}`);
-        } else {
-          preflightStatus = 'verified';
-          preflightDetail =
-            blockNumber > 0
-              ? `eth_call passed at block #${blockNumber.toLocaleString()}`
-              : 'eth_call simulation passed';
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'simulation reverted';
-        if (msg.toLowerCase().includes('revert') || msg.toLowerCase().includes('execution reverted')) {
-          preflightStatus = 'reverted';
-          preflightDetail = `Reverted in eth_call: ${msg.slice(0, 120)}`;
-          warnings.push(`${call.assetSymbol}: ${preflightDetail}`);
-        } else {
-          preflightStatus = 'rpc_skipped';
-          preflightDetail = 'RPC state check skipped (node unreachable)';
-        }
-      }
-    } else if (!isDependent && call.data === '0x') {
+    if (mode === 'budget_skipped') {
+      return {
+        preflightStatus: 'rpc_skipped',
+        preflightDetail: 'Skipped preflight probe (probe budget reached)',
+      };
+    }
+    if (mode === 'native_balance') {
       let sendWei = 0n;
       try {
         sendWei = BigInt(call.value || '0x0');
@@ -537,39 +576,93 @@ export async function buildPreSignSimulationProof(params: {
         sendWei = 0n;
       }
       if (sendWei > nativeBalanceWei) {
-        preflightStatus = 'reverted';
-        preflightDetail = 'Insufficient native balance for value transfer';
-        warnings.push(`${call.assetSymbol}: ${preflightDetail}`);
-      } else {
-        preflightStatus = 'verified';
-        preflightDetail = 'Native transfer value verified against live balance';
+        const detail = 'Insufficient native balance for value transfer';
+        return {
+          preflightStatus: 'reverted',
+          preflightDetail: detail,
+          warning: `${call.assetSymbol}: ${detail}`,
+        };
       }
-    } else if (!isDependent) {
-      preflightStatus = 'rpc_skipped';
-      preflightDetail = 'Skipped preflight probe (probe budget reached)';
+      return {
+        preflightStatus: 'verified',
+        preflightDetail: 'Native transfer value verified against live balance',
+      };
     }
 
+    const raw = ethCallOutcomes[idx];
+    if (!raw) {
+      return {
+        preflightStatus: 'rpc_skipped',
+        preflightDetail: 'RPC state check skipped',
+      };
+    }
+    if (raw.kind === 'throw') {
+      const msg = raw.message;
+      if (msg.toLowerCase().includes('revert') || msg.toLowerCase().includes('execution reverted')) {
+        const detail = `Reverted in eth_call: ${msg.slice(0, 120)}`;
+        return {
+          preflightStatus: 'reverted',
+          preflightDetail: detail,
+          warning: `${call.assetSymbol}: ${detail}`,
+        };
+      }
+      return {
+        preflightStatus: 'rpc_skipped',
+        preflightDetail: 'RPC state check skipped (node unreachable)',
+      };
+    }
+
+    if (raw.error) {
+      const errMsg = raw.error.message || `JSON-RPC error code ${raw.error.code ?? 'unknown'}`;
+      const detail = `Reverted in eth_call: ${errMsg.slice(0, 120)}`;
+      return {
+        preflightStatus: 'reverted',
+        preflightDetail: detail,
+        warning: `${call.assetSymbol}: ${detail}`,
+      };
+    }
+    if (raw.result === undefined) {
+      return {
+        preflightStatus: 'rpc_skipped',
+        preflightDetail: 'RPC returned empty eth_call result',
+      };
+    }
     if (
-      decoded.actionType === 'erc20_approve' ||
-      decoded.actionType === 'aave_v3_withdraw' ||
-      decoded.actionType === 'compound_v3_withdraw' ||
-      decoded.actionType === 'compound_v2_redeem' ||
-      decoded.actionType === 'erc4626_redeem' ||
-      decoded.actionType === 'uniswap_v2_remove_liquidity' ||
-      decoded.actionType === 'uniswap_v3_nft_multicall'
+      (decoded.actionType === 'erc20_approve' ||
+        decoded.actionType === 'erc20_transfer' ||
+        decoded.actionType === 'burn_dead') &&
+      isFalseErc20BoolReturn(raw.result)
     ) {
-      mutatedAssets.add(call.assetId);
+      const detail = 'ERC-20 call returned false in eth_call simulation';
+      return {
+        preflightStatus: 'reverted',
+        preflightDetail: detail,
+        warning: `${call.assetSymbol}: ${detail}`,
+      };
     }
+    return {
+      preflightStatus: 'verified',
+      preflightDetail:
+        blockNumber > 0
+          ? `eth_call passed at block #${blockNumber.toLocaleString()}`
+          : 'eth_call simulation passed',
+    };
+  });
 
-    checks.push({
+  const checks: DecodedCallCheck[] = new Array(planned.length);
+  for (let i = 0; i < planned.length; i += 1) {
+    const { call, decoded } = planned[i];
+    const r = probeResults[i];
+    if (r.warning) warnings.push(r.warning);
+    checks[i] = {
       stepId: call.stepId,
       assetSymbol: call.assetSymbol,
       actionType: decoded.actionType,
       target: call.to,
       summary: decoded.summary,
-      preflightStatus,
-      preflightDetail,
-    });
+      preflightStatus: r.preflightStatus,
+      preflightDetail: r.preflightDetail,
+    };
   }
 
   const grossUsd = Number(

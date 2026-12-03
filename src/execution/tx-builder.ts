@@ -53,7 +53,7 @@ import {
   encodeMulticall3Aggregate3,
   evmJsonRpcCall,
 } from '../scanner/rpc.js';
-import { fetchWithTimeout, mapWithConcurrency, settleWithConcurrency } from '../lib/http.js';
+import { defaultFetch, fetchWithTimeout, mapWithConcurrency, settleWithConcurrency } from '../lib/http.js';
 import type {
   ChainedFollowUpPlan,
   DefiExitPlan,
@@ -125,8 +125,8 @@ interface QuoteState {
   throttled: boolean;
 }
 
-/** Max simultaneous live quote lookups per chain batch (public quote APIs rate-limit bursts). */
-const QUOTE_CONCURRENCY = 4;
+/** Max simultaneous live quote lookups per chain batch (matches prepareBatch concurrency). */
+const QUOTE_CONCURRENCY = 6;
 
 /**
  * Fetch with a per-attempt timeout and one backoff retry on 429 / 5xx / timeout,
@@ -143,7 +143,7 @@ async function fetchQuote(
     retries?: number;
   }
 ): Promise<Response | null> {
-  const fetcher = opts?.fetcher ?? globalThis.fetch.bind(globalThis);
+  const fetcher = opts?.fetcher ?? defaultFetch;
   const maxAttempts = Math.max(1, (opts?.retries ?? 1) + 1);
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (opts?.signal?.aborted) return null;
@@ -2181,10 +2181,27 @@ export async function prepareChainBatchExecution(params: {
     }
   }
 
+  // Request-scoped memoization for eth_call simulations, Aave/Compound safety checks, and ERC-20 allowances
+  // so multi-asset chain batches never pay duplicate RPCs for identical calls/pools.
+  const simMemo = new Map<string, Promise<{ ok: boolean; reason?: string }>>();
+  const rawSimFn = routeAuctionOptions?.simulateTxFn;
+  const memoizedSimFn = rawSimFn
+    ? (tx: AuctionExecutableTx) => {
+        const key = `${tx.chain}:${tx.from.toLowerCase()}:${tx.to.toLowerCase()}:${tx.value ?? '0x0'}:${tx.data}`;
+        let p = simMemo.get(key);
+        if (!p) {
+          p = rawSimFn(tx);
+          simMemo.set(key, p);
+        }
+        return p;
+      }
+    : undefined;
+
   const effectiveAuctionOptions: RouteAuctionExecutionOptions | undefined =
     routeAuctionOptions || allowHighCost || liveChainNativeBalanceWei !== undefined
       ? {
           ...(routeAuctionOptions ?? {}),
+          ...(memoizedSimFn ? { simulateTxFn: memoizedSimFn } : {}),
           ...(allowHighCost || routeAuctionOptions?.allowHighCost !== undefined
             ? { allowHighCost: routeAuctionOptions?.allowHighCost ?? allowHighCost }
             : {}),
@@ -2193,6 +2210,40 @@ export async function prepareChainBatchExecution(params: {
             : {}),
         }
       : undefined;
+
+  const aaveSafetyMemo = new Map<string, Promise<AaveAccountSafety>>();
+  const baseAaveSafetyFn = aaveSafetyCheckFn ?? checkAaveV3AccountSafety;
+  const memoizedAaveSafetyFn: AaveSafetyCheckFn = (c, addr, poolAddr) => {
+    const key = `${c}:${addr.toLowerCase()}:${(poolAddr ?? '').toLowerCase()}`;
+    let p = aaveSafetyMemo.get(key);
+    if (!p) {
+      p = baseAaveSafetyFn(c, addr, poolAddr);
+      aaveSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+  const compoundSafetyMemo = new Map<string, Promise<CompoundAccountSafety>>();
+  const baseCompoundSafetyFn = compoundSafetyCheckFn ?? checkCompoundAccountSafety;
+  const memoizedCompoundSafetyFn: CompoundSafetyCheckFn = (pArgs) => {
+    const key = `${pArgs.chain}:${pArgs.protocolId}:${pArgs.userAddress.toLowerCase()}:${pArgs.targetAddress.toLowerCase()}`;
+    let p = compoundSafetyMemo.get(key);
+    if (!p) {
+      p = baseCompoundSafetyFn(pArgs);
+      compoundSafetyMemo.set(key, p);
+    }
+    return p;
+  };
+  const allowanceMemo = new Map<string, Promise<bigint>>();
+  const baseAllowanceFn = allowanceCheckFn ?? checkErc20Allowance;
+  const memoizedAllowanceFn: Erc20AllowanceCheckFn = (pArgs) => {
+    const key = `${pArgs.chain}:${pArgs.tokenAddress.toLowerCase()}:${pArgs.owner.toLowerCase()}:${pArgs.spender.toLowerCase()}`;
+    let p = allowanceMemo.get(key);
+    if (!p) {
+      p = baseAllowanceFn(pArgs);
+      allowanceMemo.set(key, p);
+    }
+    return p;
+  };
   const preBatchGrossUsd = assets
     .filter(
       (a) =>
@@ -2537,11 +2588,11 @@ export async function prepareChainBatchExecution(params: {
       protocolFeeBps: feeConfig.feeBps,
       feeRecipientEvm: feeConfig.feeRecipientEvm,
       followUpQuoteFn,
-      aaveSafetyCheckFn,
+      aaveSafetyCheckFn: memoizedAaveSafetyFn,
       aaveDebtInspectorFn,
       aaveFlashUnwindPlannerFn,
-      compoundSafetyCheckFn,
-      allowanceCheckFn,
+      compoundSafetyCheckFn: memoizedCompoundSafetyFn,
+      allowanceCheckFn: memoizedAllowanceFn,
       routeAuctionOptions: effectiveAuctionOptions,
     })
   );
@@ -2557,6 +2608,286 @@ export async function prepareChainBatchExecution(params: {
     'uniswap_v3_nft',
     'balancer_v2_lp',
   ]);
+
+  type FollowUpTaskResult = {
+    calls: PreparedBatchCall[];
+    trackers: PreparedChainBatch['bridgeTrackers'];
+    auctions: typeof collectedAuctions;
+    notes: string[];
+    maxSec: number;
+    bundled: boolean;
+    provider?: ChainedFollowUpPlan['bridgeProvider'];
+  };
+
+  // Run ALL DeFi follow-up bridge/CCTP chaining across all DeFi unwind positions IN PARALLEL
+  // (eliminates serial N-DeFi waterfall when a chain holds multiple Aave/Compound/Vault positions!).
+  const parallelFollowUpsByIdx: Array<FollowUpTaskResult[] | null> = await Promise.all(
+    results.map(async (res, idx): Promise<FollowUpTaskResult[] | null> => {
+      if (res.status !== 'fulfilled') return null;
+      const prep = res.value;
+      const asset = remainingExecutableAssets[idx];
+      if (!bundleDefiCctp || !DEFI_UNWIND_PROVIDERS.has(prep.provider)) return null;
+      const unlockedList = prep.chainedFollowUpPlan?.unlockedAssets ?? [];
+      if (unlockedList.length === 0) return null;
+
+      return mapWithConcurrency(
+        unlockedList,
+        QUOTE_CONCURRENCY,
+        async (unlocked): Promise<FollowUpTaskResult> => {
+          const local: FollowUpTaskResult = {
+            calls: [],
+            trackers: [],
+            auctions: [],
+            notes: [],
+            maxSec: 0,
+            bundled: false,
+          };
+          let unlockedRaw = 0n;
+          try {
+            unlockedRaw = BigInt(unlocked.expectedRawAmount);
+          } catch {
+            unlockedRaw = 0n;
+          }
+          if (unlockedRaw <= 0n || !unlocked.address) return local;
+
+          const isNativeUsdc = unlocked.address.toLowerCase() === cfg.usdcAddress.toLowerCase();
+          const expectedUsdcDecimals = getChainUsdcDecimals(cfg.id);
+          // CRIT-02: Never size bundled CCTP transfers (which spend user's real USDC in the same atomic batch)
+          // from an unverified/uncurated ERC-4626 or receipt balance!
+          const erc4626CctpAllowed =
+            prep.provider !== 'erc4626' ||
+            (Boolean(prep.defiExitPlan?.expectedUnderlyingRaw) &&
+              prep.defiExitPlan?.preflightStatus === 'verified' &&
+              prep.defiExitPlan?.supportsAtomicBatch !== false &&
+              unlocked.decimals === expectedUsdcDecimals &&
+              (isCuratedDefiVault(chain, asset.address) || Boolean(prep.defiExitPlan?.simulatedLive)));
+          const receiptOutputVerified =
+            (prep.provider !== 'yearn_v2' && prep.provider !== 'compound_v2') ||
+            (Boolean(prep.defiExitPlan?.expectedUnderlyingRaw) &&
+              prep.defiExitPlan?.preflightStatus !== 'blocked');
+
+          if (isNativeUsdc && (!erc4626CctpAllowed || !receiptOutputVerified)) {
+            local.notes.push(
+              `Skipped atomic CCTP bundling for ${asset.symbol}: unverified or non-curated vault receipt output must confirm onchain before sizing a USDC bridge.`
+            );
+            return local;
+          }
+
+          const canCctpBundle =
+            isNativeUsdc &&
+            erc4626CctpAllowed &&
+            receiptOutputVerified &&
+            outputAsset === 'USDC' &&
+            Boolean(cfg.cctpTokenMessenger && cfg.cctpDomain !== null) &&
+            (bridgePreference === 'cctp' ||
+              (bridgePreference === 'auto' &&
+                (prep.provider === 'aave_v3' ||
+                  prep.provider === 'aave_v2' ||
+                  prep.provider === 'compound_v3' ||
+                  prep.provider === 'compound_v2' ||
+                  prep.provider === 'erc4626' ||
+                  prep.provider === 'yearn_v2')));
+
+          if (canCctpBundle && cfg.cctpTokenMessenger) {
+            const { feeRaw, netRaw } = splitRawAmountForFee(unlockedRaw, feeConfig);
+            const bridgeRaw = feeConfig.feeRecipientEvm ? netRaw : unlockedRaw;
+            if (bridgeRaw <= 0n) return local;
+            const netUi = Number(bridgeRaw) / 10 ** unlocked.decimals;
+
+            if (feeConfig.feeRecipientEvm && feeRaw > 0n) {
+              local.calls.push({
+                stepId: 'protocol_fee_transfer_after_defi',
+                assetId: asset.id,
+                assetSymbol: asset.symbol,
+                action: asset.action,
+                provider: 'circle_cctp',
+                label: `Protocol Fee (${feeConfig.feePercent}% USDC → ${feeConfig.feeDestinationType === 'wallet' ? 'Treasury Wallet' : 'TurgaliumFeeVault'})`,
+                description: `Routes ${(Number(feeRaw) / 10 ** unlocked.decimals).toFixed(2)} USDC (${feeConfig.feeBps} bps) to ${feeConfig.feeRecipientEvm}`,
+                to: cfg.usdcAddress,
+                data: encodeErc20Transfer(feeConfig.feeRecipientEvm, feeRaw),
+                value: '0x0',
+              });
+            }
+            local.calls.push({
+              stepId: 'approve_cctp_after_defi',
+              assetId: asset.id,
+              assetSymbol: asset.symbol,
+              action: asset.action,
+              provider: 'circle_cctp',
+              label: `Approve withdrawn ${netUi.toFixed(2)} USDC for Circle CCTP`,
+              description: `Batched immediately after ${asset.protocol} withdrawal in the same atomic call bundle`,
+              to: cfg.usdcAddress,
+              data: encodeErc20Approve(cfg.cctpTokenMessenger, bridgeRaw),
+              value: '0x0',
+            });
+            const effectiveCctpVersion = cfg.cctpVersion ?? 1;
+            const effectiveBundleTransferMode: CctpTransferMode =
+              effectiveCctpVersion === 2 ? cctpTransferMode ?? 'fast' : 'standard';
+            const bundleFetcher = effectiveAuctionOptions?.fetcher;
+            const bundleFeeQuote =
+              effectiveCctpVersion === 2 && cfg.cctpDomain !== null
+                ? await fetchCctpV2BurnFee({
+                    sourceDomain: cfg.cctpDomain,
+                    destinationDomain: SOLANA_CCTP_DOMAIN,
+                    mode: effectiveBundleTransferMode,
+                    rawUsdcAmount: bridgeRaw,
+                    timeoutMs: 2500,
+                    fetcher: bundleFetcher
+                      ? ((input: RequestInfo | URL, init?: RequestInit) =>
+                          bundleFetcher(
+                            typeof input === 'string'
+                              ? input
+                              : input instanceof URL
+                              ? input.toString()
+                              : input.url,
+                            init
+                          )) as typeof fetch
+                      : undefined,
+                  })
+                : null;
+            const bundleEstSec = getCctpEstimatedSeconds(cfg.id, effectiveBundleTransferMode);
+
+            local.calls.push({
+              stepId: 'cctp_deposit_for_burn_after_defi',
+              assetId: asset.id,
+              assetSymbol: asset.symbol,
+              action: asset.action,
+              provider: 'circle_cctp',
+              label: `Bridge withdrawn ${netUi.toFixed(2)} USDC → Solana (Circle CCTP${effectiveCctpVersion === 2 && effectiveBundleTransferMode === 'fast' ? ' V2 Fast' : ''})`,
+              description: `Native 1:1 Circle CCTP burn (Domain ${cfg.cctpDomain} → Domain 5 Solana) in the same click`,
+              to: cfg.cctpTokenMessenger,
+              data: encodeCctpDepositForBurn({
+                rawUsdcAmount: bridgeRaw,
+                destinationDomain: SOLANA_CCTP_DOMAIN,
+                solanaMintRecipientBytes32: mintRecipientBytes32,
+                usdcAddress: cfg.usdcAddress,
+                cctpVersion: effectiveCctpVersion,
+                transferMode: effectiveBundleTransferMode,
+                fastFeeBps: bundleFeeQuote?.feeBps,
+                maxFee: bundleFeeQuote?.maxFeeRaw,
+                minFinalityThreshold: bundleFeeQuote?.minFinalityThreshold,
+              }),
+              value: '0x0',
+            });
+            local.maxSec = Math.max(local.maxSec, bundleEstSec);
+            local.trackers.push({
+              assetId: asset.id,
+              assetSymbol: asset.symbol,
+              provider: 'circle_cctp',
+              estimatedOutput: `${netUi.toFixed(2)} USDC (Atomic DeFi Exit + CCTP)`,
+              estimatedSeconds: bundleEstSec,
+              requiresSolanaClaim: true,
+            });
+            local.notes.push(
+              `Bundled ${asset.protocol} ${asset.symbol} withdrawal + ${feeConfig.feePercent}% protocol fee + Circle CCTP bridge atomically in 1 click (poll /api/cctp/attestation for Solana receiveMessage claim).`
+            );
+            local.bundled = true;
+            local.provider = 'circle_cctp';
+            return local;
+          }
+
+          // Non-USDC underlying (aWETH, cWETHv3, ERC-4626 DAI/USDS/WETH, LP token0/token1, or SOL output):
+          // Chain live Relay / LI.FI swap+bridge call(s) in the SAME EIP-5792 atomic batch!
+          const syntheticUnderlyingAsset: ScannedAsset = {
+            ...asset,
+            id: `${asset.id}:unlocked:${unlocked.symbol.toLowerCase()}`,
+            address: unlocked.address,
+            symbol: unlocked.symbol,
+            name: `${unlocked.symbol} (unlocked from ${asset.symbol})`,
+            decimals: unlocked.decimals,
+            kind: 'erc20',
+            protocol: undefined,
+            protocolAddress: undefined,
+            rawBalance: unlockedRaw.toString(),
+            uiBalance: unlocked.expectedUiAmount,
+            grossUsd: unlocked.estimatedUsd,
+            action: isNativeUsdc ? 'BRIDGE_DIRECT_USDC' : 'SELL_AND_BRIDGE',
+          };
+
+          try {
+            const followUpPrep = await quoteFollowUpBridge(
+              syntheticUnderlyingAsset,
+              userAddress,
+              solanaDestination,
+              outputAsset,
+              bridgePreference,
+              feeConfig
+            );
+
+            const gateResult =
+              typeof followUpPrep.quotedOutUsd === 'number'
+                ? evaluateLiveQuoteHaircut({
+                    grossUsd: unlocked.estimatedUsd,
+                    quoteOutUsd: followUpPrep.quotedOutUsd,
+                    actualGasUsd: followUpPrep.estimatedGasUsd ?? asset.batchedGasUsd ?? 0,
+                    allowHighCost,
+                  })
+                : { passed: true, reason: '' };
+
+            if (!gateResult.passed) {
+              local.notes.push(`${unlocked.symbol} (post-${asset.symbol} unwind): ${gateResult.reason}`);
+              return local;
+            }
+
+            if (followUpPrep.transactions.length > 0) {
+              for (const ftx of followUpPrep.transactions) {
+                const taggedStepId = ftx.stepId.includes('after_defi')
+                  ? ftx.stepId
+                  : `${ftx.stepId}_after_defi`;
+                local.calls.push({
+                  stepId: taggedStepId,
+                  assetId: asset.id,
+                  assetSymbol: unlocked.symbol,
+                  action: asset.action,
+                  provider: followUpPrep.provider,
+                  label: ftx.label,
+                  description: `${ftx.description} (chained immediately after ${asset.symbol} unwind)`,
+                  to: ftx.to,
+                  data: ftx.data,
+                  value: ftx.value || '0x0',
+                  gas: ftx.gas,
+                });
+              }
+              local.maxSec = Math.max(local.maxSec, followUpPrep.estimatedSeconds);
+              local.trackers.push({
+                assetId: asset.id,
+                assetSymbol: `${asset.symbol}→${unlocked.symbol}`,
+                provider: followUpPrep.provider,
+                requestId: followUpPrep.requestId,
+                estimatedOutput: followUpPrep.estimatedOutput,
+                estimatedSeconds: followUpPrep.estimatedSeconds,
+                requiresSolanaClaim: followUpPrep.provider === 'circle_cctp',
+              });
+              if (followUpPrep.routeAuction) {
+                local.auctions.push({
+                  assetId: syntheticUnderlyingAsset.id,
+                  grossUsd: unlocked.estimatedUsd,
+                  auction: followUpPrep.routeAuction,
+                });
+              }
+              local.notes.push(
+                `Chained ${asset.protocol || prep.provider} ${asset.symbol} unwind → ${unlocked.expectedUiAmount} ${unlocked.symbol} swap & bridge via ${followUpPrep.provider} in 1 EIP-5792 batch.`
+              );
+              local.bundled = true;
+              if (
+                followUpPrep.provider === 'relay' ||
+                followUpPrep.provider === 'lifi' ||
+                followUpPrep.provider === 'circle_cctp' ||
+                followUpPrep.provider === 'mayan_swift' ||
+                followUpPrep.provider === 'debridge_dln'
+              ) {
+                local.provider = followUpPrep.provider;
+              }
+            }
+          } catch {
+            // Non-fatal: keep the DeFi unwind call in the batch and emit clean chainedFollowUpPlan
+            // so legacy wallets / UI can auto-advance to bridging without manual re-scanning!
+          }
+          return local;
+        }
+      );
+    })
+  );
 
   for (let idx = 0; idx < results.length; idx++) {
     const res = results[idx];
@@ -2624,281 +2955,13 @@ export async function prepareChainBatchExecution(params: {
       });
     }
 
-    // 1-Click Withdraw -> Swap -> Bridge Chaining for ALL DeFi protocols
-    // (Aave v2/v3 USDC & non-USDC, Compound v2/v3, ERC-4626 using previewRedeem, Uni v2/v3 LP)
+    // Splice pre-computed parallel DeFi follow-up outcomes in deterministic asset order
     if (DEFI_UNWIND_PROVIDERS.has(prep.provider)) {
-      const unlockedList = prep.chainedFollowUpPlan?.unlockedAssets ?? [];
       let bundledAny = false;
       let lastBundledProvider: ChainedFollowUpPlan['bridgeProvider'] = 'pending_after_unwind';
+      const followUpOutcomes = parallelFollowUpsByIdx[idx];
 
-      if (bundleDefiCctp && unlockedList.length > 0) {
-        type FollowUpTaskResult = {
-          calls: PreparedBatchCall[];
-          trackers: PreparedChainBatch['bridgeTrackers'];
-          auctions: typeof collectedAuctions;
-          notes: string[];
-          maxSec: number;
-          bundled: boolean;
-          provider?: ChainedFollowUpPlan['bridgeProvider'];
-        };
-
-        const followUpOutcomes = await mapWithConcurrency(
-          unlockedList,
-          QUOTE_CONCURRENCY,
-          async (unlocked): Promise<FollowUpTaskResult> => {
-            const local: FollowUpTaskResult = {
-              calls: [],
-              trackers: [],
-              auctions: [],
-              notes: [],
-              maxSec: 0,
-              bundled: false,
-            };
-            let unlockedRaw = 0n;
-            try {
-              unlockedRaw = BigInt(unlocked.expectedRawAmount);
-            } catch {
-              unlockedRaw = 0n;
-            }
-            if (unlockedRaw <= 0n || !unlocked.address) return local;
-
-            const isNativeUsdc = unlocked.address.toLowerCase() === cfg.usdcAddress.toLowerCase();
-            const expectedUsdcDecimals = getChainUsdcDecimals(cfg.id);
-            // CRIT-02: Never size bundled CCTP transfers (which spend user's real USDC in the same atomic batch)
-            // from an unverified/uncurated ERC-4626 or receipt balance!
-            const erc4626CctpAllowed =
-              prep.provider !== 'erc4626' ||
-              (Boolean(prep.defiExitPlan?.expectedUnderlyingRaw) &&
-                prep.defiExitPlan?.preflightStatus === 'verified' &&
-                prep.defiExitPlan?.supportsAtomicBatch !== false &&
-                unlocked.decimals === expectedUsdcDecimals &&
-                (isCuratedDefiVault(chain, asset.address) || Boolean(prep.defiExitPlan?.simulatedLive)));
-            const receiptOutputVerified =
-              (prep.provider !== 'yearn_v2' && prep.provider !== 'compound_v2') ||
-              (Boolean(prep.defiExitPlan?.expectedUnderlyingRaw) &&
-                prep.defiExitPlan?.preflightStatus !== 'blocked');
-
-            if (isNativeUsdc && (!erc4626CctpAllowed || !receiptOutputVerified)) {
-              local.notes.push(
-                `Skipped atomic CCTP bundling for ${asset.symbol}: unverified or non-curated vault receipt output must confirm onchain before sizing a USDC bridge.`
-              );
-              return local;
-            }
-
-            const canCctpBundle =
-              isNativeUsdc &&
-              erc4626CctpAllowed &&
-              receiptOutputVerified &&
-              outputAsset === 'USDC' &&
-              Boolean(cfg.cctpTokenMessenger && cfg.cctpDomain !== null) &&
-              (bridgePreference === 'cctp' ||
-                (bridgePreference === 'auto' &&
-                  (prep.provider === 'aave_v3' ||
-                    prep.provider === 'aave_v2' ||
-                    prep.provider === 'compound_v3' ||
-                    prep.provider === 'compound_v2' ||
-                    prep.provider === 'erc4626' ||
-                    prep.provider === 'yearn_v2')));
-
-            if (canCctpBundle && cfg.cctpTokenMessenger) {
-              const { feeRaw, netRaw } = splitRawAmountForFee(unlockedRaw, feeConfig);
-              const bridgeRaw = feeConfig.feeRecipientEvm ? netRaw : unlockedRaw;
-              if (bridgeRaw <= 0n) return local;
-              const netUi = Number(bridgeRaw) / 10 ** unlocked.decimals;
-
-              if (feeConfig.feeRecipientEvm && feeRaw > 0n) {
-                local.calls.push({
-                  stepId: 'protocol_fee_transfer_after_defi',
-                  assetId: asset.id,
-                  assetSymbol: asset.symbol,
-                  action: asset.action,
-                  provider: 'circle_cctp',
-                  label: `Protocol Fee (${feeConfig.feePercent}% USDC → ${feeConfig.feeDestinationType === 'wallet' ? 'Treasury Wallet' : 'TurgaliumFeeVault'})`,
-                  description: `Routes ${(Number(feeRaw) / 10 ** unlocked.decimals).toFixed(2)} USDC (${feeConfig.feeBps} bps) to ${feeConfig.feeRecipientEvm}`,
-                  to: cfg.usdcAddress,
-                  data: encodeErc20Transfer(feeConfig.feeRecipientEvm, feeRaw),
-                  value: '0x0',
-                });
-              }
-              local.calls.push({
-                stepId: 'approve_cctp_after_defi',
-                assetId: asset.id,
-                assetSymbol: asset.symbol,
-                action: asset.action,
-                provider: 'circle_cctp',
-                label: `Approve withdrawn ${netUi.toFixed(2)} USDC for Circle CCTP`,
-                description: `Batched immediately after ${asset.protocol} withdrawal in the same atomic call bundle`,
-                to: cfg.usdcAddress,
-                data: encodeErc20Approve(cfg.cctpTokenMessenger, bridgeRaw),
-                value: '0x0',
-              });
-              const effectiveCctpVersion = cfg.cctpVersion ?? 1;
-              const effectiveBundleTransferMode: CctpTransferMode =
-                effectiveCctpVersion === 2 ? cctpTransferMode ?? 'fast' : 'standard';
-              const bundleFetcher = effectiveAuctionOptions?.fetcher;
-              const bundleFeeQuote =
-                effectiveCctpVersion === 2 && cfg.cctpDomain !== null
-                  ? await fetchCctpV2BurnFee({
-                      sourceDomain: cfg.cctpDomain,
-                      destinationDomain: SOLANA_CCTP_DOMAIN,
-                      mode: effectiveBundleTransferMode,
-                      rawUsdcAmount: bridgeRaw,
-                      timeoutMs: 2500,
-                      fetcher: bundleFetcher
-                        ? ((input: RequestInfo | URL, init?: RequestInit) =>
-                            bundleFetcher(
-                              typeof input === 'string'
-                                ? input
-                                : input instanceof URL
-                                ? input.toString()
-                                : input.url,
-                              init
-                            )) as typeof fetch
-                        : undefined,
-                    })
-                  : null;
-              const bundleEstSec = getCctpEstimatedSeconds(cfg.id, effectiveBundleTransferMode);
-
-              local.calls.push({
-                stepId: 'cctp_deposit_for_burn_after_defi',
-                assetId: asset.id,
-                assetSymbol: asset.symbol,
-                action: asset.action,
-                provider: 'circle_cctp',
-                label: `Bridge withdrawn ${netUi.toFixed(2)} USDC → Solana (Circle CCTP${effectiveCctpVersion === 2 && effectiveBundleTransferMode === 'fast' ? ' V2 Fast' : ''})`,
-                description: `Native 1:1 Circle CCTP burn (Domain ${cfg.cctpDomain} → Domain 5 Solana) in the same click`,
-                to: cfg.cctpTokenMessenger,
-                data: encodeCctpDepositForBurn({
-                  rawUsdcAmount: bridgeRaw,
-                  destinationDomain: SOLANA_CCTP_DOMAIN,
-                  solanaMintRecipientBytes32: mintRecipientBytes32,
-                  usdcAddress: cfg.usdcAddress,
-                  cctpVersion: effectiveCctpVersion,
-                  transferMode: effectiveBundleTransferMode,
-                  fastFeeBps: bundleFeeQuote?.feeBps,
-                  maxFee: bundleFeeQuote?.maxFeeRaw,
-                  minFinalityThreshold: bundleFeeQuote?.minFinalityThreshold,
-                }),
-                value: '0x0',
-              });
-              local.maxSec = Math.max(local.maxSec, bundleEstSec);
-              local.trackers.push({
-                assetId: asset.id,
-                assetSymbol: asset.symbol,
-                provider: 'circle_cctp',
-                estimatedOutput: `${netUi.toFixed(2)} USDC (Atomic DeFi Exit + CCTP)`,
-                estimatedSeconds: bundleEstSec,
-                requiresSolanaClaim: true,
-              });
-              local.notes.push(
-                `Bundled ${asset.protocol} ${asset.symbol} withdrawal + ${feeConfig.feePercent}% protocol fee + Circle CCTP bridge atomically in 1 click (poll /api/cctp/attestation for Solana receiveMessage claim).`
-              );
-              local.bundled = true;
-              local.provider = 'circle_cctp';
-              return local;
-            }
-
-            // Non-USDC underlying (aWETH, cWETHv3, ERC-4626 DAI/USDS/WETH, LP token0/token1, or SOL output):
-            // Chain live Relay / LI.FI swap+bridge call(s) in the SAME EIP-5792 atomic batch!
-            const syntheticUnderlyingAsset: ScannedAsset = {
-              ...asset,
-              id: `${asset.id}:unlocked:${unlocked.symbol.toLowerCase()}`,
-              address: unlocked.address,
-              symbol: unlocked.symbol,
-              name: `${unlocked.symbol} (unlocked from ${asset.symbol})`,
-              decimals: unlocked.decimals,
-              kind: 'erc20',
-              protocol: undefined,
-              protocolAddress: undefined,
-              rawBalance: unlockedRaw.toString(),
-              uiBalance: unlocked.expectedUiAmount,
-              grossUsd: unlocked.estimatedUsd,
-              action: isNativeUsdc ? 'BRIDGE_DIRECT_USDC' : 'SELL_AND_BRIDGE',
-            };
-
-            try {
-              const followUpPrep = await quoteFollowUpBridge(
-                syntheticUnderlyingAsset,
-                userAddress,
-                solanaDestination,
-                outputAsset,
-                bridgePreference,
-                feeConfig
-              );
-
-              const gateResult =
-                typeof followUpPrep.quotedOutUsd === 'number'
-                  ? evaluateLiveQuoteHaircut({
-                      grossUsd: unlocked.estimatedUsd,
-                      quoteOutUsd: followUpPrep.quotedOutUsd,
-                      actualGasUsd: followUpPrep.estimatedGasUsd ?? asset.batchedGasUsd ?? 0,
-                      allowHighCost,
-                    })
-                  : { passed: true, reason: '' };
-
-              if (!gateResult.passed) {
-                local.notes.push(`${unlocked.symbol} (post-${asset.symbol} unwind): ${gateResult.reason}`);
-                return local;
-              }
-
-              if (followUpPrep.transactions.length > 0) {
-                for (const ftx of followUpPrep.transactions) {
-                  const taggedStepId = ftx.stepId.includes('after_defi')
-                    ? ftx.stepId
-                    : `${ftx.stepId}_after_defi`;
-                  local.calls.push({
-                    stepId: taggedStepId,
-                    assetId: asset.id,
-                    assetSymbol: unlocked.symbol,
-                    action: asset.action,
-                    provider: followUpPrep.provider,
-                    label: ftx.label,
-                    description: `${ftx.description} (chained immediately after ${asset.symbol} unwind)`,
-                    to: ftx.to,
-                    data: ftx.data,
-                    value: ftx.value || '0x0',
-                    gas: ftx.gas,
-                  });
-                }
-                local.maxSec = Math.max(local.maxSec, followUpPrep.estimatedSeconds);
-                local.trackers.push({
-                  assetId: asset.id,
-                  assetSymbol: `${asset.symbol}→${unlocked.symbol}`,
-                  provider: followUpPrep.provider,
-                  requestId: followUpPrep.requestId,
-                  estimatedOutput: followUpPrep.estimatedOutput,
-                  estimatedSeconds: followUpPrep.estimatedSeconds,
-                  requiresSolanaClaim: followUpPrep.provider === 'circle_cctp',
-                });
-                if (followUpPrep.routeAuction) {
-                  local.auctions.push({
-                    assetId: syntheticUnderlyingAsset.id,
-                    grossUsd: unlocked.estimatedUsd,
-                    auction: followUpPrep.routeAuction,
-                  });
-                }
-                local.notes.push(
-                  `Chained ${asset.protocol || prep.provider} ${asset.symbol} unwind → ${unlocked.expectedUiAmount} ${unlocked.symbol} swap & bridge via ${followUpPrep.provider} in 1 EIP-5792 batch.`
-                );
-                local.bundled = true;
-                if (
-                  followUpPrep.provider === 'relay' ||
-                  followUpPrep.provider === 'lifi' ||
-                  followUpPrep.provider === 'circle_cctp' ||
-                  followUpPrep.provider === 'mayan_swift' ||
-                  followUpPrep.provider === 'debridge_dln'
-                ) {
-                  local.provider = followUpPrep.provider;
-                }
-              }
-            } catch {
-              // Non-fatal: keep the DeFi unwind call in the batch and emit clean chainedFollowUpPlan
-              // so legacy wallets / UI can auto-advance to bridging without manual re-scanning!
-            }
-            return local;
-          }
-        );
-
+      if (followUpOutcomes) {
         for (const outcome of followUpOutcomes) {
           rawCalls.push(...outcome.calls);
           bridgeTrackers.push(...outcome.trackers);
@@ -3143,25 +3206,49 @@ export async function checkLiveExecutionStatus(params: {
   relayBoundToTx?: boolean;
 }> {
   const cfg = params.chain in EVM_CHAINS ? EVM_CHAINS[params.chain as EvmChainId] : undefined;
+
+  // Query EVM tx receipt AND Relay settlement status IN PARALLEL (cuts latency nearly in half!)
+  const [receiptResult, relayResult] = await Promise.all([
+    cfg && params.txHash
+      ? evmJsonRpcCall<{ status?: string; blockNumber?: string } | null>(
+          cfg.rpcUrls,
+          'eth_getTransactionReceipt',
+          [params.txHash],
+          4000
+        ).catch(() => null)
+      : Promise.resolve(null),
+    params.provider === 'relay' && params.requestId
+      ? (async () => {
+          try {
+            const res = await fetchWithTimeout(
+              `https://api.relay.link/intents/status/v2?requestId=${encodeURIComponent(params.requestId!)}`,
+              undefined,
+              5000
+            );
+            if (!res.ok) return null;
+            return (await res.json()) as {
+              status?: string;
+              inTxHashes?: string[];
+              txHashes?: string[];
+              details?: string;
+              recipient?: string;
+              destinationAddress?: string;
+            };
+          } catch {
+            return null;
+          }
+        })()
+      : Promise.resolve(null),
+  ]);
+
   let evmConfirmed = false;
   let evmFailed = false;
   let blockNumber: number | undefined;
-
-  if (cfg && params.txHash) {
-    try {
-      const json = await evmJsonRpcCall<{ status?: string; blockNumber?: string } | null>(
-        cfg.rpcUrls,
-        'eth_getTransactionReceipt',
-        [params.txHash],
-        4000
-      );
-      if (json.result) {
-        evmConfirmed = json.result.status === '0x1';
-        evmFailed = json.result.status === '0x0';
-        if (json.result.blockNumber) blockNumber = Number(BigInt(json.result.blockNumber));
-      }
-    } catch {
-      // Keep polling
+  if (receiptResult?.result) {
+    evmConfirmed = receiptResult.result.status === '0x1';
+    evmFailed = receiptResult.result.status === '0x0';
+    if (receiptResult.result.blockNumber) {
+      blockNumber = Number(BigInt(receiptResult.result.blockNumber));
     }
   }
 
@@ -3172,41 +3259,17 @@ export async function checkLiveExecutionStatus(params: {
   let relayDestinationRecipient: string | undefined;
   let relayBoundToTx = false;
 
-  if (params.provider === 'relay' && params.requestId) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try {
-      const res = await fetch(
-        `https://api.relay.link/intents/status/v2?requestId=${encodeURIComponent(params.requestId)}`,
-        { signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (res.ok) {
-        const st = (await res.json()) as {
-          status?: string;
-          inTxHashes?: string[];
-          txHashes?: string[];
-          details?: string;
-          recipient?: string;
-          destinationAddress?: string;
-        };
-        if (st.status) bridgeStatus = st.status;
-        if (st.txHashes && st.txHashes.length > 0) solanaTxHash = st.txHashes[0];
-        if (st.inTxHashes && st.inTxHashes.length > 0) {
-          relayOriginTxHashes = st.inTxHashes.map((h) => h.toLowerCase());
-          if (params.txHash) {
-            relayBoundToTx = relayOriginTxHashes.includes(params.txHash.toLowerCase());
-          }
-        }
-        relayDestinationRecipient = st.recipient ?? st.destinationAddress;
-        if (st.details) details = st.details;
+  if (relayResult) {
+    if (relayResult.status) bridgeStatus = relayResult.status;
+    if (relayResult.txHashes && relayResult.txHashes.length > 0) solanaTxHash = relayResult.txHashes[0];
+    if (relayResult.inTxHashes && relayResult.inTxHashes.length > 0) {
+      relayOriginTxHashes = relayResult.inTxHashes.map((h) => h.toLowerCase());
+      if (params.txHash) {
+        relayBoundToTx = relayOriginTxHashes.includes(params.txHash.toLowerCase());
       }
-    } catch {
-      clearTimeout(timer);
-      // Keep polling
-    } finally {
-      clearTimeout(timer);
     }
+    relayDestinationRecipient = relayResult.recipient ?? relayResult.destinationAddress;
+    if (relayResult.details) details = relayResult.details;
   }
 
   return {

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
+import { defaultFetch } from '../lib/http.js';
 import {
   DEAD_BURN_ADDRESS,
   EVM_CHAINS,
@@ -1225,7 +1226,7 @@ export async function fetchMayanSwiftQuote(params: {
     outputAsset,
     feeConfig,
     timeoutMs = DEFAULT_AUCTION_TIMEOUT_MS,
-    fetcher = globalThis.fetch.bind(globalThis),
+    fetcher = defaultFetch,
     allowanceCheckFn = checkErc20Allowance,
     deferAllowanceCheck = false,
     signal,
@@ -1653,7 +1654,7 @@ export async function fetchDeBridgeDlnQuote(params: {
     outputAsset,
     feeConfig,
     timeoutMs = DEFAULT_AUCTION_TIMEOUT_MS,
-    fetcher = globalThis.fetch.bind(globalThis),
+    fetcher = defaultFetch,
     allowanceCheckFn = checkErc20Allowance,
     deferAllowanceCheck = false,
     signal,
@@ -1928,7 +1929,7 @@ export async function runLiveParallelRouteAuction(
     solPriceUsd = DEFAULT_SOL_PRICE_USD,
     nativeBalanceWei,
     simulateTxFn,
-    fetcher = globalThis.fetch.bind(globalThis),
+    fetcher = defaultFetch,
     allowanceCheckFn = checkErc20Allowance,
     providers = {},
   } = params;
@@ -2209,17 +2210,35 @@ export async function runLiveParallelRouteAuction(
     return PROVIDER_TIE_BREAK_ORDER[a.summary.provider] - PROVIDER_TIE_BREAK_ORDER[b.summary.provider];
   });
 
-  // Helper to resolve deferred ERC-20 allowance ONLY for the winning candidate (avoids 3× wasted RPCs on losing routes).
+  // Memoize allowance lookups per (token, spender) within this auction so multiple providers
+  // sharing a router/forwarder or repeated checks never issue redundant eth_call RPCs.
+  const allowanceMemo = new Map<string, Promise<bigint>>();
+  const memoizedAllowanceCheck = (p: {
+    chain: EvmChainId;
+    tokenAddress: string;
+    owner: string;
+    spender: string;
+  }): Promise<bigint> => {
+    const k = `${p.chain}:${p.tokenAddress.toLowerCase()}:${p.owner.toLowerCase()}:${p.spender.toLowerCase()}`;
+    let prom = allowanceMemo.get(k);
+    if (!prom) {
+      prom = allowanceCheckFn(p).catch(() => 0n);
+      allowanceMemo.set(k, prom);
+    }
+    return prom;
+  };
+
+  // Helper to resolve deferred ERC-20 allowance for a candidate.
   const materializePendingApproval = async (candidate: (typeof validWinners)[number]): Promise<void> => {
     const pending = candidate.quote.pendingApproval;
     if (!pending) return;
     candidate.quote.pendingApproval = undefined;
-    const allowance = await allowanceCheckFn({
+    const allowance = await memoizedAllowanceCheck({
       chain,
       tokenAddress: pending.tokenAddress,
       owner: userAddress,
       spender: pending.spender,
-    }).catch(() => 0n);
+    });
     if (allowance < pending.amount) {
       const insertIdx = Math.max(0, candidate.quote.transactions.length - 1);
       candidate.quote.transactions.splice(insertIdx, 0, pending.approveTx);
@@ -2240,69 +2259,43 @@ export async function runLiveParallelRouteAuction(
   };
 
   // Optional live eth_call simulation gate with automatic runner-up fallback:
-  // When no candidate defers an allowance check, fire eth_call simulations in parallel (saves N-1 RTTs
-  // when top-ranked routes revert); when deferred approvals exist, resolve lazily in ranked order so
-  // losing routes don't pay extra allowance RPCs.
+  // Run deferred allowance checks + eth_call simulations IN PARALLEL across ALL passing
+  // candidates so a reverting #1 or #2 route never imposes serial N-RTT waterfalls!
+  // Strict fail-closed revert rejection and exact ranked winner selection are 100% preserved.
   if (simulateTxFn && validWinners.length > 0) {
-    const hasDeferredApprovals = validWinners.some((c) => Boolean(c.quote.pendingApproval));
-    if (!hasDeferredApprovals) {
-      const simResults = await Promise.all(
-        validWinners.map(async (candidate) => {
-          const hasPriorApprove = hasPriorApprovalStep(candidate.quote.transactions);
-          const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
-          if (!bridgeTx || hasPriorApprove) return { ok: true as const };
-          try {
-            const sim = await simulateTxFn(bridgeTx);
-            if (sim && sim.ok === false) {
-              return {
-                ok: false as const,
-                reason: sim.reason || 'Transaction reverted during eth_call pre-flight simulation.',
-              };
-            }
-          } catch {
-            // Simulation RPC error should not falsely block otherwise valid quotes
-          }
-          return { ok: true as const };
-        })
-      );
-      const survivingWinners: typeof validWinners = [];
-      for (let idx = 0; idx < validWinners.length; idx += 1) {
-        const res = simResults[idx];
-        if (!res.ok) {
-          validWinners[idx].summary.status = 'rejected_simulation';
-          validWinners[idx].summary.reason = res.reason;
-          continue;
+    const simResults = await Promise.all(
+      validWinners.map(async (candidate) => {
+        if (candidate.quote.pendingApproval) {
+          await materializePendingApproval(candidate);
         }
-        survivingWinners.push(validWinners[idx]);
-      }
-      validWinners.splice(0, validWinners.length, ...survivingWinners);
-    } else {
-      const survivingWinners: typeof validWinners = [];
-      for (let idx = 0; idx < validWinners.length; idx += 1) {
-        const candidate = validWinners[idx];
-        await materializePendingApproval(candidate);
         const hasPriorApprove = hasPriorApprovalStep(candidate.quote.transactions);
         const bridgeTx = candidate.quote.transactions[candidate.quote.transactions.length - 1];
-        if (!bridgeTx || hasPriorApprove) {
-          survivingWinners.push(...validWinners.slice(idx));
-          break;
-        }
+        if (!bridgeTx || hasPriorApprove) return { ok: true as const };
         try {
           const sim = await simulateTxFn(bridgeTx);
           if (sim && sim.ok === false) {
-            candidate.summary.status = 'rejected_simulation';
-            candidate.summary.reason =
-              sim.reason || 'Transaction reverted during eth_call pre-flight simulation.';
-            continue;
+            return {
+              ok: false as const,
+              reason: sim.reason || 'Transaction reverted during eth_call pre-flight simulation.',
+            };
           }
         } catch {
           // Simulation RPC error should not falsely block otherwise valid quotes
         }
-        survivingWinners.push(...validWinners.slice(idx));
-        break;
+        return { ok: true as const };
+      })
+    );
+    const survivingWinners: typeof validWinners = [];
+    for (let idx = 0; idx < validWinners.length; idx += 1) {
+      const res = simResults[idx];
+      if (!res.ok) {
+        validWinners[idx].summary.status = 'rejected_simulation';
+        validWinners[idx].summary.reason = res.reason;
+        continue;
       }
-      validWinners.splice(0, validWinners.length, ...survivingWinners);
+      survivingWinners.push(validWinners[idx]);
     }
+    validWinners.splice(0, validWinners.length, ...survivingWinners);
   } else if (validWinners.length > 0) {
     await materializePendingApproval(validWinners[0]);
   }

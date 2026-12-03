@@ -109,77 +109,78 @@ export async function pollBridgeStatusesBatch(
       let statusText = '';
 
       const isEvmHash = EVM_HASH_RE.test(txHash);
-      if (isCctpProvider(rawEntry.provider) && isEvmHash) {
-        try {
-          const att = await cctpFn({
-            chain: chain as EvmChainId,
-            txHash,
-            solanaDestination:
-              typeof rawEntry.solanaDestination === 'string' && rawEntry.solanaDestination.trim()
-                ? rawEntry.solanaDestination.trim()
-                : undefined,
-          });
-          const attLow = String(att?.attestationStatus || '').toLowerCase();
-          if (attLow) attestationStatus = attLow;
-          if (attLow === 'complete') {
-            nextStatus = 'attested';
-            requiresSolanaClaim = true;
-            statusText = String(att?.nextStep || 'CCTP V2 attested — ready to claim on Solana').slice(0, 180);
-          } else if (att?.nextStep) {
-            statusText = String(att.nextStep).slice(0, 180);
-          }
-        } catch {
-          // non-fatal CCTP poll failure
+      const shouldPollCctp = isCctpProvider(rawEntry.provider) && isEvmHash;
+
+      // Poll CCTP Iris attestation and EVM/Relay execution status IN PARALLEL when tracking a CCTP bridge
+      // so pending CCTP transfers don't pay two sequential network round trips!
+      const [att, st] = await Promise.all([
+        shouldPollCctp
+          ? cctpFn({
+              chain: chain as EvmChainId,
+              txHash,
+              solanaDestination:
+                typeof rawEntry.solanaDestination === 'string' && rawEntry.solanaDestination.trim()
+                  ? rawEntry.solanaDestination.trim()
+                  : undefined,
+            }).catch(() => null)
+          : Promise.resolve(null),
+        statusFn({
+          chain,
+          txHash,
+          requestId:
+            typeof rawEntry.requestId === 'string' && rawEntry.requestId.trim()
+              ? rawEntry.requestId.trim()
+              : undefined,
+          provider:
+            typeof rawEntry.provider === 'string' && rawEntry.provider.trim()
+              ? rawEntry.provider.trim()
+              : undefined,
+        }).catch(() => null),
+      ]);
+
+      if (att) {
+        const attLow = String(att.attestationStatus || '').toLowerCase();
+        if (attLow) attestationStatus = attLow;
+        if (attLow === 'complete') {
+          nextStatus = 'attested';
+          requiresSolanaClaim = true;
+          statusText = String(att.nextStep || 'CCTP V2 attested — ready to claim on Solana').slice(0, 180);
+        } else if (att.nextStep) {
+          statusText = String(att.nextStep).slice(0, 180);
         }
       }
 
-      if (nextStatus !== 'attested') {
-        try {
-          const st = await statusFn({
-            chain,
-            txHash,
-            requestId:
-              typeof rawEntry.requestId === 'string' && rawEntry.requestId.trim()
-                ? rawEntry.requestId.trim()
-                : undefined,
-            provider:
-              typeof rawEntry.provider === 'string' && rawEntry.provider.trim()
-                ? rawEntry.provider.trim()
-                : undefined,
-          });
-          const bridgeSt = String(st?.bridgeStatus || '').toLowerCase();
-          const solHash =
-            typeof st?.solanaTxHash === 'string' && TRACKABLE_HASH_RE.test(st.solanaTxHash.trim())
-              ? st.solanaTxHash.trim()
-              : undefined;
-          if (
-            solHash ||
-            bridgeSt === 'completed' ||
-            bridgeSt === 'success' ||
-            bridgeSt === 'landed' ||
-            bridgeSt === 'settled'
-          ) {
-            nextStatus = 'landed';
-            if (solHash) solanaTxHash = solHash;
-            statusText = String(st?.details || 'Settled on Solana').slice(0, 180);
-          } else if (
-            st?.evmFailed ||
-            bridgeSt === 'failed' ||
-            bridgeSt === 'refunded' ||
-            bridgeSt === 'reverted'
-          ) {
-            nextStatus = 'failed';
-            statusText = String(st?.details || 'Transfer failed or refunded').slice(0, 180);
-          } else if (st?.evmConfirmed && nextStatus === 'confirming') {
-            nextStatus = 'relaying';
-            statusText = String(
-              st?.details || `Confirmed on ${rawEntry.chainName || chain} · relaying to Solana…`
-            ).slice(0, 180);
-          } else if (st?.details && !statusText) {
-            statusText = String(st.details).slice(0, 180);
-          }
-        } catch {
-          // non-fatal status poll failure
+      if (nextStatus !== 'attested' && st) {
+        const bridgeSt = String(st.bridgeStatus || '').toLowerCase();
+        const solHash =
+          typeof st.solanaTxHash === 'string' && TRACKABLE_HASH_RE.test(st.solanaTxHash.trim())
+            ? st.solanaTxHash.trim()
+            : undefined;
+        if (
+          solHash ||
+          bridgeSt === 'completed' ||
+          bridgeSt === 'success' ||
+          bridgeSt === 'landed' ||
+          bridgeSt === 'settled'
+        ) {
+          nextStatus = 'landed';
+          if (solHash) solanaTxHash = solHash;
+          statusText = String(st.details || 'Settled on Solana').slice(0, 180);
+        } else if (
+          st.evmFailed ||
+          bridgeSt === 'failed' ||
+          bridgeSt === 'refunded' ||
+          bridgeSt === 'reverted'
+        ) {
+          nextStatus = 'failed';
+          statusText = String(st.details || 'Transfer failed or refunded').slice(0, 180);
+        } else if (st.evmConfirmed && nextStatus === 'confirming') {
+          nextStatus = 'relaying';
+          statusText = String(
+            st.details || `Confirmed on ${rawEntry.chainName || chain} · relaying to Solana…`
+          ).slice(0, 180);
+        } else if (st.details && !statusText) {
+          statusText = String(st.details).slice(0, 180);
         }
       }
 
