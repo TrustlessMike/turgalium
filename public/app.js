@@ -33,6 +33,7 @@ import {
   loadWalletConnectorConfig,
   preloadWalletSdks,
   refreshInstalledWallets,
+  restoreRememberedWalletSession,
   sendEip5792Batch,
   sendRealEvmTransaction,
   setSavedWalletConnectProjectId,
@@ -41,7 +42,7 @@ import {
   signGaslessTypedData,
   subscribeWalletDiscovery,
   waitForEip5792Batch,
-} from './wallets.js?v=12';
+} from './wallets.js?v=13';
 
 let currentScan = null;
 let currentPlan = null;
@@ -295,6 +296,11 @@ function clearSolanaDestinationUi() {
   solanaBalances = null;
   if (badge) badge.textContent = 'Connect a Solana wallet or enter a destination address';
   syncDestinationUiState();
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('turgalium:solana-address-active', { detail: { address: '', refresh: false } })
+    );
+  }
 }
 
 function buildEffectiveScanForPlan() {
@@ -702,8 +708,10 @@ let preservationPromise = null;
 let preservationToolsPromise = null;
 let familiesLoadedPromise = null;
 let latestSolanaOverview = null;
+let latestPreservationWinner = null;
 let pendingBatchSummary = null;
 let isPreparingOneClickBatch = false;
+let solDestDebounceTimer = null;
 
 function ensureFamiliesLoaded() {
   if (familiesLoadedPromise) return familiesLoadedPromise;
@@ -730,12 +738,12 @@ function ensurePreservationLoaded() {
   if (typeof document !== 'undefined' && !document.querySelector('link[data-turgalium-preservation-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/preservation.css?v=8';
+    link.href = '/preservation.css?v=9';
     link.dataset.turgaliumPreservationCss = '1';
     document.head.appendChild(link);
   }
   if (preservationPromise) return preservationPromise;
-  preservationPromise = import('./preservation.js?v=7')
+  preservationPromise = import('./preservation.js?v=8')
     .then((mod) => {
       if (currentScan && !window.__turgaliumPreservation?.getLatest?.()) {
         window.__turgaliumPreservation?.runPreservationOptimization?.(currentScan);
@@ -765,7 +773,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=4')
+  preservationToolsPromise = import('./preservation-tools.js?v=5')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -912,7 +920,7 @@ function applySolanaOverviewPayload(overview, solDest) {
   dispatchTurgaliumBalanceUpdated();
 }
 
-async function refreshSolanaBalance() {
+async function refreshSolanaBalance({ refresh = false } = {}) {
   const seq = ++solBalSeq;
   const solDest = document.getElementById('solanaDestInput')?.value.trim() || '';
   const badge = document.getElementById('solanaLiveBalanceBadge');
@@ -933,6 +941,8 @@ async function refreshSolanaBalance() {
     return;
   }
 
+  ensurePreservationToolsLoaded().catch(() => {});
+
   try {
     const overview = await api('/api/solana/overview', {
       method: 'POST',
@@ -940,6 +950,7 @@ async function refreshSolanaBalance() {
         address: solDest,
         dustMaxUsd: 50,
         dustOutputAsset: outputAsset,
+        ...(refresh ? { refresh: true } : {}),
       }),
     });
     if (seq !== solBalSeq) return;
@@ -956,7 +967,8 @@ async function refreshSolanaBalance() {
     }
     // Graceful fallback to lightweight balance endpoint
     try {
-      const res = await api(`/api/solana/balance?address=${encodeURIComponent(solDest)}`);
+      const refreshQs = refresh ? '&refresh=1' : '';
+      const res = await api(`/api/solana/balance?address=${encodeURIComponent(solDest)}${refreshQs}`);
       if (seq !== solBalSeq) return;
       solanaBalances = res;
       if (badge) {
@@ -1148,6 +1160,45 @@ function selectFamily(family, { autoScanConnected = true } = {}) {
   }
 }
 
+function findPrimaryFlashUnwindCandidate() {
+  if (!currentScan || !Array.isArray(currentScan.assets)) return null;
+  let best = null;
+  for (const a of currentScan.assets) {
+    if (!isDefiAsset(a)) continue;
+    const norm = normalizeDefiPosition(a, outputAsset);
+    if (
+      norm.category === 'debt_guard' &&
+      !norm.isReady &&
+      /aave|neverland|hyperlend|hypurrfi|spark|seamless|lendle|zerolend|kinza|radiant|tydro|compound|venus|benqi|moonwell|mendi|morpho/i.test(
+        String(a.protocol || norm.protocolGroup || '')
+      )
+    ) {
+      const gross = safeNum(a.grossUsd);
+      if (!best || gross > best.grossUsd) {
+        const s = String(a.protocol || norm.protocolGroup || '').toLowerCase();
+        const protocolFamily = s.includes('aave v2')
+          ? 'aave_v2'
+          : s.includes('compound v2') || s.includes('venus') || s.includes('benqi') || s.includes('moonwell') || s.includes('mendi')
+          ? 'compound_v2'
+          : s.includes('compound')
+          ? 'compound_v3'
+          : s.includes('morpho')
+          ? 'morpho_blue'
+          : 'aave_v3';
+        best = {
+          asset: a,
+          chain: a.chain,
+          poolAddress: a.protocolAddress || undefined,
+          protocolFamily,
+          protocolName: norm.protocolGroup || a.protocol || 'Lending Pool',
+          grossUsd: gross,
+        };
+      }
+    }
+  }
+  return best;
+}
+
 function updateWalletButtons() {
   const srcSession = getActiveSourceWallet();
   const srcAddr = srcSession?.address || null;
@@ -1202,9 +1253,25 @@ function updateWalletButtons() {
       : 'Connect Wallet';
   }
 
+  const flashCandidate = findPrimaryFlashUnwindCandidate();
+  const fin = getEffectivePlanFinancials();
+  const amtStr =
+    outputAsset === 'SOL'
+      ? fin.effectiveNetSol > 0
+        ? `${fin.effectiveNetSol.toFixed(2)} SOL`
+        : ''
+      : fin.effectiveNetUsdc > 0
+      ? fmtUsd(fin.effectiveNetUsdc)
+      : '';
+
   if (ctaBtn) {
     const n = currentPlan ? currentPlan.legs.length : 0;
-    if (n === 0) {
+    ctaBtn.dataset.autopilotAction = 'sweep';
+    if (n === 0 && flashCandidate && !isPreparingOneClickBatch && !isSweepQueueRunning) {
+      ctaBtn.textContent = `Flash Unwind ${fmtUsd(flashCandidate.grossUsd)} ($0 Upfront)`;
+      ctaBtn.disabled = false;
+      ctaBtn.dataset.autopilotAction = 'flash_unwind';
+    } else if (n === 0) {
       ctaBtn.textContent = 'Select assets to sweep';
       ctaBtn.disabled = true;
     } else if (isPreparingOneClickBatch) {
@@ -1216,6 +1283,8 @@ function updateWalletButtons() {
     } else if (!srcAddr) {
       ctaBtn.textContent = isProMode()
         ? `Connect ${famShort} Wallet to Sweep (${n} ${n === 1 ? 'Chain' : 'Chains'})`
+        : amtStr
+        ? `Connect ${famShort} to Sweep ${amtStr}`
         : `Connect ${famShort} Wallet to Sweep`;
       ctaBtn.disabled = false;
     } else if (pendingBatchSummary) {
@@ -1223,19 +1292,31 @@ function updateWalletButtons() {
       ctaBtn.textContent = `Confirm & Sign Sweep (${sigs} ${sigs === 1 ? 'sig' : 'sigs'})`;
       ctaBtn.disabled = false;
     } else if (!isProMode()) {
-      ctaBtn.textContent = '1-Click Sweep to Solana';
+      const signSuffix = n === 1 ? '1 Sign' : `${n} Signs`;
+      ctaBtn.textContent = amtStr
+        ? `Sweep ${amtStr} → Solana (${signSuffix})`
+        : `1-Click Sweep → Solana (${signSuffix})`;
       ctaBtn.disabled = false;
     } else if (executionMode === 'gasless') {
-      ctaBtn.textContent = `1-Click Gasless Sweep (${n} ${n === 1 ? 'Chain' : 'Chains'})`;
+      ctaBtn.textContent = amtStr
+        ? `Gasless Sweep ${amtStr} (${n} ${n === 1 ? 'Chain' : 'Chains'})`
+        : `1-Click Gasless Sweep (${n} ${n === 1 ? 'Chain' : 'Chains'})`;
       ctaBtn.disabled = false;
     } else {
-      ctaBtn.textContent = `1-Click Sweep (${n} ${n === 1 ? 'Chain' : 'Chains'})`;
+      ctaBtn.textContent = amtStr
+        ? `Sweep ${amtStr} (${n} ${n === 1 ? 'Chain' : 'Chains'})`
+        : `1-Click Sweep (${n} ${n === 1 ? 'Chain' : 'Chains'})`;
       ctaBtn.disabled = false;
     }
   }
   if (ctaNote) {
-    if (!isProMode()) {
-      ctaNote.textContent = 'Sweeps directly to your Solana wallet';
+    const n = currentPlan ? currentPlan.legs.length : 0;
+    if (n === 0 && flashCandidate) {
+      ctaNote.textContent = `Clears active borrow on ${flashCandidate.protocolName} atomically with $0 upfront`;
+    } else if (!isProMode()) {
+      ctaNote.textContent = latestPreservationWinner?.winnerLabel
+        ? `Optimal path via ${latestPreservationWinner.winnerLabel} · 0% fee · direct to Solana`
+        : 'Sweeps directly to your Solana wallet · 0% fee';
     } else if (activeFamily !== 'evm' && meta?.gasSponsorshipMechanism) {
       ctaNote.textContent = meta.gasSponsorshipMechanism;
     } else if (executionMode === 'gasless') {
@@ -1304,6 +1385,20 @@ async function runScan({
   const seq = ++scanSeq;
   heroScene?.setActive(true);
   clearOneClickSweepSummary();
+  const isSwitchingWallet =
+    !currentScan ||
+    (cleanAddr && currentScan.walletAddress && currentScan.walletAddress.toLowerCase() !== cleanAddr.toLowerCase());
+  if (isSwitchingWallet && !refresh) {
+    const assetBody = document.getElementById('assetListBody');
+    if (assetBody) {
+      assetBody.innerHTML = Array.from({ length: 4 })
+        .map(
+          () =>
+            '<div class="asset-row is-skeleton"><span class="sol-mon-skel sol-mon-skel-chk"></span><div class="asset-row-id"><span class="sol-mon-skel sol-mon-skel-avatar"></span><div class="sol-mon-skel-col"><span class="sol-mon-skel sol-mon-skel-md"></span><span class="sol-mon-skel sol-mon-skel-sm"></span></div></div><span class="sol-mon-skel sol-mon-skel-val"></span><span class="sol-mon-skel sol-mon-skel-tag"></span></div>'
+        )
+        .join('');
+    }
+  }
   const scanBtn = document.getElementById('appScanBtn');
   if (scanBtn) {
     scanBtn.disabled = true;
@@ -1363,13 +1458,18 @@ async function runScan({
         includePreservation: true,
         includeSolanaOverview: hasValidDest,
       };
+      let hydrateCacheHeader = '';
       const hydrateRes = await fetch('/api/workspace/hydrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(hydrateBody),
       });
       if (hydrateRes.ok) {
+        hydrateCacheHeader = String(hydrateRes.headers?.get?.('x-turgalium-cache') || '').toUpperCase();
         hydrated = await hydrateRes.json();
+        if (hydrated && typeof hydrated === 'object' && hydrateCacheHeader) {
+          hydrated.__cacheHeader = hydrateCacheHeader;
+        }
       } else if (hydrateRes.status === 404 || hydrateRes.status === 405 || hydrateRes.status === 501) {
         fallbackToScan = true;
       } else {
@@ -1405,7 +1505,13 @@ async function runScan({
             : typeof hydrated.timingMs?.total === 'number'
             ? hydrated.timingMs.total
             : currentScan.scanDurationMs;
-        badge.textContent = `${hydrated.cached ? 'Instant' : 'Live'} · ${Math.round(safeNum(totalMs))}ms`;
+        const isSwrHit =
+          Boolean(hydrated.cached) ||
+          hydrated.cacheStatus === 'hit' ||
+          hydrated.cacheStatus === 'stale' ||
+          hydrated.__cacheHeader === 'HIT' ||
+          hydrated.__cacheHeader === 'STALE';
+        badge.textContent = `${isSwrHit ? 'Instant' : 'Live'} · ${Math.round(safeNum(totalMs))}ms`;
         badge.classList.toggle('is-live', currentScan.mode === 'live_rpc');
       }
 
@@ -1415,6 +1521,19 @@ async function runScan({
       };
       renderAll();
       if (autoOpen) openApp('scanner');
+
+      // SWR background revalidation if server served a stale snapshot
+      const isStaleSnapshot =
+        !refresh && (hydrated.stale === true || hydrated.cacheStatus === 'stale' || hydrated.__cacheHeader === 'STALE');
+      if (isStaleSnapshot) {
+        setTimeout(() => {
+          if (seq === scanSeq && !document.hidden) {
+            runScan({ address: cleanAddr, presetId: cleanPreset, family, chains, refresh: true, autoOpen: false }).catch(
+              () => {}
+            );
+          }
+        }, 400);
+      }
       return;
     }
 
@@ -2598,8 +2717,16 @@ async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aa
         plan.swaps?.length > 0
           ? ` via ${plan.swaps[0].provider} (${plan.swaps[0].amountInUi} ${plan.swaps[0].tokenInSymbol} → ${plan.swaps[0].expectedOutUi} ${plan.swaps[0].tokenOutSymbol})`
           : '';
+      const depStatus = plan.deploymentStatus;
+      const depHint =
+        depStatus?.status === 'needs_deploy'
+          ? depStatus.deployNote ||
+            (depStatus.deployCommand
+              ? `Contract needs on-demand deploy (${depStatus.deployCommand}).`
+              : `TurgaliumFlashUnwind not yet deployed on ${depStatus.chainName || plan.chainName}.`)
+          : `Deploy TurgaliumFlashUnwind & set TURGALIUM_FLASH_UNWIND_${String(chain).toUpperCase()} to sign live.`;
       showToast(
-        `Flash Unwind quote ready on ${plan.chainName}: clears ${debtSummary} (${feePct}% pool fee${routeHint}) → returns ${netSummary || 'net equity'}. Deploy TurgaliumFlashUnwind & set TURGALIUM_FLASH_UNWIND_${String(chain).toUpperCase()} to sign live.`,
+        `Flash Unwind quote ready on ${plan.chainName}: clears ${debtSummary} (${feePct}% pool fee${routeHint}) → returns ${netSummary || 'net equity'}. ${depHint}`,
         9000
       );
       return;
@@ -3827,7 +3954,12 @@ async function claimCctpLegOnSolana(job, leg, btnEl = null) {
       statusText: `Claimed ${safeNum(claimPlan.amountUsdc).toFixed(2)} USDC on Solana`,
     });
     await syncBackgroundJobs();
-    refreshSolanaBalance();
+    refreshSolanaBalance({ refresh: true });
+    window.dispatchEvent(
+      new CustomEvent('turgalium:solana-mutated', {
+        detail: { address: job.solanaDestination || '', reason: 'cctp_claim', ts: Date.now() },
+      })
+    );
     showToast(
       `Claimed ${safeNum(claimPlan.amountUsdc).toFixed(2)} USDC on Solana (${shortAddr(result.signature)}).`
     );
@@ -5335,6 +5467,17 @@ async function executeSelectedLiveQueue() {
   }
   const activeChains = currentPlan.legs.map((l) => l.chain);
   if (!activeChains.length) {
+    const flashCandidate = findPrimaryFlashUnwindCandidate();
+    if (flashCandidate) {
+      await executeAaveFlashUnwind({
+        chain: flashCandidate.chain,
+        poolAddress: flashCandidate.poolAddress,
+        protocolFamily: flashCandidate.protocolFamily,
+        protocolName: flashCandidate.protocolName,
+        triggerBtn: document.getElementById('runLiveQueueBtn'),
+      });
+      return;
+    }
     showToast('Select at least one asset to sweep.');
     return;
   }
@@ -5609,6 +5752,12 @@ async function runPreparedSweepQueue(summary) {
     }
     if (!queueAborted && queueCompletedChains > 0) {
       pollInflightBridgesFinality({ manual: false });
+      refreshSolanaBalance({ refresh: true });
+      window.dispatchEvent(
+        new CustomEvent('turgalium:solana-mutated', {
+          detail: { address: snapshotSolDest, reason: 'sweep_submitted', ts: Date.now() },
+        })
+      );
     }
     if (!queueAborted && queueCompletedChains > 0 && !shownReceiptJobIds.has(job.jobId)) {
       const latestJob = backgroundJobs.find((j) => j.jobId === job.jobId) || job;
@@ -6317,9 +6466,11 @@ function renderWalletModalContent() {
       const prevSol = getConnectedSolanaAddress();
       const curVal = document.getElementById('solanaDestInput')?.value?.trim() || '';
       const followsConnectedWallet = !curVal || (prevSol && curVal === prevSol);
-      disconnectSolanaWallet();
       if (followsConnectedWallet) {
         clearSolanaDestinationUi();
+      }
+      disconnectSolanaWallet();
+      if (followsConnectedWallet) {
         recomputePlan();
       } else {
         syncDestinationUiState();
@@ -6529,12 +6680,30 @@ function wireEvents() {
     });
   });
 
+  const openSolanaMonitorForAddress = (addr) => {
+    openApp('scanner');
+    ensurePreservationToolsLoaded()
+      .then(() => {
+        window.dispatchEvent(
+          new CustomEvent('turgalium:solana-address-active', {
+            detail: { address: addr, refresh: false },
+          })
+        );
+      })
+      .catch(() => {});
+    showToast(`Monitoring live Solana positions for ${shortAddr(addr)}`);
+  };
+
   document.getElementById('heroScanForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const input = document.getElementById('heroWalletInput');
     const addr = input?.value.trim();
     if (addr) {
       const detected = detectAddressFamily(addr);
+      if (!detected && isValidSolanaBase58(addr)) {
+        openSolanaMonitorForAddress(addr);
+        return;
+      }
       if (detected && detected !== activeFamily) {
         activeFamily = detected;
         updateFamilyChrome();
@@ -6564,6 +6733,10 @@ function wireEvents() {
     const addr = input?.value.trim();
     if (addr) {
       const detected = detectAddressFamily(addr);
+      if (!detected && isValidSolanaBase58(addr)) {
+        openSolanaMonitorForAddress(addr);
+        return;
+      }
       if (detected && detected !== activeFamily) {
         activeFamily = detected;
         updateFamilyChrome();
@@ -6585,6 +6758,27 @@ function wireEvents() {
       if (chk) chk.checked = false;
     }
     syncDestinationUiState();
+    if (solDestDebounceTimer) clearTimeout(solDestDebounceTimer);
+    solDestDebounceTimer = setTimeout(() => {
+      const latestVal = solInputEl?.value?.trim() || '';
+      if (isValidSolanaBase58(latestVal)) {
+        ensurePreservationToolsLoaded()
+          .then(() => {
+            window.dispatchEvent(
+              new CustomEvent('turgalium:solana-address-active', {
+                detail: { address: latestVal, refresh: false },
+              })
+            );
+          })
+          .catch(() => {});
+      } else if (!latestVal && !getConnectedSolanaAddress()) {
+        window.dispatchEvent(
+          new CustomEvent('turgalium:solana-address-active', {
+            detail: { address: '', refresh: false },
+          })
+        );
+      }
+    }, 240);
   };
   solInputEl?.addEventListener('input', onSolDestEdited);
   solInputEl?.addEventListener('change', () => {
@@ -6973,11 +7167,72 @@ let zeroKeyAiAgent = 'ChatGPT';
 let zeroKeyAiOutput = 'USDC';
 let zeroKeyAiInitialized = false;
 
+window.addEventListener('turgalium:preservation-updated', (ev) => {
+  latestPreservationWinner = ev?.detail || null;
+  updateWalletButtons();
+});
+window.addEventListener('turgalium:solana-mutated', (ev) => {
+  if (ev?.detail?.reason === 'rent_reclaim' || ev?.detail?.reason === 'yield_park' || ev?.detail?.reason === 'dust_sweep') {
+    refreshSolanaBalance({ refresh: true });
+  }
+});
+window.__turgaliumGetInflightTransfers = (targetAddress = '') => {
+  const cleanTarget = String(targetAddress || '').trim();
+  return inFlightBridges
+    .filter((b) => !cleanTarget || !b.solanaDestination || b.solanaDestination === cleanTarget)
+    .slice(0, 8)
+    .map((b) => ({
+      id: b.id,
+      bridge: b.provider,
+      sourceChain: b.chainName || b.chain,
+      sourceTxHash: b.txHash,
+      solanaTxHash: b.solanaTxHash || undefined,
+      amountUsd: b.amountUsd,
+      assetSymbol: b.outputAsset || 'USDC',
+      status: b.status,
+    }));
+};
+
 initInflightBridgeTracker();
 registerServiceWorker();
 initZeroKeyAiLaunchpad();
 // Hydrate ?wallet= / ?view=ai deep links BEFORE mounting hero SVG so deep links skip downloading gsap.js
 hydrateFromReviewLink();
+
+// Silent zero-popup session restoration for returning users (no-op if never connected or after disconnect)
+if (!new URLSearchParams(window.location?.search || '').get('wallet')) {
+  restoreRememberedWalletSession({
+    onAccountsChanged: (next) => {
+      updateWalletButtons();
+      if (next) {
+        runScan({ address: next, autoOpen: true });
+      } else if (activeFamily === 'evm') {
+        resetEvmScanState();
+      }
+    },
+    onChainChanged: () => updateWalletButtons(),
+    onSolanaAccountChanged: buildSolanaAccountChangedHandler(),
+  })
+    .then(async (restored) => {
+      if (!restored?.evm && !restored?.solana) return;
+      if (restored.solana?.address) {
+        const solInput = document.getElementById('solanaDestInput');
+        if (solInput && !solInput.value.trim()) {
+          solInput.value = restored.solana.address;
+          manualDestConfirmedAddress = null;
+          syncDestinationUiState();
+        }
+      }
+      updateWalletButtons();
+      if (restored.evm?.address) {
+        await runScan({ address: restored.evm.address, autoOpen: true });
+      } else if (restored.solana?.address) {
+        openApp('scanner');
+        await refreshSolanaBalance();
+      }
+    })
+    .catch(() => {});
+}
 
 const heroCanvasEl = document.getElementById('turgaliumHeroCanvas');
 if (heroCanvasEl) {
@@ -7800,7 +8055,12 @@ async function pollInflightBridgesFinality({ manual = false } = {}) {
       renderInflightBridgeBanner();
     }
     if (anyLanded) {
-      refreshSolanaBalance();
+      refreshSolanaBalance({ refresh: true });
+      window.dispatchEvent(
+        new CustomEvent('turgalium:solana-mutated', {
+          detail: { address: document.getElementById('solanaDestInput')?.value?.trim() || '', reason: 'bridge_landed', ts: Date.now() },
+        })
+      );
     }
     if (manual) {
       showToast('Checked live bridge finality status.');

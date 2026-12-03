@@ -15,7 +15,7 @@ import {
   isValidSolanaBase58,
   sendEvmRevokeCalls,
   signAndSendSolanaVersionedTx,
-} from './wallets.js?v=12';
+} from './wallets.js?v=13';
 
 const SUPPORTED_APPROVAL_CHAINS = [
   { id: 'ethereum', label: 'Ethereum', explorer: 'https://etherscan.io/tx/' },
@@ -119,6 +119,18 @@ const state = {
   // Shared context from app.js events
   latestScanReport: null,
   balanceDetail: null,
+
+  // Live Solana Position Monitor
+  monitorAddress: '',
+  monitorData: null,
+  monitorLoading: false,
+  monitorRefreshing: false,
+  monitorError: null,
+  monitorCollapsed: false,
+  monitorLastFetchedAt: 0,
+  monitorSeq: 0,
+  monitorPollTimer: null,
+  monitorAgeTimer: null,
 };
 
 function isValidEvmAddr(addr) {
@@ -423,6 +435,7 @@ async function handleReclaimSolClick() {
       reclaimedSol,
     };
     showToast(`Reclaimed ${fmtSol(reclaimedSol)} SOL from ${closedCount} empty token account(s)!`);
+    notifySolanaMutated('rent_reclaim');
   } catch (err) {
     state.rentError = isUserRejectedError(err)
       ? 'Signature rejected in Solana wallet. No accounts were closed.'
@@ -705,6 +718,7 @@ async function runYieldParkRequest({ buildTransaction = false } = {}) {
         showToast(
           `Parked ${fmtUsd(plan.split?.yieldUsdc)} into ${plan.strategy?.symbol || 'Solana Yield'}!`
         );
+        notifySolanaMutated('yield_park');
       } else {
         const vaultUrl = safeHttpsUrl(plan?.strategy?.appUrl, YIELD_VAULT_ALLOWED_HOSTS);
         showToast(
@@ -1265,6 +1279,49 @@ function createLucideSvgNode(iconName, size = 16) {
     const poly = document.createElementNS(SVG_NS, 'polyline');
     poly.setAttribute('points', '20 6 9 17 4 12');
     svg.appendChild(poly);
+  } else if (iconName === 'refresh-cw') {
+    const paths = [
+      'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8',
+      'M21 3v5h-5',
+      'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16',
+      'M8 16H3v5',
+    ];
+    for (const d of paths) {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+  } else if (iconName === 'alert-triangle') {
+    const paths = [
+      'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3',
+      'M12 9v4',
+      'M12 17h.01',
+    ];
+    for (const d of paths) {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+  } else if (iconName === 'external-link') {
+    const paths = ['M15 3h6v6', 'M10 14 21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'];
+    for (const d of paths) {
+      const p = document.createElementNS(SVG_NS, 'path');
+      p.setAttribute('d', d);
+      svg.appendChild(p);
+    }
+  } else if (iconName === 'chevron-down') {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', 'm6 9 6 6 6-6');
+    svg.appendChild(p);
+  } else if (iconName === 'shield-check') {
+    const p1 = document.createElementNS(SVG_NS, 'path');
+    p1.setAttribute(
+      'd',
+      'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'
+    );
+    const p2 = document.createElementNS(SVG_NS, 'path');
+    p2.setAttribute('d', 'm9 12 2 2 4-4');
+    svg.append(p1, p2);
   } else {
     const p = document.createElementNS(SVG_NS, 'path');
     p.setAttribute('d', 'M12 2L2 7l10 5 10-5-10-5z');
@@ -1535,6 +1592,7 @@ async function handleSweepSplDust(accountsToSweep, keyLabel) {
       showToast(
         `Swept ${sweptCount} SPL dust token(s) into ${targetSymbol}${totalReclaimedSol > 0 ? ` + reclaimed ${fmtSol(totalReclaimedSol)} SOL rent` : ''}!`
       );
+      notifySolanaMutated('dust_sweep');
     }
   } catch (err) {
     if (seq !== state.dustSeq) return;
@@ -1778,6 +1836,957 @@ function renderSplDustCard() {
 }
 
 // =========================================================================
+// 5. LIVE SOLANA POSITION MONITOR (SWR · 30s AUTO-REFRESH · 1-CLICK ACTIONS)
+// =========================================================================
+
+const SOLANA_MONITOR_POLL_MS = 30_000;
+const SOLANA_MONITOR_LOGO_KEYS = new Set([
+  'solana',
+  'usdc',
+  'usdt',
+  'jupsol',
+  'jupiter',
+  'kamino',
+  'sanctum',
+  'wbtc',
+  'dai',
+  'usde',
+  'wsteth',
+  'vault',
+  'circle',
+  'ethereum',
+  'aave',
+  'lido',
+  'compound',
+  'morpho',
+]);
+
+let monitorManualRefreshLockUntil = 0;
+
+function notifySolanaMutated(reason = 'action') {
+  const addr = resolveSolanaAddress();
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('turgalium:solana-mutated', {
+        detail: { address: addr, reason, ts: Date.now() },
+      })
+    );
+  }
+  if (addr) {
+    setTimeout(() => {
+      fetchSolanaPositionMonitor({ address: addr, refresh: true, silent: true }).catch(() => {});
+    }, 900);
+  }
+}
+
+function resolveMonitorLogoPath(pos) {
+  const rawKey = String(pos?.logoKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  if (rawKey && SOLANA_MONITOR_LOGO_KEYS.has(rawKey)) {
+    return `/logos/${rawKey}.svg`;
+  }
+  const sym = String(pos?.symbol || '').trim().toUpperCase();
+  const proto = String(pos?.protocol || '').trim().toLowerCase();
+  if (sym === 'JUPSOL') return '/logos/jupsol.svg';
+  if (sym === 'USDC' || sym === 'JLUSDC' || sym === 'KUSDC') return '/logos/usdc.svg';
+  if (sym === 'USDT' || sym === 'KUSDT') return '/logos/usdt.svg';
+  if (sym === 'WBTC' || sym === 'CBBTC' || sym === 'BTC') return '/logos/wbtc.svg';
+  if (sym === 'INF' || proto.includes('sanctum')) return '/logos/sanctum.svg';
+  if (proto.includes('kamino')) return '/logos/kamino.svg';
+  if (proto.includes('jupiter')) return '/logos/jupiter.svg';
+  if (sym === 'SOL' || sym === 'WSOL' || sym.endsWith('SOL')) return '/logos/solana.svg';
+  if (pos?.category === 'lending' || pos?.category === 'liquidity') return '/logos/vault.svg';
+  return '/logos/solana.svg';
+}
+
+function formatCompactMonitorBalance(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return '0';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+  if (abs >= 1e4) return `${(n / 1e3).toFixed(1)}K`;
+  if (abs < 0.0001) return '<0.0001';
+  if (abs < 1) return n.toFixed(4);
+  return n.toLocaleString(undefined, { maximumFractionDigits: 3 });
+}
+
+function formatFreshnessAgo(ts) {
+  if (!ts || !Number.isFinite(ts)) return 'Syncing';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 5) return 'Updated just now';
+  if (diffSec < 60) return `Updated ${diffSec}s ago`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `Updated ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return `Updated ${hrs}h ago`;
+}
+
+function formatMonitorCategoryLabel(pos) {
+  if (pos?.categoryLabel && typeof pos.categoryLabel === 'string') {
+    return pos.categoryLabel;
+  }
+  const cat = String(pos?.category || '').toLowerCase();
+  if (cat === 'liquid_staking') return 'Liquid Staking';
+  if (cat === 'lending') return 'Lending';
+  if (cat === 'liquidity') return 'Liquidity';
+  if (cat === 'stablecoin') return 'Liquid';
+  return 'Liquid';
+}
+
+function monitorCategoryBadgeClass(cat) {
+  const c = String(cat || '').toLowerCase();
+  if (c === 'liquid_staking') return 'is-lst';
+  if (c === 'lending') return 'is-lending';
+  if (c === 'liquidity') return 'is-lp';
+  if (c === 'stablecoin') return 'is-stable';
+  return 'is-liquid';
+}
+
+function getActiveIncomingTransfersPayload(address) {
+  if (typeof window !== 'undefined' && typeof window.__turgaliumGetInflightTransfers === 'function') {
+    const items = window.__turgaliumGetInflightTransfers(address);
+    if (Array.isArray(items) && items.length > 0) return items;
+  }
+  return undefined;
+}
+
+function normalizePositionMonitorData(raw, fallbackAddress) {
+  if (!raw || typeof raw !== 'object') return null;
+  const summary = raw.summary && typeof raw.summary === 'object' ? raw.summary : {};
+  const positions = Array.isArray(raw.positions)
+    ? raw.positions
+    : Array.isArray(raw.topPositions)
+    ? raw.topPositions
+    : [];
+  const degradedSources = Array.isArray(raw.degradedSources)
+    ? raw.degradedSources.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const fetchedMs = raw.fetchedAt ? Date.parse(raw.fetchedAt) : NaN;
+  return {
+    address: String(raw.address || fallbackAddress || '').trim(),
+    fetchedAt: raw.fetchedAt || new Date().toISOString(),
+    fetchedMs: Number.isFinite(fetchedMs) ? fetchedMs : Date.now(),
+    slot: typeof raw.slot === 'number' && Number.isFinite(raw.slot) ? raw.slot : null,
+    rpcEndpointRedacted: typeof raw.rpcEndpointRedacted === 'string' ? raw.rpcEndpointRedacted : null,
+    cacheHit: Boolean(raw.cacheHit),
+    cacheAgeMs: Number.isFinite(Number(raw.cacheAgeMs)) ? Math.max(0, Number(raw.cacheAgeMs)) : 0,
+    isLiveOnChain: raw.isLiveOnChain !== false && !raw.rpcUnavailable,
+    rpcUnavailable: Boolean(raw.rpcUnavailable),
+    degradedSources,
+    summary: {
+      totalUsd: Number.isFinite(Number(summary.totalUsd)) ? Number(summary.totalUsd) : 0,
+      liquidUsd: Number.isFinite(Number(summary.liquidUsd)) ? Number(summary.liquidUsd) : 0,
+      stakedYieldUsd: Number.isFinite(Number(summary.stakedYieldUsd)) ? Number(summary.stakedYieldUsd) : 0,
+      defiUsd: Number.isFinite(Number(summary.defiUsd)) ? Number(summary.defiUsd) : 0,
+      yieldingUsd: Number.isFinite(Number(summary.yieldingUsd))
+        ? Number(summary.yieldingUsd)
+        : (Number(summary.stakedYieldUsd) || 0) + (Number(summary.defiUsd) || 0),
+      dustUsd: Number.isFinite(Number(summary.dustUsd)) ? Number(summary.dustUsd) : 0,
+      totalDebtUsd: Number.isFinite(Number(summary.totalDebtUsd)) ? Number(summary.totalDebtUsd) : 0,
+      solBalance: Number.isFinite(Number(summary.solBalance)) ? Number(summary.solBalance) : 0,
+      usdcBalance: Number.isFinite(Number(summary.usdcBalance)) ? Number(summary.usdcBalance) : 0,
+      solPriceUsd:
+        summary.solPriceUsd !== null &&
+        summary.solPriceUsd !== undefined &&
+        Number.isFinite(Number(summary.solPriceUsd))
+          ? Number(summary.solPriceUsd)
+          : null,
+      reclaimableRentSol: Number.isFinite(Number(summary.reclaimableRentSol))
+        ? Number(summary.reclaimableRentSol)
+        : 0,
+      reclaimableRentUsd:
+        summary.reclaimableRentUsd !== null &&
+        summary.reclaimableRentUsd !== undefined &&
+        Number.isFinite(Number(summary.reclaimableRentUsd))
+          ? Number(summary.reclaimableRentUsd)
+          : null,
+      emptyTokenAccountsCount: Number.isFinite(Number(summary.emptyTokenAccountsCount))
+        ? Math.max(0, Math.trunc(Number(summary.emptyTokenAccountsCount)))
+        : 0,
+      dustTokenAccountsCount: Number.isFinite(Number(summary.dustTokenAccountsCount))
+        ? Math.max(0, Math.trunc(Number(summary.dustTokenAccountsCount)))
+        : 0,
+      totalPositionsCount: Number.isFinite(Number(summary.totalPositionsCount))
+        ? Math.max(0, Math.trunc(Number(summary.totalPositionsCount)))
+        : positions.length,
+      yieldingPositionsCount: Number.isFinite(Number(summary.yieldingPositionsCount))
+        ? Math.max(0, Math.trunc(Number(summary.yieldingPositionsCount)))
+        : 0,
+      weightedAvgApyPct:
+        summary.weightedAvgApyPct !== null &&
+        summary.weightedAvgApyPct !== undefined &&
+        Number.isFinite(Number(summary.weightedAvgApyPct))
+          ? Number(summary.weightedAvgApyPct)
+          : null,
+      projectedDailyYieldUsd: Number.isFinite(Number(summary.projectedDailyYieldUsd))
+        ? Number(summary.projectedDailyYieldUsd)
+        : 0,
+      projectedAnnualYieldUsd: Number.isFinite(Number(summary.projectedAnnualYieldUsd))
+        ? Number(summary.projectedAnnualYieldUsd)
+        : 0,
+    },
+    positions,
+    rentAccounts: raw.rentAccounts && typeof raw.rentAccounts === 'object' ? raw.rentAccounts : null,
+    incomingTransfers:
+      raw.incomingTransfers && typeof raw.incomingTransfers === 'object'
+        ? raw.incomingTransfers
+        : null,
+    recommendedActions: Array.isArray(raw.recommendedActions) ? raw.recommendedActions : [],
+  };
+}
+
+function buildFallbackMonitorFromOverview(overview, address) {
+  if (!overview || typeof overview !== 'object') return null;
+  if (overview.positionMonitor && typeof overview.positionMonitor === 'object') {
+    return normalizePositionMonitorData(
+      { ...overview.positionMonitor, address: overview.address || address },
+      address
+    );
+  }
+  const bal = overview.balances;
+  const dust = overview.dust;
+  if (!bal && !dust) return null;
+
+  const positions = [];
+  const usdcBal = Number(bal?.usdcBalance) || 0;
+  const solBal = Number(bal?.solBalance) || 0;
+  if (usdcBal > 0) {
+    positions.push({
+      id: 'sol-usdc-liquid',
+      mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+      symbol: 'USDC',
+      name: 'USD Coin',
+      protocol: 'Solana SPL',
+      logoKey: 'usdc',
+      category: 'stablecoin',
+      categoryLabel: 'Liquid',
+      balanceUi: usdcBal,
+      usdValue: usdcBal,
+      apyPct: null,
+      isDust: false,
+      suggestedAction: usdcBal >= 1 ? { type: 'park_usdc', label: 'Park Idle USDC' } : null,
+    });
+  }
+  if (solBal > 0) {
+    positions.push({
+      id: 'sol-native-liquid',
+      mint: 'So11111111111111111111111111111111111111112',
+      symbol: 'SOL',
+      name: 'Solana',
+      protocol: 'Native SOL',
+      logoKey: 'solana',
+      category: 'token',
+      categoryLabel: 'Liquid',
+      balanceUi: solBal,
+      usdValue: null,
+      apyPct: null,
+      isDust: false,
+      suggestedAction: null,
+    });
+  }
+  const dustAccounts = Array.isArray(dust?.dustAccounts) ? dust.dustAccounts : [];
+  for (const d of dustAccounts.slice(0, 6)) {
+    positions.push({
+      id: `dust-${d.tokenAccount || d.mint || ''}`,
+      mint: d.mint || '',
+      tokenAccount: d.tokenAccount || null,
+      symbol: d.symbol || shortAddr(d.mint),
+      name: d.symbol || 'SPL Token',
+      protocol: 'SPL Dust',
+      logoKey: 'solana',
+      category: 'token',
+      categoryLabel: 'Liquid',
+      balanceUi: Number(d.uiAmount) || 0,
+      usdValue: Number.isFinite(Number(d.estimatedUsd ?? d.usdValue))
+        ? Number(d.estimatedUsd ?? d.usdValue)
+        : null,
+      apyPct: null,
+      isDust: true,
+      suggestedAction: { type: 'sweep_dust', label: 'Sweep Dust' },
+    });
+  }
+
+  const totalDustUsd = Number(dust?.totalDustUsd) || 0;
+  return normalizePositionMonitorData(
+    {
+      address: overview.address || address,
+      fetchedAt: new Date().toISOString(),
+      isLiveOnChain: !overview.rpcUnavailable,
+      rpcUnavailable: Boolean(overview.rpcUnavailable),
+      degradedSources: overview.rpcUnavailable ? ['solana_rpc'] : [],
+      summary: {
+        totalUsd: usdcBal + totalDustUsd,
+        liquidUsd: usdcBal,
+        stakedYieldUsd: 0,
+        defiUsd: 0,
+        yieldingUsd: 0,
+        dustUsd: totalDustUsd,
+        solBalance: solBal,
+        usdcBalance: usdcBal,
+        reclaimableRentSol: Number(dust?.reclaimableRentSol) || 0,
+        emptyTokenAccountsCount: 0,
+        dustTokenAccountsCount: dustAccounts.length,
+        totalPositionsCount: positions.length,
+        yieldingPositionsCount: 0,
+        weightedAvgApyPct: null,
+        projectedDailyYieldUsd: 0,
+        projectedAnnualYieldUsd: 0,
+      },
+      positions,
+    },
+    address
+  );
+}
+
+function stopSolanaMonitorTimers() {
+  if (state.monitorPollTimer) {
+    clearInterval(state.monitorPollTimer);
+    state.monitorPollTimer = null;
+  }
+  if (state.monitorAgeTimer) {
+    clearInterval(state.monitorAgeTimer);
+    state.monitorAgeTimer = null;
+  }
+}
+
+function ensureSolanaMonitorTimers() {
+  if (!state.monitorAddress) {
+    stopSolanaMonitorTimers();
+    return;
+  }
+  if (!state.monitorPollTimer) {
+    state.monitorPollTimer = setInterval(() => {
+      if (document.hidden || !state.monitorAddress || state.monitorLoading || state.monitorRefreshing) {
+        return;
+      }
+      fetchSolanaPositionMonitor({ address: state.monitorAddress, refresh: false, silent: true }).catch(
+        () => {}
+      );
+    }, SOLANA_MONITOR_POLL_MS);
+  }
+  if (!state.monitorAgeTimer) {
+    state.monitorAgeTimer = setInterval(() => {
+      if (document.hidden || !state.monitorLastFetchedAt) return;
+      const ageEl = document.getElementById('solMonitorFreshnessText');
+      if (ageEl) {
+        ageEl.textContent = formatFreshnessAgo(state.monitorLastFetchedAt);
+      }
+    }, 5_000);
+  }
+}
+
+function clearSolanaMonitorState() {
+  state.monitorSeq += 1;
+  state.monitorAddress = '';
+  state.monitorData = null;
+  state.monitorLoading = false;
+  state.monitorRefreshing = false;
+  state.monitorError = null;
+  state.monitorLastFetchedAt = 0;
+  stopSolanaMonitorTimers();
+  renderSolanaPositionMonitor();
+}
+
+async function fetchSolanaPositionMonitor({ address, refresh = false, silent = false } = {}) {
+  const cleanAddr = String(address || resolveSolanaAddress() || '').trim();
+  if (!cleanAddr || !isValidSolanaBase58(cleanAddr)) {
+    clearSolanaMonitorState();
+    return null;
+  }
+
+  const switchingAddr = state.monitorAddress !== cleanAddr;
+  if (!refresh && !switchingAddr && (state.monitorLoading || state.monitorRefreshing)) {
+    return state.monitorData;
+  }
+  state.monitorAddress = cleanAddr;
+  ensureSolanaMonitorTimers();
+
+  const seq = ++state.monitorSeq;
+  if (switchingAddr || !state.monitorData) {
+    if (switchingAddr) state.monitorData = null;
+    state.monitorLoading = true;
+    state.monitorRefreshing = false;
+  } else {
+    state.monitorRefreshing = true;
+  }
+  state.monitorError = null;
+  renderSolanaPositionMonitor();
+
+  try {
+    const incomingTransfers = getActiveIncomingTransfersPayload(cleanAddr);
+    const payload = {
+      address: cleanAddr,
+      refresh: Boolean(refresh),
+      dustMaxUsd: state.dustMaxUsd,
+      includeEmptyAccounts: true,
+      ...(incomingTransfers ? { incomingTransfers } : {}),
+    };
+    const data = await apiJson('/api/solana/positions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (seq !== state.monitorSeq) return null;
+    const normalized = normalizePositionMonitorData(data, cleanAddr);
+    state.monitorData = normalized;
+    state.monitorLastFetchedAt = normalized?.fetchedMs || Date.now();
+    state.monitorError = null;
+    return normalized;
+  } catch (err) {
+    if (seq !== state.monitorSeq) return null;
+    if (!state.monitorData && !silent) {
+      state.monitorError =
+        err instanceof Error ? err.message : 'Unable to reach Solana Position Monitor.';
+    }
+    return null;
+  } finally {
+    if (seq === state.monitorSeq) {
+      state.monitorLoading = false;
+      state.monitorRefreshing = false;
+      renderSolanaPositionMonitor();
+    }
+  }
+}
+
+async function handleMonitorParkIdleUsdc(amountUsdc) {
+  const parsed = Number(amountUsdc);
+  const depositAmount = Number.isFinite(parsed) && parsed >= 1 ? Number(parsed.toFixed(2)) : 100;
+  state.yieldAmountUsdc = depositAmount;
+  state.userEditedYieldAmount = true;
+
+  const preferredUsdcStrat =
+    state.strategies.find((s) => s.id === 'jupiter_lend_usdc') ||
+    state.strategies.find((s) => s.id === 'kamino_usdc') ||
+    state.strategies[0];
+  if (preferredUsdcStrat) {
+    state.selectedStrategyId = preferredUsdcStrat.id;
+    const sel = document.getElementById('yieldStrategySelect');
+    if (sel) sel.value = preferredUsdcStrat.id;
+  }
+  const amtIn = document.getElementById('yieldAmountInput');
+  if (amtIn) amtIn.value = String(depositAmount);
+  renderYieldParkCard();
+
+  const connectedSol = getConnectedSolanaAddress();
+  if (connectedSol) {
+    await runYieldParkRequest({ buildTransaction: true });
+    return;
+  }
+  await runYieldParkRequest({ buildTransaction: false });
+  document.getElementById('yieldParkCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  showToast('Quote ready — connect Phantom, Backpack, or Solflare to park USDC in 1 tap.');
+}
+
+async function handleMonitorContextualAction(pos) {
+  const action = pos?.suggestedAction;
+  const actionType = action?.type || (pos?.isDust ? 'sweep_dust' : null);
+  if (actionType === 'reclaim_rent') {
+    await handleReclaimSolClick();
+    return;
+  }
+  if (actionType === 'park_usdc') {
+    const amt = Number(pos?.balanceUi || pos?.usdValue || state.monitorData?.summary?.usdcBalance || 100);
+    await handleMonitorParkIdleUsdc(amt);
+    return;
+  }
+  if (actionType === 'sweep_dust') {
+    const dustAcc =
+      state.dustScan?.dustAccounts?.find((a) => a.tokenAccount === pos?.tokenAccount) ||
+      (pos?.tokenAccount
+        ? {
+            tokenAccount: pos.tokenAccount,
+            mint: pos.mint,
+            amount: pos.balanceRaw || '0',
+            decimals: pos.decimals ?? 6,
+            uiAmount: pos.balanceUi || 0,
+            symbol: pos.symbol,
+            usdValue: pos.usdValue,
+            rentLamports: 2039280,
+            rentSol: 0.00203928,
+          }
+        : null);
+    if (dustAcc) {
+      await handleSweepSplDust([dustAcc], dustAcc.tokenAccount);
+    } else {
+      await runSolanaSplDustScan({ silent: false, forceOwnerAddress: state.monitorAddress });
+      document.getElementById('splDustCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+}
+
+function resolveMonitorSolanaAddress() {
+  const connected = getConnectedSolanaAddress();
+  if (connected && isValidSolanaBase58(connected)) return connected;
+  const destVal = document.getElementById('solanaDestInput')?.value?.trim() || '';
+  if (isValidSolanaBase58(destVal)) return destVal;
+  return '';
+}
+
+function renderSolanaPositionMonitor() {
+  const host = document.getElementById('solanaPositionMonitor');
+  if (!host) return;
+
+  const activeAddr = state.monitorAddress || resolveMonitorSolanaAddress();
+  if (!activeAddr || !isValidSolanaBase58(activeAddr)) {
+    host.classList.add('hidden');
+    host.replaceChildren();
+    return;
+  }
+
+  host.classList.remove('hidden');
+  const frag = document.createDocumentFragment();
+  const data = state.monitorData;
+  const summary = data?.summary || null;
+  const degraded = Array.isArray(data?.degradedSources) ? data.degradedSources : [];
+  const isDegraded = Boolean(data?.rpcUnavailable || degraded.length > 0);
+
+  // Header
+  const head = el('div', 'sol-mon-head');
+  const titleLeft = el('div', 'sol-mon-title-group');
+  const titleRow = el('div', 'sol-mon-title-row');
+
+  const solLogo = document.createElement('img');
+  solLogo.src = '/logos/solana.svg';
+  solLogo.width = 18;
+  solLogo.height = 18;
+  solLogo.alt = '';
+  solLogo.className = 'chain-logo-sm';
+  titleRow.appendChild(solLogo);
+
+  const heading = el('h2', 'sol-mon-title', 'Solana Position Monitor');
+  titleRow.appendChild(heading);
+
+  const addrChip = el('span', 'sol-mon-addr-chip mono', shortAddr(activeAddr));
+  addrChip.title = activeAddr;
+  titleRow.appendChild(addrChip);
+
+  const livePill = el(
+    'span',
+    `sol-mon-live-pill${data?.rpcUnavailable ? ' is-warn' : isDegraded ? ' is-partial' : ''}`
+  );
+  livePill.id = 'solMonitorLiveStatus';
+  const dot = el(
+    'span',
+    `sol-mon-pulse${state.monitorLoading || state.monitorRefreshing ? ' is-busy' : ''}`
+  );
+  livePill.appendChild(dot);
+  const freshText = el(
+    'span',
+    'sol-mon-freshness-text',
+    state.monitorLoading && !data
+      ? 'Syncing on-chain…'
+      : state.monitorRefreshing
+      ? 'Refreshing…'
+      : data?.rpcUnavailable
+      ? 'RPC busy'
+      : formatFreshnessAgo(state.monitorLastFetchedAt || data?.fetchedMs)
+  );
+  freshText.id = 'solMonitorFreshnessText';
+  livePill.appendChild(freshText);
+  titleRow.appendChild(livePill);
+
+  titleLeft.appendChild(titleRow);
+
+  const headRight = el('div', 'sol-mon-head-actions');
+  const refreshBtn = el(
+    'button',
+    `sol-mon-icon-btn${state.monitorLoading || state.monitorRefreshing ? ' is-spinning' : ''}`
+  );
+  refreshBtn.type = 'button';
+  refreshBtn.id = 'solMonitorRefreshBtn';
+  refreshBtn.setAttribute('aria-label', 'Refresh live Solana positions');
+  refreshBtn.title = 'Refresh live Solana positions';
+  refreshBtn.disabled = state.monitorLoading || state.monitorRefreshing;
+  refreshBtn.appendChild(createLucideSvgNode('refresh-cw', 13));
+  refreshBtn.appendChild(el('span', 'sol-mon-icon-label', 'Refresh'));
+  refreshBtn.addEventListener('click', () => {
+    const now = Date.now();
+    if (now < monitorManualRefreshLockUntil) return;
+    monitorManualRefreshLockUntil = now + 800;
+    fetchSolanaPositionMonitor({ address: activeAddr, refresh: true, silent: false }).catch(() => {});
+  });
+  headRight.appendChild(refreshBtn);
+
+  const collapseBtn = el('button', 'sol-mon-icon-btn');
+  collapseBtn.type = 'button';
+  collapseBtn.id = 'solMonitorCollapseBtn';
+  collapseBtn.setAttribute('aria-expanded', String(!state.monitorCollapsed));
+  collapseBtn.textContent = state.monitorCollapsed ? 'Expand' : 'Hide';
+  collapseBtn.addEventListener('click', () => {
+    state.monitorCollapsed = !state.monitorCollapsed;
+    renderSolanaPositionMonitor();
+  });
+  headRight.appendChild(collapseBtn);
+
+  head.append(titleLeft, headRight);
+  frag.appendChild(head);
+
+  if (state.monitorCollapsed) {
+    if (summary) {
+      const mini = el('div', 'sol-mon-collapsed-summary mono');
+      const apyTxt =
+        summary.weightedAvgApyPct !== null ? `${summary.weightedAvgApyPct.toFixed(2)}% APY` : '— APY';
+      mini.textContent = `${fmtUsd(summary.totalUsd)} total · ${fmtUsd(summary.yieldingUsd)} yielding · ${apyTxt} · ${summary.totalPositionsCount} positions`;
+      frag.appendChild(mini);
+    }
+    host.replaceChildren(frag);
+    return;
+  }
+
+  // Optimistic <16ms skeleton while first fetch is in flight
+  if (state.monitorLoading && !data) {
+    const skelKpis = el('div', 'sol-mon-kpi-strip');
+    for (let i = 0; i < 4; i += 1) {
+      const tile = el('div', 'sol-mon-kpi');
+      tile.appendChild(el('span', 'sol-mon-skel sol-mon-skel-sm'));
+      tile.appendChild(el('span', 'sol-mon-skel sol-mon-skel-lg'));
+      skelKpis.appendChild(tile);
+    }
+    frag.appendChild(skelKpis);
+
+    const skelList = el('div', 'sol-mon-list');
+    for (let i = 0; i < 3; i += 1) {
+      const row = el('div', 'sol-mon-row is-skeleton');
+      row.appendChild(el('span', 'sol-mon-skel sol-mon-skel-avatar'));
+      const mid = el('div', 'sol-mon-skel-col');
+      mid.appendChild(el('span', 'sol-mon-skel sol-mon-skel-md'));
+      mid.appendChild(el('span', 'sol-mon-skel sol-mon-skel-sm'));
+      row.appendChild(mid);
+      row.appendChild(el('span', 'sol-mon-skel sol-mon-skel-val'));
+      skelList.appendChild(row);
+    }
+    frag.appendChild(skelList);
+    host.replaceChildren(frag);
+    return;
+  }
+
+  if (state.monitorError && !data) {
+    const errBar = el('div', 'sol-mon-degraded is-error');
+    errBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    errBar.appendChild(el('span', '', state.monitorError));
+    const retryBtn = el('button', 'btn-row-exec', 'Retry');
+    retryBtn.type = 'button';
+    retryBtn.addEventListener('click', () => {
+      fetchSolanaPositionMonitor({ address: activeAddr, refresh: true, silent: false }).catch(() => {});
+    });
+    errBar.appendChild(retryBtn);
+    frag.appendChild(errBar);
+    host.replaceChildren(frag);
+    return;
+  }
+
+  if (!data || !summary) {
+    frag.appendChild(
+      el(
+        'div',
+        'sol-mon-empty',
+        'Connect Solana or enter a Solana destination to track live balances, LSTs, lending yield, and reclaimable rent.'
+      )
+    );
+    host.replaceChildren(frag);
+    return;
+  }
+
+  // Honest Degraded-Source Provenance Notice
+  if (isDegraded) {
+    const degBar = el('div', 'sol-mon-degraded');
+    degBar.id = 'solMonitorDegradedBanner';
+    degBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    const degMsg = data.rpcUnavailable
+      ? 'Solana RPC temporarily unavailable — live balances could not be confirmed.'
+      : `Partial live data: ${degraded.join(', ')} unavailable. Affected APY or price fields display — instead of estimates.`;
+    degBar.appendChild(el('span', 'sol-mon-degraded-text', degMsg));
+    frag.appendChild(degBar);
+  }
+
+  // Portfolio KPI Strip
+  const kpiStrip = el('div', 'sol-mon-kpi-strip');
+  kpiStrip.id = 'solMonitorKpiStrip';
+
+  const kTotal = el('div', 'sol-mon-kpi');
+  kTotal.appendChild(el('span', 'sol-mon-kpi-label', 'Total Solana Value'));
+  const totalValEl = el('strong', 'sol-mon-kpi-val tabular-nums', fmtUsd(summary.totalUsd));
+  totalValEl.id = 'solMonitorTotalUsd';
+  kTotal.appendChild(totalValEl);
+  kTotal.appendChild(
+    el(
+      'span',
+      'sol-mon-kpi-sub tabular-nums',
+      `${summary.totalPositionsCount} ${summary.totalPositionsCount === 1 ? 'position' : 'positions'} · 0% fee`
+    )
+  );
+  kpiStrip.appendChild(kTotal);
+
+  const kYielding = el('div', 'sol-mon-kpi');
+  kYielding.appendChild(el('span', 'sol-mon-kpi-label', 'Yielding Balance'));
+  const yieldingValEl = el('strong', 'sol-mon-kpi-val tabular-nums', fmtUsd(summary.yieldingUsd));
+  yieldingValEl.id = 'solMonitorYieldingUsd';
+  kYielding.appendChild(yieldingValEl);
+  const sharePct =
+    summary.totalUsd > 0 ? Math.min(100, (summary.yieldingUsd / summary.totalUsd) * 100) : 0;
+  kYielding.appendChild(
+    el(
+      'span',
+      'sol-mon-kpi-sub tabular-nums',
+      summary.yieldingUsd > 0 ? `${sharePct.toFixed(0)}% earning yield` : 'Idle capital ready'
+    )
+  );
+  kpiStrip.appendChild(kYielding);
+
+  const kApy = el('div', 'sol-mon-kpi');
+  kApy.appendChild(el('span', 'sol-mon-kpi-label', 'Weighted APY'));
+  const hasApy = summary.weightedAvgApyPct !== null && Number.isFinite(summary.weightedAvgApyPct);
+  const apyValEl = el(
+    'strong',
+    `sol-mon-kpi-val tabular-nums${hasApy && summary.weightedAvgApyPct > 0 ? ' is-emerald' : ''}`,
+    hasApy ? `${summary.weightedAvgApyPct.toFixed(2)}%` : '—'
+  );
+  apyValEl.id = 'solMonitorWeightedApy';
+  kApy.appendChild(apyValEl);
+  kApy.appendChild(
+    el(
+      'span',
+      'sol-mon-kpi-sub',
+      hasApy
+        ? 'Live protocol feed'
+        : isDegraded
+        ? 'Feed unavailable'
+        : 'No yielding assets'
+    )
+  );
+  kpiStrip.appendChild(kApy);
+
+  const kProj = el('div', 'sol-mon-kpi');
+  kProj.appendChild(el('span', 'sol-mon-kpi-label', 'Projected Yield'));
+  const hasProj = hasApy && (summary.projectedAnnualYieldUsd > 0 || summary.projectedDailyYieldUsd > 0);
+  const projValEl = el(
+    'strong',
+    `sol-mon-kpi-val tabular-nums${hasProj ? ' is-emerald' : ''}`,
+    hasProj ? `${fmtUsd(summary.projectedDailyYieldUsd)}/d` : '—'
+  );
+  projValEl.id = 'solMonitorProjectedYield';
+  kProj.appendChild(projValEl);
+  kProj.appendChild(
+    el(
+      'span',
+      'sol-mon-kpi-sub tabular-nums',
+      hasProj ? `${fmtUsd(summary.projectedAnnualYieldUsd)} / yr` : 'Reclaimable: ' + `${fmtSol(summary.reclaimableRentSol)} SOL`
+    )
+  );
+  kpiStrip.appendChild(kProj);
+
+  frag.appendChild(kpiStrip);
+
+  // Reclaimable Rent Inline 1-Click Bar
+  const rentSol = Number(summary.reclaimableRentSol || data.rentAccounts?.reclaimableSol || 0);
+  const emptyCount = Number(summary.emptyTokenAccountsCount || data.rentAccounts?.emptyCount || 0);
+  if (rentSol > 0 || emptyCount > 0) {
+    const rentBar = el('div', 'sol-mon-rent-bar');
+    rentBar.id = 'solMonitorRentBar';
+    const rentLeft = el('div', 'sol-mon-rent-copy');
+    rentLeft.appendChild(createLucideSvgNode('sparkles', 14));
+    const rentUsdPart =
+      summary.reclaimableRentUsd !== null && summary.reclaimableRentUsd > 0
+        ? ` (${fmtUsd(summary.reclaimableRentUsd)})`
+        : '';
+    const rentLabel =
+      emptyCount > 0
+        ? `Reclaimable rent: ${fmtSol(rentSol)} SOL${rentUsdPart} across ${emptyCount} empty ${emptyCount === 1 ? 'account' : 'accounts'}`
+        : `Reclaimable rent: ${fmtSol(rentSol)} SOL${rentUsdPart}`;
+    rentLeft.appendChild(el('span', 'tabular-nums', rentLabel));
+    rentBar.appendChild(rentLeft);
+
+    const reclaimBtn = el(
+      'button',
+      'btn-pill-dark btn-sm sol-mon-rent-btn',
+      state.rentSigning ? 'Signing…' : 'Reclaim Rent'
+    );
+    reclaimBtn.type = 'button';
+    reclaimBtn.id = 'solMonitorReclaimBtn';
+    reclaimBtn.disabled = state.rentSigning || state.rentLoading;
+    reclaimBtn.addEventListener('click', () => {
+      handleReclaimSolClick();
+    });
+    rentBar.appendChild(reclaimBtn);
+    frag.appendChild(rentBar);
+  }
+
+  // Incoming Bridge Transfers Mini-Bar
+  const incoming = data.incomingTransfers;
+  const activeIncomingCount =
+    (Number(incoming?.pendingCount) || 0) + (Number(incoming?.attestedCount) || 0);
+  if (activeIncomingCount > 0) {
+    const incBar = el('div', 'sol-mon-incoming-bar');
+    incBar.appendChild(createLucideSvgNode('shield-check', 13));
+    const usdTxt =
+      Number(incoming?.totalPendingUsd) > 0 ? ` (~${fmtUsd(incoming.totalPendingUsd)})` : '';
+    incBar.appendChild(
+      el(
+        'span',
+        'tabular-nums',
+        `${activeIncomingCount} incoming bridge ${activeIncomingCount === 1 ? 'transfer' : 'transfers'} converging to Solana${usdTxt}`
+      )
+    );
+    frag.appendChild(incBar);
+  }
+
+  // Live Position Rows
+  const positions = Array.isArray(data.positions) ? data.positions : [];
+  if (!positions.length) {
+    frag.appendChild(
+      el(
+        'div',
+        'sol-mon-empty',
+        'No active Solana token or DeFi positions detected on this address yet. Sweep from any chain on the right to fund this wallet.'
+      )
+    );
+  } else {
+    const list = el('div', 'sol-mon-list');
+    list.id = 'solMonitorPositionList';
+
+    for (const pos of positions.slice(0, 12)) {
+      const row = el('div', 'sol-mon-row');
+      row.dataset.solPosId = String(pos.id || pos.mint || '');
+      if (pos.mint) row.dataset.solPosMint = String(pos.mint);
+
+      // Left: Logo + Identity
+      const idCol = el('div', 'sol-mon-row-id');
+      const logoTile = el('span', 'sol-mon-logo-tile');
+      const logoImg = document.createElement('img');
+      logoImg.src = resolveMonitorLogoPath(pos);
+      logoImg.width = 18;
+      logoImg.height = 18;
+      logoImg.alt = '';
+      logoImg.className = 'sol-mon-logo-img';
+      logoImg.addEventListener(
+        'error',
+        () => {
+          if (!logoImg.src.endsWith('/logos/solana.svg')) {
+            logoImg.src = '/logos/solana.svg';
+          }
+        },
+        { once: true }
+      );
+      logoTile.appendChild(logoImg);
+      idCol.appendChild(logoTile);
+
+      const nameCol = el('div', 'sol-mon-name-col');
+      const symLine = el('div', 'sol-mon-sym-line');
+      symLine.appendChild(el('strong', 'sol-mon-sym', String(pos.symbol || shortAddr(pos.mint) || 'Token')));
+      symLine.appendChild(
+        el(
+          'span',
+          `sol-mon-cat-badge ${monitorCategoryBadgeClass(pos.category)}`,
+          formatMonitorCategoryLabel(pos)
+        )
+      );
+      if (pos.healthFactor !== null && pos.healthFactor !== undefined && Number.isFinite(Number(pos.healthFactor))) {
+        const hfCls =
+          pos.healthStatus === 'at_risk'
+            ? 'is-danger'
+            : pos.healthStatus === 'caution'
+            ? 'is-warn'
+            : 'is-healthy';
+        symLine.appendChild(
+          el('span', `sol-mon-hf-pill ${hfCls} mono`, `HF ${Number(pos.healthFactor).toFixed(2)}`)
+        );
+      }
+      nameCol.appendChild(symLine);
+
+      const protoSub = el(
+        'div',
+        'sol-mon-proto-sub',
+        String(pos.protocol || pos.name || 'Solana')
+      );
+      nameCol.appendChild(protoSub);
+      idCol.appendChild(nameCol);
+      row.appendChild(idCol);
+
+      // Middle: Balance & USD Value
+      const valCol = el('div', 'sol-mon-val-col tabular-nums');
+      const hasUsd = pos.usdValue !== null && pos.usdValue !== undefined && Number.isFinite(Number(pos.usdValue));
+      valCol.appendChild(el('strong', 'sol-mon-usd', hasUsd ? fmtUsd(pos.usdValue) : 'Unpriced'));
+      const balEl = el(
+        'span',
+        'sol-mon-bal mono',
+        `${formatCompactMonitorBalance(pos.balanceUi)} ${String(pos.symbol || '')}`.trim()
+      );
+      if (Number.isFinite(Number(pos.balanceUi))) {
+        balEl.title = `${Number(pos.balanceUi).toLocaleString()} ${String(pos.symbol || '')}`;
+      }
+      valCol.appendChild(balEl);
+      row.appendChild(valCol);
+
+      // Right: Live APY + 1-Click Contextual Action
+      const rightCol = el('div', 'sol-mon-right-col');
+      const hasPosApy = pos.apyPct !== null && pos.apyPct !== undefined && Number.isFinite(Number(pos.apyPct));
+      const apyPill = el(
+        'span',
+        `sol-mon-apy-pill mono${hasPosApy && Number(pos.apyPct) > 0 ? ' is-live' : ''}`,
+        hasPosApy ? `${Number(pos.apyPct).toFixed(2)}% APY` : '—'
+      );
+      rightCol.appendChild(apyPill);
+
+      const action = pos.suggestedAction;
+      if (action && action.type === 'view_protocol') {
+        const safeUrl = safeHttpsUrl(action.appUrl || pos.appUrl);
+        if (safeUrl) {
+          const link = el('a', 'btn-row-exec sol-mon-action-btn');
+          link.href = safeUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.dataset.solMonAction = 'view_protocol';
+          link.appendChild(el('span', '', String(action.label || 'Open')));
+          link.appendChild(createLucideSvgNode('external-link', 11));
+          rightCol.appendChild(link);
+        }
+      } else if (
+        action &&
+        (action.type === 'park_usdc' || action.type === 'reclaim_rent' || action.type === 'sweep_dust')
+      ) {
+        const btnLabel =
+          action.type === 'park_usdc'
+            ? String(action.label || 'Park Idle USDC')
+            : action.type === 'reclaim_rent'
+            ? String(action.label || 'Reclaim Rent')
+            : String(action.label || 'Sweep Dust');
+        const actionBtn = el('button', 'btn-row-exec sol-mon-action-btn', btnLabel);
+        actionBtn.type = 'button';
+        actionBtn.dataset.solMonAction = action.type;
+        actionBtn.addEventListener('click', () => {
+          handleMonitorContextualAction(pos);
+        });
+        rightCol.appendChild(actionBtn);
+      } else if (pos.isDust) {
+        const dustBtn = el('button', 'btn-row-exec sol-mon-action-btn', 'Sweep Dust');
+        dustBtn.type = 'button';
+        dustBtn.dataset.solMonAction = 'sweep_dust';
+        dustBtn.addEventListener('click', () => {
+          handleMonitorContextualAction(pos);
+        });
+        rightCol.appendChild(dustBtn);
+      }
+
+      row.appendChild(rightCol);
+      list.appendChild(row);
+    }
+
+    frag.appendChild(list);
+  }
+
+  // Quiet provenance footer
+  const foot = el('div', 'sol-mon-foot mono');
+  const slotPart = data.slot ? `Slot ${data.slot.toLocaleString()}` : data.isLiveOnChain ? 'Live RPC' : 'Offline';
+  const cachePart = data.cacheHit ? 'SWR cache' : 'Fresh on-chain';
+  foot.textContent = `${slotPart} · ${cachePart} · Auto-refresh 30s`;
+  frag.appendChild(foot);
+
+  host.replaceChildren(frag);
+}
+
+// =========================================================================
 // LIFECYCLE & EVENT SYNC
 // =========================================================================
 
@@ -1888,13 +2897,23 @@ function bindEvents() {
       if (detail.action === 'disconnect' || !detail.address) {
         state.yieldAmountUsdc = 100;
         state.userEditedYieldAmount = false;
+        const rentIn = document.getElementById('rentOwnerInput');
+        if (rentIn && (!state.userEditedRentOwner || rentIn.value.trim() === detail.previousAddress)) {
+          rentIn.value = '';
+          state.userEditedRentOwner = false;
+        }
+        const remainingSol = resolveMonitorSolanaAddress();
+        if (!remainingSol) {
+          clearSolanaMonitorState();
+        } else {
+          fetchSolanaPositionMonitor({ address: remainingSol, refresh: false, silent: true }).catch(() => {});
+        }
+      } else {
         if (!state.userEditedRentOwner) {
           const rentIn = document.getElementById('rentOwnerInput');
-          if (rentIn) rentIn.value = '';
+          if (rentIn) rentIn.value = detail.address;
         }
-      } else if (!state.userEditedRentOwner) {
-        const rentIn = document.getElementById('rentOwnerInput');
-        if (rentIn) rentIn.value = detail.address;
+        fetchSolanaPositionMonitor({ address: detail.address, refresh: false, silent: true }).catch(() => {});
       }
       renderRentVacuumCard();
       renderSplDustCard();
@@ -1922,11 +2941,50 @@ function bindEvents() {
         state.yieldAmountUsdc = Number(projUsdc.toFixed(2));
       }
     }
+    const nextSolAddr =
+      (detail.connectedSolanaWallet && isValidSolanaBase58(detail.connectedSolanaWallet)
+        ? detail.connectedSolanaWallet
+        : detail.solanaWallet && isValidSolanaBase58(detail.solanaWallet)
+        ? detail.solanaWallet
+        : '') || '';
+    if (!nextSolAddr) {
+      if (state.monitorAddress && !resolveMonitorSolanaAddress()) {
+        clearSolanaMonitorState();
+      }
+    } else if (nextSolAddr !== state.monitorAddress) {
+      fetchSolanaPositionMonitor({ address: nextSolAddr, refresh: false, silent: true }).catch(() => {});
+    }
     renderRentVacuumCard();
     renderSplDustCard();
     renderYieldParkCard();
     renderApprovalRevokerCard();
     updateSectionSummaryBadges();
+  });
+
+  window.addEventListener('turgalium:solana-address-active', (ev) => {
+    const addr = String(ev?.detail?.address || '').trim();
+    const forceRefresh = Boolean(ev?.detail?.refresh);
+    if (!addr || !isValidSolanaBase58(addr)) {
+      clearSolanaMonitorState();
+      return;
+    }
+    state.monitorCollapsed = false;
+    fetchSolanaPositionMonitor({ address: addr, refresh: forceRefresh, silent: false }).catch(() => {});
+  });
+
+  window.addEventListener('turgalium:solana-mutated', (ev) => {
+    const addr = String(ev?.detail?.address || resolveSolanaAddress() || '').trim();
+    if (!addr || !isValidSolanaBase58(addr)) return;
+    fetchSolanaPositionMonitor({ address: addr, refresh: true, silent: true }).catch(() => {});
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !state.monitorAddress) return;
+    if (Date.now() - state.monitorLastFetchedAt >= SOLANA_MONITOR_POLL_MS) {
+      fetchSolanaPositionMonitor({ address: state.monitorAddress, refresh: false, silent: true }).catch(
+        () => {}
+      );
+    }
   });
 
   window.addEventListener('turgalium:scan-updated', (ev) => {
@@ -1941,7 +2999,7 @@ function bindEvents() {
     updateSectionSummaryBadges();
   });
 
-  // Hydrate SPL dust + live yield strategies in 1 request from POST /api/solana/overview or /api/workspace/hydrate
+  // Hydrate SPL dust + live yield strategies + instant Solana Position Monitor seed in 1 request
   window.addEventListener('turgalium:solana-overview', (ev) => {
     const overview = ev?.detail;
     if (!overview || typeof overview !== 'object') return;
@@ -1964,6 +3022,34 @@ function bindEvents() {
     ) {
       state.yieldAmountUsdc = Number(Number(overview.balances.usdcBalance).toFixed(2));
     }
+
+    const overviewAddr = String(overview.address || resolveSolanaAddress() || '').trim();
+    if (overviewAddr && isValidSolanaBase58(overviewAddr)) {
+      const seeded = buildFallbackMonitorFromOverview(overview, overviewAddr);
+      const needsSeed =
+        seeded &&
+        (state.monitorAddress !== overviewAddr ||
+          !state.monitorData ||
+          Boolean(overview.positionMonitor));
+      if (needsSeed) {
+        state.monitorAddress = overviewAddr;
+        state.monitorData = seeded;
+        state.monitorLastFetchedAt = seeded.fetchedMs || Date.now();
+        state.monitorLoading = false;
+        ensureSolanaMonitorTimers();
+        renderSolanaPositionMonitor();
+      }
+      const isStaleOrNew =
+        state.monitorAddress !== overviewAddr ||
+        Date.now() - state.monitorLastFetchedAt > 4_000 ||
+        !state.monitorData?.rentAccounts;
+      if (isStaleOrNew && !state.monitorRefreshing) {
+        fetchSolanaPositionMonitor({ address: overviewAddr, refresh: false, silent: true }).catch(
+          () => {}
+        );
+      }
+    }
+
     renderRentVacuumCard();
     renderSplDustCard();
     renderYieldParkCard();
@@ -1976,6 +3062,12 @@ function bindEvents() {
   renderYieldParkCard();
   renderApprovalRevokerCard();
   updateSectionSummaryBadges();
+  const initialSolAddr = resolveSolanaAddress();
+  if (initialSolAddr) {
+    fetchSolanaPositionMonitor({ address: initialSolAddr, refresh: false, silent: true }).catch(() => {});
+  } else {
+    renderSolanaPositionMonitor();
+  }
   if (!state.strategiesLoaded) {
     loadSolanaYieldStrategies();
   }
@@ -1995,9 +3087,12 @@ window.__turgaliumPreservationTools = {
     approvalScan: state.approvalScan,
     strategies: state.strategies,
     selectedApprovalChain: state.selectedApprovalChain,
+    monitorAddress: state.monitorAddress,
+    monitorData: state.monitorData,
   }),
   runSolanaRentScan,
   runSolanaSplDustScan,
   runYieldParkRequest,
   runApprovalScan,
+  fetchSolanaPositionMonitor,
 };

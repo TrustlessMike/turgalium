@@ -4931,3 +4931,653 @@ label {
     align-items: stretch;
   }
 }
+
+/* =====================================================================
+   LIVE SOLANA POSITION MONITOR (DAYLIGHT PORCELAIN · ZERO OVERFLOW)
+   ===================================================================== */
+
+.sol-monitor-card {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-color: var(--border);
+  background: var(--bg-surface);
+  scroll-margin-top: 76px;
+}
+
+.sol-mon-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sol-mon-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.sol-mon-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.sol-mon-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink-0);
+}
+
+.sol-mon-addr-chip {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.sol-mon-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--allow-bg);
+  border: 1px solid var(--allow-border);
+  color: var(--allow);
+  white-space: nowrap;
+}
+
+.sol-mon-live-pill.is-partial,
+.sol-mon-live-pill.is-warn {
+  background: var(--hold-bg);
+  border-color: var(--hold-border);
+  color: #92400e;
+}
+
+.sol-mon-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+  animation: sol-mon-pulse-anim 2.4s ease-in-out infinite;
+}
+
+.sol-mon-pulse.is-busy {
+  animation-duration: 0.9s;
+}
+
+@keyframes sol-mon-pulse-anim {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.sol-mon-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.sol-mon-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: var(--bg-well);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-1);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.sol-mon-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: #9ca3af;
+  color: var(--ink-0);
+}
+
+.sol-mon-icon-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.sol-mon-icon-btn.is-spinning svg {
+  animation: sol-mon-spin 0.8s linear infinite;
+}
+
+@keyframes sol-mon-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sol-mon-collapsed-summary {
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.sol-mon-degraded {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: var(--hold-bg);
+  border: 1px solid var(--hold-border);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.sol-mon-degraded.is-error {
+  background: var(--block-bg);
+  border-color: var(--block-border);
+  color: var(--block);
+}
+
+.sol-mon-degraded svg {
+  flex-shrink: 0;
+}
+
+.sol-mon-degraded-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sol-mon-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+
+.sol-mon-kpi {
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sol-mon-kpi-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-mon-kpi-val {
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink-0);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-mon-kpi-val.is-emerald {
+  color: var(--allow);
+}
+
+.sol-mon-kpi-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-mon-rent-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: var(--ice-soft);
+  border: 1px solid var(--ice-border);
+  min-width: 0;
+}
+
+.sol-mon-rent-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-0);
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.sol-mon-rent-copy svg {
+  color: var(--accent-teal);
+  flex-shrink: 0;
+}
+
+.sol-mon-rent-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  min-height: 30px;
+}
+
+.sol-mon-incoming-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 11px;
+  background: var(--allow-bg);
+  border: 1px solid var(--allow-border);
+  color: var(--allow);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sol-mon-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  max-height: 310px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #d1d5db transparent;
+  min-width: 0;
+}
+
+.sol-mon-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.sol-mon-row:last-child {
+  border-bottom: none;
+}
+
+.sol-mon-row-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.sol-mon-logo-tile {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sol-mon-logo-img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  display: block;
+}
+
+.sol-mon-name-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sol-mon-sym-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sol-mon-sym {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.sol-mon-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--bg-well);
+  color: var(--ink-2);
+}
+
+.sol-mon-cat-badge.is-lst {
+  background: var(--ice-soft);
+  border-color: var(--ice-border);
+  color: var(--accent-teal);
+}
+
+.sol-mon-cat-badge.is-lending {
+  background: var(--allow-bg);
+  border-color: var(--allow-border);
+  color: var(--allow);
+}
+
+.sol-mon-cat-badge.is-lp {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+  color: #6d28d9;
+}
+
+.sol-mon-hf-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.sol-mon-hf-pill.is-healthy {
+  background: var(--allow-bg);
+  color: var(--allow);
+}
+
+.sol-mon-hf-pill.is-warn {
+  background: var(--hold-bg);
+  color: #92400e;
+}
+
+.sol-mon-hf-pill.is-danger {
+  background: var(--block-bg);
+  color: var(--block);
+}
+
+.sol-mon-proto-sub {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-mon-val-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+  text-align: right;
+}
+
+.sol-mon-usd {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-0);
+  white-space: nowrap;
+}
+
+.sol-mon-bal {
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 135px;
+}
+
+.sol-mon-right-col {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  flex-shrink: 0;
+  min-width: 178px;
+}
+
+.sol-mon-apy-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.sol-mon-apy-pill.is-live {
+  background: var(--allow-bg);
+  border-color: var(--allow-border);
+  color: var(--allow);
+}
+
+.sol-mon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-decoration: none;
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+.sol-mon-empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  background: var(--bg-well);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+.sol-mon-foot {
+  font-size: 11px;
+  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Optimistic <16ms Skeleton Shimmer */
+.sol-mon-skel {
+  display: inline-block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #eceef2 25%, #f6f7f9 50%, #eceef2 75%);
+  background-size: 200% 100%;
+  animation: sol-mon-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes sol-mon-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.sol-mon-skel-sm {
+  width: 64px;
+  height: 10px;
+}
+
+.sol-mon-skel-md {
+  width: 110px;
+  height: 13px;
+}
+
+.sol-mon-skel-lg {
+  width: 88px;
+  height: 18px;
+  margin-top: 4px;
+}
+
+.sol-mon-skel-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sol-mon-skel-chk {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.sol-mon-skel-val {
+  width: 58px;
+  height: 14px;
+  justify-self: end;
+}
+
+.sol-mon-skel-tag {
+  width: 68px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.sol-mon-skel-col {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1 1 auto;
+}
+
+.asset-row.is-skeleton {
+  cursor: default;
+  pointer-events: none;
+}
+
+@media (max-width: 900px) {
+  .sol-mon-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .sol-monitor-card {
+    padding: 12px;
+    border-radius: 16px;
+    scroll-margin-top: 152px;
+  }
+  .sol-mon-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .sol-mon-kpi {
+    padding: 8px 9px;
+  }
+  .sol-mon-kpi-val {
+    font-size: 15px;
+  }
+  .sol-mon-list {
+    max-height: 440px;
+  }
+  .sol-mon-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+    padding: 9px 10px;
+  }
+  .sol-mon-right-col {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    width: 100%;
+    min-width: 0;
+    padding-top: 6px;
+    border-top: 1px dashed var(--border);
+  }
+  .sol-mon-icon-label {
+    display: none;
+  }
+  .sol-mon-rent-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sol-mon-rent-copy {
+    flex: 0 0 auto;
+  }
+  .sol-mon-rent-btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sol-mon-pulse,
+  .sol-mon-icon-btn.is-spinning svg,
+  .sol-mon-skel {
+    animation: none !important;
+  }
+}

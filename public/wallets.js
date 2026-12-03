@@ -913,10 +913,57 @@ function attachEvmListeners(provider, callbacks = {}) {
   activeEvmListeners = { provider, onAccounts, onChain, onDisconnect };
 }
 
+const WALLET_SESSION_STORAGE_KEY = 'turgalium_wallet_session_v1';
+
+function readRememberedWalletSession() {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage?.getItem(WALLET_SESSION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRememberedWalletSlot(slot, value) {
+  if (typeof window === 'undefined') return;
+  try {
+    const current = readRememberedWalletSession();
+    if (value) {
+      current[slot] = value;
+    } else {
+      delete current[slot];
+    }
+    if (Object.keys(current).length === 0) {
+      window.localStorage?.removeItem(WALLET_SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage?.setItem(WALLET_SESSION_STORAGE_KEY, JSON.stringify(current));
+    }
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
+
+export function clearRememberedWalletSession(slot = null) {
+  if (typeof window === 'undefined') return;
+  if (slot) {
+    writeRememberedWalletSlot(slot, null);
+    return;
+  }
+  try {
+    window.localStorage?.removeItem(WALLET_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export function disconnectEvmWallet() {
   const prevProvider = activeEvmProvider;
   const prevAddress = connectedEvmAddress;
   const prevWalletName = connectedWalletName;
+  clearRememberedWalletSession('evm');
   detachEvmListeners();
   activeEvmProvider = null;
   connectedEvmAddress = null;
@@ -962,6 +1009,7 @@ export function disconnectSolanaWallet() {
   const prev = activeSolanaSession;
   const prevAddress = connectedSolanaAddress;
   const prevWalletName = connectedSolanaWalletName;
+  clearRememberedWalletSession('solana');
   detachSolanaListeners();
   connectedSolanaAddress = null;
   connectedSolanaWalletName = null;
@@ -1213,14 +1261,24 @@ export async function connectEvmWallet(optionsOrCallback) {
     chosen = match;
   }
   const provider = chosen.provider;
-  const accounts = await provider.request({ method: 'eth_requestAccounts' });
+  const method = opts.silent ? 'eth_accounts' : 'eth_requestAccounts';
+  const accounts = opts.silent
+    ? await withTimeout(provider.request({ method }), 1200, 'Silent EVM session probe timed out')
+    : await provider.request({ method });
   if (!accounts || !accounts[0]) {
+    if (opts.silent) return null;
     throw new Error('Wallet connection was cancelled.');
   }
   const previousAddress = connectedEvmAddress;
   activeEvmProvider = provider;
   connectedEvmAddress = accounts[0];
   connectedWalletName = chosen.name;
+  writeRememberedWalletSlot('evm', {
+    walletId: chosen.id,
+    walletName: chosen.name,
+    rdns: chosen.rdns || '',
+    family: canonicalWalletFamily(chosen.name, chosen.rdns),
+  });
 
   const capabilities = await detectWalletBatchCapabilities(connectedEvmAddress);
   attachEvmListeners(provider, opts);
@@ -1326,6 +1384,83 @@ export async function connectDualVmWallet(options = {}) {
       solanaError: err?.message || 'Solana wallet connection skipped.',
     };
   }
+}
+
+/**
+ * Silent zero-popup session restoration for returning users.
+ * Strictly reads remembered wallet preferences from localStorage (cleared on disconnect)
+ * and uses non-prompting `eth_accounts` / `onlyIfTrusted: true` probes.
+ */
+export async function restoreRememberedWalletSession({
+  onAccountsChanged,
+  onChainChanged,
+  onDisconnect,
+  onSolanaAccountChanged,
+} = {}) {
+  const saved = readRememberedWalletSession();
+  if (!saved.evm && !saved.solana) {
+    return { evm: null, solana: null };
+  }
+  refreshInstalledWallets();
+
+  const tasks = [];
+  let evmResult = null;
+  let solanaResult = null;
+
+  if (saved.evm && !connectedEvmAddress) {
+    tasks.push(
+      (async () => {
+        try {
+          const evmWallets = listAvailableEvmWallets();
+          const match =
+            evmWallets.find((w) => w.id === saved.evm.walletId) ||
+            evmWallets.find(
+              (w) => saved.evm.family && canonicalWalletFamily(w.name, w.rdns) === saved.evm.family
+            ) ||
+            null;
+          if (!match) return;
+          const res = await connectEvmWallet({
+            walletId: match.id,
+            silent: true,
+            onAccountsChanged,
+            onChainChanged,
+            onDisconnect,
+          });
+          if (res?.address) evmResult = res;
+        } catch {
+          // Silent probe failed or wallet locked — do not prompt
+        }
+      })()
+    );
+  }
+
+  if (saved.solana && !connectedSolanaAddress) {
+    tasks.push(
+      (async () => {
+        try {
+          const solWallets = listAvailableSolanaWallets();
+          const match =
+            solWallets.find((w) => w.id === saved.solana.walletId) ||
+            solWallets.find(
+              (w) => saved.solana.family && canonicalWalletFamily(w.name) === saved.solana.family
+            ) ||
+            null;
+          if (!match) return;
+          const res = await connectSolanaWallet({
+            walletId: match.id,
+            silent: true,
+            onAccountChanged: onSolanaAccountChanged,
+          });
+          if (res?.address) solanaResult = res;
+        } catch {
+          // Silent probe failed or wallet locked — do not prompt
+        }
+      })()
+    );
+  }
+
+  await Promise.all(tasks);
+  return { evm: evmResult, solana: solanaResult };
 }
 
 /**
@@ -2168,18 +2303,26 @@ export async function connectSolanaWallet(options = {}) {
 
   let pubkey = null;
   if (chosen.kind === 'standard') {
-    const res = await chosen.wallet.features['standard:connect'].connect();
+    const connectFn = chosen.wallet.features['standard:connect'].connect;
+    const res = options.silent
+      ? await withTimeout(connectFn({ silent: true }), 1200, 'Silent Solana session probe timed out')
+      : await connectFn();
     const account = pickSolanaStandardAccount(res?.accounts) || pickSolanaStandardAccount(chosen.wallet.accounts);
     pubkey = extractSolanaPubkeyString(account?.address);
   } else {
-    const res = await chosen.provider.connect();
+    const res = options.silent
+      ? await withTimeout(chosen.provider.connect({ onlyIfTrusted: true }), 1200, 'Silent Solana session probe timed out')
+      : await chosen.provider.connect();
     pubkey =
       extractSolanaPubkeyString(res?.publicKey) ||
       extractSolanaPubkeyString(chosen.provider.publicKey) ||
       null;
   }
 
-  if (!pubkey) throw new Error('Solana wallet connection cancelled.');
+  if (!pubkey) {
+    if (options.silent) return null;
+    throw new Error('Solana wallet connection cancelled.');
+  }
   // Guard against an older async connect resolving after a newer connect or disconnect
   if (attemptSeq !== solanaSessionSeq) {
     throw new Error('Solana wallet connection was superseded by a newer request.');
@@ -2188,6 +2331,11 @@ export async function connectSolanaWallet(options = {}) {
   const previousConnectedAddress = connectedSolanaAddress;
   connectedSolanaAddress = pubkey;
   connectedSolanaWalletName = chosen.name;
+  writeRememberedWalletSlot('solana', {
+    walletId: chosen.id,
+    walletName: chosen.name,
+    family: canonicalWalletFamily(chosen.name),
+  });
 
   const session = {
     id: attemptSeq,

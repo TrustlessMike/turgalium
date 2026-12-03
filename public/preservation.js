@@ -306,6 +306,19 @@ function renderPreservationStrip() {
   const feeInfo = computeTieredPreservationFee(grossSweepable);
   const routeSummary = resolveRouteAuctionSummary();
   updateSummaryProClarity(feeInfo, routeSummary);
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('turgalium:preservation-updated', {
+        detail: {
+          winnerLabel: routeSummary?.winnerLabel || null,
+          savedOverRunnerUpUsd: routeSummary?.savedOverRunnerUpUsd || 0,
+          preservationRatePct: pctNum,
+          totalDollarsPreservedUsd: savedNum,
+          recommendedBridgePreference: recPref,
+        },
+      })
+    );
+  }
 
   const primaryGas = latestPreservation.gasTiming?.primary;
   const showGasPill = Boolean(
