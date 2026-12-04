@@ -594,5 +594,105 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
     return true;
   }
 
+  if (method === 'POST' && pathname === '/api/solana/broadcast') {
+    const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+    if (!isPlainRecord(rawBody)) {
+      reply(400, { error: 'JSON object body is required.' });
+      return true;
+    }
+    const rawList = Array.isArray(rawBody.signedTransactionsBase64)
+      ? rawBody.signedTransactionsBase64
+      : typeof rawBody.signedTransactionBase64 === 'string'
+      ? [rawBody.signedTransactionBase64]
+      : null;
+    if (!rawList || rawList.length === 0 || rawList.length > 8) {
+      reply(400, { error: 'signedTransactionsBase64 must be a non-empty array of 1 to 8 signed base64 transactions.' });
+      return true;
+    }
+    const cleanTxs: string[] = [];
+    for (const item of rawList) {
+      if (typeof item !== 'string') {
+        reply(400, { error: 'Each signed transaction must be a base64 string.' });
+        return true;
+      }
+      const trimmed = item.trim();
+      if (
+        !trimmed ||
+        trimmed.length > 2736 ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(trimmed)
+      ) {
+        reply(400, { error: 'Invalid base64 encoding in signedTransactionsBase64.' });
+        return true;
+      }
+      const decoded = Buffer.from(trimmed, 'base64');
+      if (decoded.length < 64 || decoded.length > 2048) {
+        reply(400, { error: 'Signed Solana transaction byte size out of bounds (64..2048 bytes).' });
+        return true;
+      }
+      cleanTxs.push(trimmed);
+    }
+
+    const rpcUrls = [
+      process.env.SOLANA_RPC_URL?.trim(),
+      process.env.SOLANA_RPC_FALLBACK_URL?.trim(),
+      'https://api.mainnet-beta.solana.com',
+      'https://solana-rpc.publicnode.com',
+    ].filter((u): u is string => Boolean(u && /^https?:\/\//i.test(u)));
+
+    const sendOne = async (txBase64: string): Promise<string> => {
+      let lastErr = 'All Solana RPC endpoints failed to broadcast transaction.';
+      for (const rpcUrl of rpcUrls) {
+        try {
+          const res = await fetch(rpcUrl, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'sendTransaction',
+              params: [txBase64, { encoding: 'base64', skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 3 }],
+            }),
+            signal: AbortSignal.timeout(8_000),
+          });
+          const json = (await res.json().catch(() => null)) as { result?: unknown; error?: { message?: string } } | null;
+          if (res.ok && typeof json?.result === 'string' && json.result.length >= 32) {
+            return json.result;
+          }
+          if (json?.error?.message) {
+            lastErr = String(json.error.message).slice(0, 180);
+            if (/simulation failed|already been processed|blockhash not found|insufficient/i.test(lastErr)) {
+              break;
+            }
+          }
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : 'Solana RPC broadcast failed';
+        }
+      }
+      throw new Error(lastErr);
+    };
+
+    const signatures: string[] = [];
+    const results: Array<{ index: number; ok: boolean; signature?: string; explorerUrl?: string; error?: string }> = [];
+    for (let i = 0; i < cleanTxs.length; i++) {
+      try {
+        const sig = await sendOne(cleanTxs[i]!);
+        signatures.push(sig);
+        results.push({
+          index: i,
+          ok: true,
+          signature: sig,
+          explorerUrl: `https://solscan.io/tx/${encodeURIComponent(sig)}`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Broadcast failed';
+        results.push({ index: i, ok: false, error: msg });
+        reply(502, { ok: false, signatures, results, error: msg });
+        return true;
+      }
+    }
+    reply(200, { ok: true, count: signatures.length, signatures, results });
+    return true;
+  }
+
   return false;
 }

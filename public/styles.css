@@ -5581,3 +5581,144 @@ label {
     animation: none !important;
   }
 }
+
+/* ============================================================================
+   Step-Hooks & Auto-Sign / Signature Collapse Strip
+   ============================================================================ */
+
+.step-hooks-strip {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(248, 250, 252, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.step-hooks-strip.is-autosign {
+  border-color: rgba(16, 185, 129, 0.32);
+  background: rgba(236, 253, 245, 0.72);
+}
+
+.step-hooks-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.step-hooks-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink, #0f172a);
+}
+
+.step-hooks-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #0ea5e9;
+  flex: 0 0 auto;
+}
+
+.step-hooks-strip.is-autosign .step-hooks-dot,
+.step-hooks-dot.is-emerald {
+  background: #10b981;
+}
+
+.step-hooks-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #334155;
+  white-space: nowrap;
+}
+
+.step-hooks-badge.is-emerald {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.step-hooks-badge.is-sky {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0369a1;
+}
+
+.step-hooks-sub {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #475569;
+  margin: 0;
+}
+
+.step-hooks-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.step-hook-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  color: #334155;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-hook-chip.is-done {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+
+.step-hook-chip.is-active {
+  border-color: rgba(14, 165, 233, 0.45);
+  background: rgba(14, 165, 233, 0.12);
+  color: #0369a1;
+}
+
+.step-hooks-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.step-hooks-btn {
+  appearance: none;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: #0f172a;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.step-hooks-btn.is-ghost {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.step-hooks-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

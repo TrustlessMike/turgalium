@@ -14,8 +14,9 @@ import {
   isUserRejectedError,
   isValidSolanaBase58,
   sendEvmRevokeCalls,
+  signAndSendAllSolanaVersionedTxs,
   signAndSendSolanaVersionedTx,
-} from './wallets.js?v=13';
+} from './wallets.js?v=14';
 
 const SUPPORTED_APPROVAL_CHAINS = [
   { id: 'ethereum', label: 'Ethereum', explorer: 'https://etherscan.io/tx/' },
@@ -1558,26 +1559,39 @@ async function handleSweepSplDust(accountsToSweep, keyLabel) {
       return;
     }
 
-    for (const item of items) {
+    const runnableItems = items.filter((item) => Boolean(item?.transaction?.swapTransactionBase64));
+    if (runnableItems.length > 0) {
       if (getConnectedSolanaAddress() !== connectedSol) {
         throw new Error('Connected Solana wallet changed during sweep. Please retry.');
       }
-      const txB64 = item?.transaction?.swapTransactionBase64;
-      if (!txB64) continue;
-      const res = await signAndSendSolanaVersionedTx(txB64, {
-        expectedFeePayer: connectedSol,
-        flow: 'jupiter_yield',
-        autoConnect: false,
-      });
+      const batchRes = await signAndSendAllSolanaVersionedTxs(
+        runnableItems.map((item) => ({
+          serializedTransactionBase64: item.transaction.swapTransactionBase64,
+          options: {
+            expectedFeePayer: connectedSol,
+            flow: 'jupiter_yield',
+            autoConnect: false,
+          },
+        })),
+        {
+          expectedFeePayer: connectedSol,
+          flow: 'jupiter_yield',
+          autoConnect: false,
+        }
+      );
       if (seq !== state.dustSeq) return;
-      state.sweptDustAccounts.add(item.tokenAccount);
-      sweptCount += 1;
-      totalOutputUi += Number(item?.quote?.estimatedOutputUi || 0);
-      if (item?.rentReclaim?.atomicCloseAppended) {
-        totalReclaimedSol += Number(item?.rentReclaim?.rentSol || 0.00203928);
+      for (let idx = 0; idx < runnableItems.length; idx++) {
+        const item = runnableItems[idx];
+        const res = batchRes?.results?.[idx];
+        state.sweptDustAccounts.add(item.tokenAccount);
+        sweptCount += 1;
+        totalOutputUi += Number(item?.quote?.estimatedOutputUi || 0);
+        if (item?.rentReclaim?.atomicCloseAppended) {
+          totalReclaimedSol += Number(item?.rentReclaim?.rentSol || 0.00203928);
+        }
+        if (res?.signature) signatures.push(res.signature);
+        if (!firstExplorerUrl && res?.explorerUrl) firstExplorerUrl = res.explorerUrl;
       }
-      if (res?.signature) signatures.push(res.signature);
-      if (!firstExplorerUrl && res?.explorerUrl) firstExplorerUrl = res.explorerUrl;
     }
 
     if (sweptCount > 0) {

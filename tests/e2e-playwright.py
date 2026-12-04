@@ -1610,7 +1610,7 @@ def main():
 
             # 2D. Direct Client-Side Pre-Sign Assertions + ton_rawSign Removal + ensureEvmChain Switch Check
             wallet_safety = pgS.evaluate(f"""async () => {{
-              const w = await import('/wallets.js?v=13');
+              const w = await import('/wallets.js?v=14');
               const checks = {{}};
 
               // 1. Blind ton_rawSign must be removed and throw structured TonConnect guidance

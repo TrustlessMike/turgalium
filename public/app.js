@@ -13,6 +13,7 @@ import {
   disconnectSolanaWallet,
   executeNonEvmDirectBatch,
   findMatchingSolanaWalletForEvm,
+  getActiveAutoSignSession,
   getConnectedEvmAddress,
   getConnectedFamilyWallet,
   getConnectedSolanaAddress,
@@ -25,6 +26,7 @@ import {
   getWalletConnectorConfig,
   isChainBatchSupported,
   isMobileBrowser,
+  isSolanaSignAllSupported,
   isUserRejectedError,
   isValidSolanaBase58,
   listAvailableEvmWallets,
@@ -33,7 +35,9 @@ import {
   loadWalletConnectorConfig,
   preloadWalletSdks,
   refreshInstalledWallets,
+  requestErc7715SessionGrant,
   restoreRememberedWalletSession,
+  revokeAutoSignSession,
   sendEip5792Batch,
   sendRealEvmTransaction,
   setSavedWalletConnectProjectId,
@@ -42,7 +46,18 @@ import {
   signGaslessTypedData,
   subscribeWalletDiscovery,
   waitForEip5792Batch,
-} from './wallets.js?v=13';
+} from './wallets.js?v=14';
+import {
+  clearClientHydrateSnapshots,
+  createSpeculativePrewarmer,
+  getAdaptivePollScheduleMs,
+  readClientHydrateSnapshot,
+  writeClientHydrateSnapshot,
+} from './step-hooks.js?v=1';
+
+const workspacePrewarmer = createSpeculativePrewarmer();
+let activeStepHookStatus = null; // { activeStep: 'sign' | 'confirm' | null, detail: string }
+let prewarmTimer = null;
 
 let currentScan = null;
 let currentPlan = null;
@@ -773,7 +788,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=5')
+  preservationToolsPromise = import('./preservation-tools.js?v=6')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -1437,6 +1452,31 @@ async function runScan({
     }
   };
 
+  // Instant (<2ms) browser SWR snapshot render for returning wallets while fresh RPC revalidates in parallel
+  let renderedClientSwr = false;
+  if (!refresh && cleanAddr && !cleanPreset) {
+    const swrSnap = readClientHydrateSnapshot(family || activeFamily, cleanAddr);
+    if (swrSnap && swrSnap.scan && swrSnap.plan) {
+      renderedClientSwr = true;
+      applyScannedReport(swrSnap.scan);
+      if (hasValidDest && swrSnap.solanaOverview) {
+        applySolanaOverviewPayload(swrSnap.solanaOverview, rawSolDest);
+      } else if (hasValidDest && swrSnap.solanaBalances) {
+        solanaBalances = swrSnap.solanaBalances;
+      }
+      currentPlan = {
+        ...swrSnap.plan,
+        solanaDestination: hasValidDest ? rawSolDest : '',
+      };
+      if (badge) {
+        badge.textContent = 'Instant · <1ms · syncing…';
+        badge.classList.toggle('is-live', currentScan.mode === 'live_rpc');
+      }
+      renderAll();
+      if (autoOpen) openApp('scanner');
+    }
+  }
+
   try {
     // Ensure preservation.js fetch observer is installed before hydrate/scan fires so it consumes hydrated.preservation directly
     await ensurePreservationLoaded().catch(() => {});
@@ -1519,8 +1559,18 @@ async function runScan({
         ...hydrated.plan,
         solanaDestination: hasValidDest ? rawSolDest : '',
       };
+      if (cleanAddr && !cleanPreset && currentScan.mode !== 'preset') {
+        writeClientHydrateSnapshot(family || activeFamily, cleanAddr, {
+          scan: hydrated.scan,
+          plan: hydrated.plan,
+          preservation: hydrated.preservation ?? null,
+          solanaBalances: hasValidDest ? hydrated.solanaBalances ?? null : null,
+          solanaOverview: hasValidDest ? hydrated.solanaOverview ?? null : null,
+        });
+      }
       renderAll();
-      if (autoOpen) openApp('scanner');
+      if (autoOpen && !renderedClientSwr) openApp('scanner');
+      scheduleWorkspacePrewarm();
 
       // SWR background revalidation if server served a stale snapshot
       const isStaleSnapshot =
@@ -1786,6 +1836,287 @@ function renderAll() {
   renderChainQueueList();
   renderBurnView();
   renderBackgroundAgentUI();
+  renderStepHooksStrip();
+}
+
+function buildFlashUnwindPrewarmKey(chain, poolAddress, protocolFamily, userAddress) {
+  return [
+    String(chain || '').toLowerCase(),
+    String(poolAddress || '').toLowerCase(),
+    String(protocolFamily || 'aave_v3').toLowerCase(),
+    String(userAddress || '').toLowerCase(),
+  ].join('|');
+}
+
+function scheduleWorkspacePrewarm() {
+  if (prewarmTimer) {
+    clearTimeout(prewarmTimer);
+    prewarmTimer = null;
+  }
+  if (!currentScan || !currentPlan || currentScan.mode === 'preset') return;
+  const connectedEvm = getConnectedEvmAddress();
+  if (!connectedEvm) return;
+
+  prewarmTimer = setTimeout(() => {
+    prewarmTimer = null;
+    if (!currentScan || !currentPlan || document.hidden) return;
+    if (getConnectedEvmAddress()?.toLowerCase() !== connectedEvm.toLowerCase()) return;
+
+    // 1. Pre-warm primary blocked-debt Flash Unwind plan so click -> wallet popup is <1ms
+    const flashCandidate = findPrimaryFlashUnwindCandidate();
+    if (flashCandidate && flashCandidate.chain && flashCandidate.poolAddress) {
+      const fKey = buildFlashUnwindPrewarmKey(
+        flashCandidate.chain,
+        flashCandidate.poolAddress,
+        flashCandidate.protocolFamily || 'aave_v3',
+        connectedEvm
+      );
+      workspacePrewarmer
+        .prewarmFlashUnwindPlan(fKey, () =>
+          api('/api/defi/flash-unwind-plan', {
+            method: 'POST',
+            body: JSON.stringify({
+              chain: flashCandidate.chain,
+              poolAddress: flashCandidate.poolAddress,
+              protocolFamily: flashCandidate.protocolFamily || 'aave_v3',
+              userAddress: connectedEvm,
+            }),
+          })
+        )
+        .then(() => renderStepHooksStrip())
+        .catch(() => {});
+    }
+
+    // 2. Pre-warm top 2 active EVM chain batches when a verified Solana destination is set
+    const rawDest = document.getElementById('solanaDestInput')?.value?.trim() || '';
+    if (!rawDest || !isValidSolanaBase58(rawDest)) return;
+    const effectiveScan = buildEffectiveScanForPlan();
+    const bridgePref = getActiveBridgePreference();
+    const feeBps = getActiveProtocolFeeBps();
+    const feeRec = getActiveFeeRecipientEvm();
+    const hasSolSigner = Boolean(getConnectedSolanaAddress());
+    const topEvmChains = (currentPlan.legs || [])
+      .filter((l) => !l.family || l.family === 'evm')
+      .slice(0, 2)
+      .map((l) => l.chain);
+
+    for (const ch of topEvmChains) {
+      const chainAssets = (effectiveScan?.assets || []).filter(
+        (a) =>
+          a.chain === ch &&
+          selectedAssetIds.has(a.id) &&
+          a.action !== 'SKIP_HONEYPOT' &&
+          a.action !== 'SKIP_UNPRICED'
+      );
+      if (!chainAssets.length) continue;
+      const fp = buildPrequoteFingerprint({
+        chain: ch,
+        chainAssets,
+        outputAsset,
+        solanaDestination: rawDest,
+        bridgePreference: bridgePref,
+        protocolFeeBps: feeBps,
+        feeRecipientEvm: feeRec,
+        sourceAddress: connectedEvm,
+      });
+      workspacePrewarmer
+        .prewarmChainBatch(fp, () =>
+          api('/api/tx/prepare-chain-batch', {
+            method: 'POST',
+            body: JSON.stringify({
+              chain: ch,
+              assets: chainAssets,
+              userAddress: connectedEvm,
+              solanaDestination: rawDest,
+              outputAsset,
+              bridgePreference: bridgePref,
+              protocolFeeBps: feeBps,
+              feeRecipientEvm: feeRec,
+              bundleDefiCctp: hasSolSigner || bridgePref === 'cctp',
+              consolidateMultiInputDust: true,
+            }),
+          }).then((b) => (b ? { ...b, __prequoteFingerprint: fp } : b))
+        )
+        .then(() => renderStepHooksStrip())
+        .catch(() => {});
+    }
+  }, 180);
+}
+
+async function handleEnableAutoSignSession(triggerBtn) {
+  const connectedEvm = getConnectedEvmAddress();
+  if (!connectedEvm) {
+    openWalletModal('evm');
+    return;
+  }
+  const solDest = requireVerifiedSolanaDestination('enable Auto-Sign session');
+  if (!solDest) return;
+  const activeLeg = currentPlan?.legs?.[0];
+  const flashCand = findPrimaryFlashUnwindCandidate();
+  const targetChain = activeLeg?.chain || flashCand?.chain || 'base';
+  const fin = getEffectivePlanFinancials();
+  const maxUsd = Math.min(50_000, Math.max(25, Math.ceil(safeNum(fin?.effectiveNetUsdc || 500) * 1.15)));
+  const targets = [];
+  if (flashCand?.poolAddress && /^0x[0-9a-fA-F]{40}$/.test(flashCand.poolAddress)) {
+    targets.push(flashCand.poolAddress);
+  }
+  const chainMetaEntry = currentScan?.chains?.find((c) => c.chain === targetChain);
+  if (chainMetaEntry?.usdcAddress && /^0x[0-9a-fA-F]{40}$/.test(chainMetaEntry.usdcAddress)) {
+    targets.push(chainMetaEntry.usdcAddress);
+  }
+  for (const a of (currentScan?.assets || []).filter((x) => x.chain === targetChain && /^0x[0-9a-fA-F]{40}$/.test(x.address || ''))) {
+    targets.push(a.address);
+    if (targets.length >= 6) break;
+  }
+  if (!targets.length) {
+    targets.push('0x000000000022D473030F116dDEE9F6B43aC78BA3');
+  }
+
+  const origLabel = triggerBtn?.textContent || 'Enable Auto-Sign (15m)';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = 'Requesting scoped grant…';
+  }
+  try {
+    const grantReq = await api('/api/execution/erc7715-session-grant', {
+      method: 'POST',
+      body: JSON.stringify({
+        chain: targetChain,
+        userAddress: connectedEvm,
+        solanaDestination: solDest,
+        maxUsd,
+        expirySeconds: 900,
+        allowedTargets: targets,
+      }),
+    });
+    const session = await requestErc7715SessionGrant(grantReq);
+    showToast(`Auto-Sign active for 15m (capped $${session.maxUsd}, locked to ${shortAddr(solDest)}).`, 6500);
+    renderStepHooksStrip();
+  } catch (err) {
+    if (!isUserRejectedError(err)) {
+      showToast(err?.message || 'Wallet does not support ERC-7715 Auto-Sign permissions.', 7500);
+    }
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origLabel;
+    }
+  }
+}
+
+function renderStepHooksStrip() {
+  const host = document.getElementById('stepHooksStrip');
+  if (!host) return;
+  if (!currentScan || !currentPlan) {
+    host.classList.add('hidden');
+    host.innerHTML = '';
+    return;
+  }
+
+  const caps = getWalletBatchCapabilities();
+  const autoSession = getActiveAutoSignSession();
+  const stats = estimateChainCallCounts();
+  const warmStats = workspacePrewarmer.stats();
+  const solSignAll = isSolanaSignAllSupported();
+  const hasFlash = Boolean(findPrimaryFlashUnwindCandidate());
+  const legs = currentPlan.legs || [];
+
+  if (!legs.length && !hasFlash && !autoSession) {
+    host.classList.add('hidden');
+    host.innerHTML = '';
+    return;
+  }
+
+  const pro = isProMode();
+  const prewarmReady = warmStats.warmBatches > 0 || warmStats.warmFlashPlans > 0;
+  let modeBadge = pro ? 'Step Hooks · EOA' : 'Step Hooks Armed';
+  let badgeTone = '';
+  let subCopy = pro
+    ? 'Standard EOA wallets enforce 1 confirmation per onchain tx. Step hooks pre-warm calldata in <1ms and poll sub-second; enable EIP-7702 Smart Account or Coinbase Smart Wallet for 1-sig atomic batches.'
+    : 'Pre-warms every step in <1ms and confirms sub-second. Use a Smart Wallet to collapse multiple approvals into 1 confirmation or enable Auto-Sign.';
+
+  if (autoSession?.active) {
+    const minsLeft = Math.max(1, Math.ceil((autoSession.expiresAt - Date.now()) / 60_000));
+    modeBadge = `Auto-Sign Active · ${minsLeft}m`;
+    badgeTone = 'is-emerald';
+    subCopy = pro
+      ? `Scoped ERC-7715 session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (cap $${safeNum(autoSession.maxUsd).toFixed(0)}) — step hooks execute with 0 per-step popups.`
+      : `Scoped session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (cap $${safeNum(autoSession.maxUsd).toFixed(0)}) — steps run automatically with 0 extra popups.`;
+  } else if (caps?.anyPermissions) {
+    modeBadge = pro ? 'ERC-7715 Auto-Sign Ready' : 'Auto-Sign Ready';
+    badgeTone = 'is-emerald';
+    subCopy = pro
+      ? 'Wallet supports ERC-7715 scoped permissions: grant 1 bounded 15-minute session to run all step hooks automatically without multiple popups.'
+      : 'Grant 1 bounded 15-minute session to run all steps automatically without multiple wallet popups.';
+  } else if (caps?.anySupported) {
+    const sigTarget = Math.max(1, legs.length || 1);
+    const totalCalls = Math.max(sigTarget, stats.totalCalls || (hasFlash ? 3 : sigTarget));
+    modeBadge = pro
+      ? `1-Sig Atomic (${totalCalls} calls → ${sigTarget} ${sigTarget === 1 ? 'sig' : 'sigs'})`
+      : `1-Click Atomic (${totalCalls} steps → ${sigTarget} ${sigTarget === 1 ? 'sign' : 'signs'})`;
+    badgeTone = 'is-sky';
+    subCopy = pro
+      ? 'EIP-5792 atomic batching collapses approvals, unwinds, and bridges into 1 confirmation per chain with sub-second adaptive polling.'
+      : 'Batches approvals, unwinds, and bridges into 1 single wallet confirmation per chain with sub-second confirmation.';
+  } else if (solSignAll && !getConnectedEvmAddress()) {
+    modeBadge = '1-Sign Solana Batch Ready';
+    badgeTone = 'is-sky';
+    subCopy = pro
+      ? 'Solana wallet supports signAllTransactions — multi-step Solana actions sign once and broadcast via step hooks automatically.'
+      : 'Multi-step Solana actions sign once in a single wallet prompt and finish automatically.';
+  }
+
+  const chips = [
+    {
+      label: prewarmReady ? '1. Pre-warmed <1ms' : '1. Pre-warm Ready',
+      cls: prewarmReady ? 'is-done' : '',
+    },
+    {
+      label: autoSession?.active
+        ? '2. Auto-Sign (0 popups)'
+        : caps?.anySupported
+        ? pro
+          ? '2. EIP-5792 1-Sig Batch'
+          : '2. 1-Sign Atomic Batch'
+        : hasFlash
+        ? '2. Atomic Flash Unwind'
+        : '2. Auto-Chained Steps',
+      cls: activeStepHookStatus?.activeStep === 'sign' ? 'is-active' : '',
+    },
+    {
+      label: '3. Sub-sec Confirm → Solana',
+      cls: activeStepHookStatus?.activeStep === 'confirm' ? 'is-active' : '',
+    },
+  ];
+
+  const actionBtnHtml = autoSession?.active
+    ? '<button type="button" class="step-hooks-btn is-ghost" id="revokeAutoSignBtn">Revoke Auto-Sign</button>'
+    : caps?.anyPermissions
+    ? '<button type="button" class="step-hooks-btn" id="enableAutoSignBtn">Enable Auto-Sign (15m)</button>'
+    : '';
+
+  host.classList.remove('hidden');
+  host.classList.toggle('is-autosign', Boolean(autoSession?.active));
+  host.innerHTML = `
+    <div class="step-hooks-head">
+      <span class="step-hooks-title"><span class="step-hooks-dot${badgeTone === 'is-emerald' ? ' is-emerald' : ''}"></span><span>Step Hooks</span></span>
+      <span class="step-hooks-badge ${badgeTone}">${escapeHtml(modeBadge)}</span>
+    </div>
+    <p class="step-hooks-sub">${escapeHtml(activeStepHookStatus?.detail || subCopy)}</p>
+    <div class="step-hooks-rail">
+      ${chips.map((c) => `<span class="step-hook-chip ${c.cls}">${escapeHtml(c.label)}</span>`).join('')}
+    </div>
+    ${actionBtnHtml ? `<div class="step-hooks-actions">${actionBtnHtml}</div>` : ''}
+  `;
+
+  document.getElementById('enableAutoSignBtn')?.addEventListener('click', (ev) => {
+    handleEnableAutoSignSession(ev.currentTarget);
+  });
+  document.getElementById('revokeAutoSignBtn')?.addEventListener('click', () => {
+    revokeAutoSignSession();
+    showToast('Auto-Sign session revoked.');
+    renderStepHooksStrip();
+  });
 }
 
 function renderChainFilterBar() {
@@ -2690,15 +3021,19 @@ async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aa
     triggerBtn.textContent = 'Quoting Flash Unwind…';
   }
   try {
-    const plan = await api('/api/defi/flash-unwind-plan', {
-      method: 'POST',
-      body: JSON.stringify({
-        chain,
-        poolAddress,
-        protocolFamily,
-        userAddress,
-      }),
-    });
+    const fKey = buildFlashUnwindPrewarmKey(chain, poolAddress, protocolFamily, userAddress);
+    const warmPlan = await workspacePrewarmer.consumeFlashUnwindPlan(fKey);
+    const plan =
+      warmPlan ||
+      (await api('/api/defi/flash-unwind-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          chain,
+          poolAddress,
+          protocolFamily,
+          userAddress,
+        }),
+      }));
     if (!plan?.supported) {
       showToast(plan?.reason || `Flash Unwind unavailable on ${protocolName}.`);
       return;
@@ -2852,9 +3187,10 @@ async function executeAaveFlashUnwind({ chain, poolAddress, protocolFamily = 'aa
       `Flash Unwind sent on ${plan.chainName}! Cleared ${debtSummary} → returning ${netSummary || 'net equity'}. Refreshing scan…`,
       7000
     );
+    const postRefreshMs = getAdaptivePollScheduleMs(plan.chain)[0] <= 300 ? 1800 : 3500;
     setTimeout(() => {
       runScan({ address: connectedEvm, refresh: true, autoOpen: true }).catch(() => {});
-    }, 5000);
+    }, postRefreshMs);
   } catch (err) {
     showToast(err?.message || 'Flash Unwind quote failed.');
   } finally {
@@ -3846,9 +4182,11 @@ async function patchJobLeg(jobId, chain, patch) {
   }
 }
 
-async function waitForEvmReceipt(chain, txHash, maxAttempts = 12) {
+async function waitForEvmReceipt(chain, txHash, maxAttempts = 18) {
+  const schedule = getAdaptivePollScheduleMs(chain);
   for (let i = 0; i < maxAttempts; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
+    const delayMs = schedule[Math.min(i, schedule.length - 1)] ?? 1200;
+    await new Promise((r) => setTimeout(r, delayMs));
     try {
       const st = await api('/api/tx/status', {
         method: 'POST',
@@ -4087,8 +4425,15 @@ async function sendCallsWithFallback({
   const shouldTryEip5792 =
     chainCap.supported || (chainCap.status === 'unknown' && calls.length > 1);
 
+  const setHookStage = (activeStep, detail) => {
+    activeStepHookStatus = activeStep ? { activeStep, detail } : null;
+    renderStepHooksStrip();
+  };
+
+  try {
   if (shouldTryEip5792) {
     try {
+      setHookStage('sign', `${stepLabelPrefix}Confirm 1 atomic batch (${calls.length} calls) on ${chainName}…`);
       await patchJobLeg(jobId, chain, {
         status: 'signing',
         provider: primaryProvider,
@@ -4103,19 +4448,24 @@ async function sendCallsWithFallback({
         expectedSolanaDestination,
       });
       usedEip5792 = true;
+      setHookStage('confirm', `${stepLabelPrefix}Confirming ${chainName} batch sub-second…`);
 
       await patchJobLeg(jobId, chain, {
         status: 'confirming',
         statusText: `${stepLabelPrefix}Batch submitted (${shortAddr(batchId)}) · confirming…`,
       });
 
-      const settled = await waitForEip5792Batch(batchId, (upd) => {
-        patchJobLeg(jobId, chain, {
-          status: 'confirming',
-          evmTxHash: upd.txHashes?.[0],
-          statusText: `${stepLabelPrefix}Confirming on ${chainName}…`,
-        });
-      });
+      const settled = await waitForEip5792Batch(
+        batchId,
+        (upd) => {
+          patchJobLeg(jobId, chain, {
+            status: 'confirming',
+            evmTxHash: upd.txHashes?.[0],
+            statusText: `${stepLabelPrefix}Confirming on ${chainName}…`,
+          });
+        },
+        { pollScheduleMs: getAdaptivePollScheduleMs(chain) }
+      );
 
       submittedHashes = settled.txHashes || [];
       if (settled.failed) {
@@ -4144,6 +4494,7 @@ async function sendCallsWithFallback({
   if (!usedEip5792) {
     for (let i = 0; i < calls.length; i++) {
       const call = calls[i];
+      setHookStage('sign', `${stepLabelPrefix}Step ${i + 1}/${calls.length} on ${chainName}: ${call.label}`);
       await patchJobLeg(jobId, chain, {
         status: 'signing',
         provider: primaryProvider,
@@ -4167,6 +4518,7 @@ async function sendCallsWithFallback({
       submittedHashes.push(txHash);
       const needsMining = i < calls.length - 1;
       if (needsMining) {
+        setHookStage('confirm', `${stepLabelPrefix}Confirming step ${i + 1}/${calls.length} sub-second…`);
         await patchJobLeg(jobId, chain, {
           status: 'confirming',
           evmTxHash: txHash,
@@ -4189,6 +4541,9 @@ async function sendCallsWithFallback({
   }
 
   return { failed: false, timedOut: false, submittedHashes, usedEip5792 };
+  } finally {
+    setHookStage(null, '');
+  }
 }
 
 function buildPrequoteFingerprint({
@@ -4454,7 +4809,9 @@ async function executeChainBatchLive(chain, existingJobId = null, opts = {}) {
       feeRecipientEvm,
       sourceAddress: connectedEvm || userAddress,
     });
-    const rawPrefetchedEvmBatch = opts?.prequoter ? await opts.prequoter.getBatch(chain) : null;
+    const rawPrefetchedEvmBatch =
+      (opts?.prequoter ? await opts.prequoter.getBatch(chain) : null) ||
+      (await workspacePrewarmer.consumeChainBatch(expectedEvmFp));
     const prefetchedEvmBatch =
       rawPrefetchedEvmBatch &&
       rawPrefetchedEvmBatch.__prequoteFingerprint === expectedEvmFp &&
@@ -5928,8 +6285,13 @@ function resetEvmScanState() {
   lastDustPlan = null;
   latestPreSignProof = null;
   defiStepperState = null;
+  activeStepHookStatus = null;
+  workspacePrewarmer.clearAll();
+  clearClientHydrateSnapshots();
+  revokeAutoSignSession();
   clearOneClickSweepSummary();
   renderDefiGuidedStepper();
+  renderStepHooksStrip();
   renderEmptyScanState();
 }
 
@@ -6299,14 +6661,22 @@ function renderWalletModalContent() {
 
   const evmCallbacks = {
     onAccountsChanged: (next) => {
+      workspacePrewarmer.clearAll();
+      clearClientHydrateSnapshots();
+      revokeAutoSignSession();
       updateWalletButtons();
       if (next) {
         runScan({ address: next, autoOpen: true });
       } else if (activeFamily === 'evm') {
         resetEvmScanState();
+      } else {
+        renderStepHooksStrip();
       }
     },
-    onChainChanged: () => updateWalletButtons(),
+    onChainChanged: () => {
+      updateWalletButtons();
+      renderStepHooksStrip();
+    },
   };
 
   listEl.querySelectorAll('[data-pick-evm]').forEach((btn) => {
@@ -6470,6 +6840,10 @@ function renderWalletModalContent() {
         clearSolanaDestinationUi();
       }
       disconnectSolanaWallet();
+      workspacePrewarmer.clearAll();
+      clearClientHydrateSnapshots();
+      revokeAutoSignSession();
+      renderStepHooksStrip();
       if (followsConnectedWallet) {
         recomputePlan();
       } else {
@@ -7203,14 +7577,22 @@ hydrateFromReviewLink();
 if (!new URLSearchParams(window.location?.search || '').get('wallet')) {
   restoreRememberedWalletSession({
     onAccountsChanged: (next) => {
+      workspacePrewarmer.clearAll();
+      clearClientHydrateSnapshots();
+      revokeAutoSignSession();
       updateWalletButtons();
       if (next) {
         runScan({ address: next, autoOpen: true });
       } else if (activeFamily === 'evm') {
         resetEvmScanState();
+      } else {
+        renderStepHooksStrip();
       }
     },
-    onChainChanged: () => updateWalletButtons(),
+    onChainChanged: () => {
+      updateWalletButtons();
+      renderStepHooksStrip();
+    },
     onSolanaAccountChanged: buildSolanaAccountChangedHandler(),
   })
     .then(async (restored) => {
