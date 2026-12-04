@@ -28,7 +28,7 @@ import {
   clearPriceCache,
   fetchLiveUsdPricesWithStatus,
 } from '../src/scanner/prices.js';
-import { BoundedTtlCache } from '../src/server/cache.js';
+import { BoundedTtlCache, StaleWhileRevalidateCache } from '../src/server/cache.js';
 import { SlidingWindowRateLimiter } from '../src/server/rate-limit.js';
 import {
   computeTierScaledSlippageBps,
@@ -38,9 +38,17 @@ import {
 } from '../src/execution/route-auction.js';
 import { selectBestGasRefuelQuote } from '../src/execution/gas-refuel.js';
 import { prepareBatchExecutions } from '../src/execution/prepare-batch.js';
+import {
+  prepareChainBatchExecution,
+  type PreparedExecution,
+} from '../src/execution/tx-builder.js';
+import {
+  buildPreSignSimulationProof,
+  clearProofStoresForTest,
+} from '../src/execution/proof.js';
+import { evaluatePreservationPlan } from '../src/execution/preservation-optimizer.js';
 import { CHAIN_LIST, EVM_CHAINS } from '../src/scanner/chains.js';
 import type { EvmChainId, ScannedAsset, ScanReport, TokenDescriptor } from '../src/scanner/types.js';
-import type { PreparedExecution } from '../src/execution/tx-builder.js';
 import type { DefiPreflightResult } from '../src/defi/preflight.js';
 import { createTurgaliumServer } from '../src/server/app.js';
 
@@ -1037,8 +1045,285 @@ async function main(): Promise<void> {
         await res.json();
       }
     );
+
+    // -------------------------------------------------------------------
+    // 10. Turbo-Perf SWR L1, Compression/ETag, and Cold-Path Parallelism
+    // -------------------------------------------------------------------
+    const swrL1 = new StaleWhileRevalidateCache<string, { ok: boolean; n: number }>({
+      maxEntries: 512,
+      freshTtlMs: 30_000,
+      staleTtlMs: 120_000,
+    });
+    for (let i = 0; i < 64; i++) {
+      swrL1.set(`wallet_${i}`, { ok: true, n: i });
+    }
+    benchmarks.swr_cache_l1_peek_10k = benchSync(
+      'swr_cache_l1_peek_10k',
+      'cache',
+      '10k L1 SWR cache peeks',
+      5,
+      30,
+      () => {
+        let sum = 0;
+        for (let i = 0; i < 10_000; i++) {
+          const hit = swrL1.peek(`wallet_${i & 63}`);
+          if (hit) sum += hit.value.n;
+        }
+        if (sum <= 0) throw new Error('swr peek mismatch');
+      },
+      10_000
+    );
+
+    // Warm /api/plan L1 cache on preset scanId
+    const seedScanRes = await fetch(`${base}/api/scan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ presetId: 'veteran_defi' }),
+    });
+    const seedScanJson = (await seedScanRes.json()) as { scanId: string };
+    benchmarks.server_http_plan_l1_hit = await benchAsync(
+      'server_http_plan_l1_hit',
+      'server',
+      'POST /api/plan (L1 hit)',
+      2,
+      15,
+      async () => {
+        const res = await fetch(`${base}/api/plan`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            scanId: seedScanJson.scanId,
+            solanaDestination: 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH',
+          }),
+        });
+        if (res.status !== 200) throw new Error(`plan status ${res.status}`);
+        await res.json();
+      }
+    );
+
+    // Warm static Brotli + conditional 304 Not Modified on /app.js
+    const appJsSeed = await fetch(`${base}/app.js`, { headers: { 'Accept-Encoding': 'br, gzip' } });
+    const appJsEtag = appJsSeed.headers.get('etag') || '';
+    await appJsSeed.arrayBuffer();
+    benchmarks.server_http_static_304 = await benchAsync(
+      'server_http_static_304',
+      'server',
+      'GET /app.js ETag 304',
+      2,
+      20,
+      async () => {
+        const res = await fetch(`${base}/app.js`, {
+          headers: { 'Accept-Encoding': 'br, gzip', 'If-None-Match': appJsEtag },
+        });
+        if (res.status !== 304) throw new Error(`expected 304, got ${res.status}`);
+      }
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // Parallel cold pre-sign proof (8 independent eth_call probes + blockNumber + getBalance @ 50ms RPC)
+  await withMockedFetch(
+    async (_url, init) => {
+      await new Promise((res) => setTimeout(res, 50));
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as { id?: number; method?: string };
+      if (parsed.method === 'eth_blockNumber') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 1, result: '0x1400000' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (parsed.method === 'eth_getBalance') {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 1, result: '0xde0b6b3a7640000' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: parsed.id ?? 1, result: '0x' + '00'.repeat(31) + '01' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    },
+    async () => {
+      const solDest = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
+      const proofAsset = makeScannedAsset(0, 'base', {
+        address: EVM_CHAINS.base.usdcAddress,
+        symbol: 'USDC',
+        decimals: 6,
+        grossUsd: 500,
+      });
+      const proofBatch = {
+        chain: 'base' as const,
+        chainId: 8453,
+        chainName: 'Base',
+        explorerUrl: 'https://basescan.org',
+        userAddress: wallet,
+        solanaDestination: solDest,
+        outputAsset: 'USDC' as const,
+        calls: Array.from({ length: 8 }, (_, i) => ({
+          stepId: `bridge_${i}`,
+          assetId: `base_tok_${i}`,
+          assetSymbol: `TOK${i}`,
+          action: 'SELL_AND_BRIDGE' as const,
+          provider: 'relay' as const,
+          label: `Bridge TOK${i}`,
+          description: 'Bridge',
+          to: '0xa5f565650890fba1824ee0f21ebbbf660a179934',
+          data: '0x12345678' + pad64((i + 1).toString(16)),
+          value: '0x0',
+        })),
+        bridgeTrackers: [],
+        skippedAssets: [],
+        savings: {
+          totalCalls: 8,
+          walletPopupsEip5792: 1,
+          walletPopupsLegacy: 8,
+          popupsSaved: 7,
+          dedupedApprovals: 0,
+          permit2ReadyCount: 0,
+          eip2612Count: 0,
+        },
+        feeBreakdown: {
+          feeBps: 0,
+          feePercent: 0,
+          feeRecipientEvm: null,
+          feeDestinationType: 'contract' as const,
+          treasuryConfigured: false,
+          collectionMethod: 'none' as const,
+          estimatedFeeUsd: 0,
+        },
+        estimatedSeconds: 4,
+        notes: [],
+      };
+      benchmarks.proof_8calls_parallel_cold = await benchAsync(
+        'proof_8calls_parallel_cold',
+        'execution',
+        '8-call eth_call pre-sign proof (50ms RPC)',
+        0,
+        3,
+        async () => {
+          clearProofStoresForTest();
+          const proof = await buildPreSignSimulationProof({
+            batch: proofBatch,
+            assets: [proofAsset],
+          });
+          if (!proof.allChecksSafe) throw new Error('proof check failed');
+        }
+      );
+    }
+  );
+
+  // Parallel cold 3-DeFi follow-up chaining (50ms quote each)
+  {
+    const solDest = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
+    const defiAssets = Array.from({ length: 3 }, (_, i) =>
+      makeScannedAsset(i, 'base', {
+        id: `base_aave_${i}`,
+        address: `0x00000000000000000000000000000000000000a${i + 1}`,
+        symbol: `aBasT${i}`,
+        name: `Aave v3 Base T${i}`,
+        kind: 'defi_position',
+        protocol: 'Aave v3',
+        protocolAddress: EVM_CHAINS.base.aaveV3Pool,
+        underlyingSymbol: `T${i}`,
+        underlyingAddress: `0x00000000000000000000000000000000000000b${i + 1}`,
+        grossUsd: 100,
+        action: 'WITHDRAW_AND_BRIDGE',
+      })
+    );
+    benchmarks.chain_batch_3defi_parallel = await benchAsync(
+      'chain_batch_3defi_parallel',
+      'execution',
+      '3 DeFi follow-up quotes (50ms each)',
+      0,
+      3,
+      async () => {
+        const res = await prepareChainBatchExecution({
+          chain: 'base',
+          assets: defiAssets,
+          userAddress: wallet,
+          solanaDestination: solDest,
+          outputAsset: 'USDC',
+          bridgePreference: 'relay',
+          bundleDefiCctp: true,
+          aaveSafetyCheckFn: async () => ({
+            checked: true,
+            hasActiveDebt: false,
+            totalCollateralUsd: 300,
+            totalDebtUsd: 0,
+            currentLiquidationThresholdBps: 8000,
+            healthFactor: 999,
+            safeForMaxWithdraw: true,
+            reason: 'ok',
+          }),
+          followUpQuoteFn: async (a) => {
+            await new Promise((r) => setTimeout(r, 50));
+            return {
+              assetId: a.id,
+              action: a.action,
+              provider: 'relay',
+              chain: 'base',
+              chainId: 8453,
+              chainName: 'Base',
+              explorerUrl: 'https://basescan.org',
+              estimatedOutput: '99 USDC',
+              estimatedSeconds: 4,
+              quotedOutUsd: 99,
+              liveNetUsd: 98.95,
+              estimatedGasUsd: 0.05,
+              transactions: [
+                {
+                  stepId: 'bridge',
+                  label: 'Bridge',
+                  description: 'Bridge',
+                  chain: 'base',
+                  chainId: 8453,
+                  chainName: 'Base',
+                  explorerUrl: 'https://basescan.org',
+                  from: wallet,
+                  to: '0xa5f565650890fba1824ee0f21ebbbf660a179934',
+                  data: '0x12345678',
+                  value: '0x0',
+                },
+              ],
+              notes: [],
+            };
+          },
+          routeAuctionOptions: { nativeBalanceWei: 1_000_000_000_000_000_000n },
+        });
+        if (res.calls.length < 3) throw new Error('expected chained defi calls');
+      }
+    );
+  }
+
+  // Parallel preservation plan (50ms live gas + 60ms live unlock queues)
+  {
+    const presReport = buildSyntheticReport(2, 4);
+    benchmarks.preservation_parallel_cold = await benchAsync(
+      'preservation_parallel_cold',
+      'execution',
+      'live gas + unlock queues in parallel',
+      0,
+      3,
+      async () => {
+        await evaluatePreservationPlan(presReport, {
+          gasPriceFetcher: async () => {
+            await new Promise((r) => setTimeout(r, 50));
+            return 12;
+          },
+          liveUnlockReaderOptions: {
+            ethCall: async () => {
+              await new Promise((r) => setTimeout(r, 60));
+              return '0x' + '00'.repeat(64);
+            },
+            fetchImpl: async () => {
+              await new Promise((r) => setTimeout(r, 60));
+              return new Response(JSON.stringify({ unbonding_responses: [] }), { status: 200 });
+            },
+          },
+        });
+      }
+    );
   }
 
   let gitSha = 'unknown';

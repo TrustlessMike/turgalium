@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { defaultFetch } from '../lib/http.js';
 import { solanaOwnerToUsdcAtaBytes32 } from '../bridge/cctp.js';
 import { getProtocolFeeConfig, SOLANA_CCTP_DOMAIN } from '../scanner/chains.js';
 import { SOLANA_USDC_MINT } from '../scanner/discovery.js';
@@ -257,7 +258,7 @@ export async function fetchWithRetry(
   url: string,
   init?: RequestInit,
   timeoutMs = 5500,
-  fetcher: RouteAuctionFetcher = globalThis.fetch.bind(globalThis)
+  fetcher: RouteAuctionFetcher = defaultFetch
 ): Promise<Response | null> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
@@ -946,7 +947,7 @@ export async function quoteMayanSwiftNonEvm(params: {
   url.searchParams.set('gasDrop', '0');
 
   const timeoutMs = params.timeoutMs ?? DEFAULT_NON_EVM_AUCTION_TIMEOUT_MS;
-  const fetcher = params.fetcher ?? globalThis.fetch.bind(globalThis);
+  const fetcher = params.fetcher ?? defaultFetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response | null = null;

@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
   getAdapterForChain,
@@ -97,13 +98,23 @@ import {
   prepareBatchExecutions,
   type PrepareBatchResponse,
 } from '../execution/prepare-batch.js';
+import { evaluatePreservationPlan } from '../execution/preservation-optimizer.js';
+import { pollBridgeStatusesBatch } from '../execution/bridge-status-batch.js';
 import { planDustConversion } from '../scanner/dust.js';
 import { scanUnifiedWallets, type UnifiedWalletInput } from '../scanner/unify.js';
 import { evaluatePortfolioRoi } from '../scanner/roi.js';
 import type { AnyChainId, ChainFamily, EvmChainId, ScannedAsset, ScanReport } from '../scanner/types.js';
-import type { SolanaOverviewResult } from '../solana/overview.js';
-import { BoundedTtlCache, InFlightCoalescer } from './cache.js';
+import { fetchSolanaOverview, type SolanaOverviewResult } from '../solana/overview.js';
+import {
+  BoundedTtlCache,
+  InFlightCoalescer,
+  StaleWhileRevalidateCache,
+  type SwrCacheStatus,
+} from './cache.js';
 import { BackgroundJobStore, type JobLegStatus } from './jobs.js';
+import { handleSolanaRoutes } from './solana-routes.js';
+import { handleApprovalRoutes } from './approval-routes.js';
+import { handlePreservationRoute } from './preservation-routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -506,17 +517,184 @@ function buildCorsHeaders(params: {
   return headers;
 }
 
+type ContentEncodingChoice = 'br' | 'gzip' | 'identity';
+
+const COMPRESS_MIN_BYTES = 1024;
+const COMPRESSIBLE_STATIC_EXTS = new Set([
+  '.html',
+  '.css',
+  '.js',
+  '.mjs',
+  '.json',
+  '.webmanifest',
+  '.svg',
+]);
+const ALLOWED_VENDOR_FILES = new Set([
+  'solana-web3.js',
+  'coinbase-sdk.js',
+  'walletconnect-sdk.js',
+  'gsap.js',
+]);
+const STATIC_BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+};
+const HTML_STRICT_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
+const PUBLIC_CHAINS_STATIC = CHAIN_LIST.map(
+  ({ rpcUrl: _rpcUrl, rpcUrls: _rpcUrls, ...publicChain }) => publicChain
+);
+const PUBLIC_FAMILIES_STATIC = listAllFamilyMetas();
+const TOTAL_FAMILY_CHAINS_STATIC = PUBLIC_FAMILIES_STATIC.reduce((s, f) => s + f.chains.length, 0);
+
+function negotiateEncoding(req?: IncomingMessage): ContentEncodingChoice {
+  const raw = req?.headers['accept-encoding'];
+  if (!raw) return 'identity';
+  const ae = (Array.isArray(raw) ? raw.join(',') : raw).toLowerCase();
+  if (ae.includes('br') && !/\bbr\s*;\s*q\s*=\s*0(?:\.0+)?\b/.test(ae)) {
+    return 'br';
+  }
+  if (ae.includes('gzip') && !/\bgzip\s*;\s*q\s*=\s*0(?:\.0+)?\b/.test(ae)) {
+    return 'gzip';
+  }
+  return 'identity';
+}
+
+function mergeVaryHeader(existing: string | undefined, token: string): string {
+  if (!existing) return token;
+  const parts = existing.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.some((p) => p.toLowerCase() === token.toLowerCase())) {
+    return existing;
+  }
+  return `${existing}, ${token}`;
+}
+
+function computeStrongEtag(buf: Buffer): string {
+  return `"${crypto.createHash('sha1').update(buf).digest('base64url')}"`;
+}
+
+function matchesIfNoneMatch(req: IncomingMessage | undefined, etag: string): boolean {
+  const raw = req?.headers['if-none-match'];
+  if (!raw) return false;
+  const header = Array.isArray(raw) ? raw.join(',') : raw;
+  const trimmed = header.trim();
+  if (trimmed === '*') return true;
+  for (const part of trimmed.split(',')) {
+    const candidate = part.trim();
+    if (candidate === etag || (candidate.startsWith('W/') && candidate.slice(2) === etag)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function compressBuffer(
+  buf: Buffer,
+  encoding: 'br' | 'gzip',
+  quality: number
+): Buffer {
+  if (encoding === 'br') {
+    return zlib.brotliCompressSync(buf, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: quality,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      },
+    });
+  }
+  return zlib.gzipSync(buf, { level: quality });
+}
+
+/**
+ * Pre-serialized JSON payload with strong ETag and lazy-once Brotli/Gzip buffer caching.
+ * Eliminates repeated `JSON.stringify` + compression CPU on warm SWR cache hits.
+ */
+class PreEncodedJson<T> {
+  readonly value: T;
+  readonly jsonBuf: Buffer;
+  private _etag?: string;
+  private brBuf?: Buffer;
+  private gzipBuf?: Buffer;
+
+  constructor(value: T) {
+    this.value = value;
+    this.jsonBuf = Buffer.from(JSON.stringify(value), 'utf8');
+  }
+
+  get etag(): string {
+    if (this._etag === undefined) {
+      this._etag = computeStrongEtag(this.jsonBuf);
+    }
+    return this._etag;
+  }
+
+  getEncoded(encoding: ContentEncodingChoice): { buf: Buffer; encoding: ContentEncodingChoice } {
+    if (encoding === 'identity' || this.jsonBuf.length < COMPRESS_MIN_BYTES) {
+      return { buf: this.jsonBuf, encoding: 'identity' };
+    }
+    if (encoding === 'br') {
+      if (this.brBuf === undefined) {
+        const compressed = compressBuffer(this.jsonBuf, 'br', 4);
+        this.brBuf = compressed.length < this.jsonBuf.length ? compressed : this.jsonBuf;
+      }
+      return {
+        buf: this.brBuf,
+        encoding: this.brBuf === this.jsonBuf ? 'identity' : 'br',
+      };
+    }
+    if (this.gzipBuf === undefined) {
+      const compressed = compressBuffer(this.jsonBuf, 'gzip', 4);
+      this.gzipBuf = compressed.length < this.jsonBuf.length ? compressed : this.jsonBuf;
+    }
+    return {
+      buf: this.gzipBuf,
+      encoding: this.gzipBuf === this.jsonBuf ? 'identity' : 'gzip',
+    };
+  }
+}
+
+function buildSwrHeaders(
+  status: SwrCacheStatus,
+  ageMs: number,
+  freshTtlMs: number,
+  elapsedMs: number
+): Record<string, string> {
+  const label = status.toUpperCase();
+  return {
+    'X-Turgalium-Cache': label,
+    'X-Turgalium-Cache-Age': String(Math.max(0, Math.floor(ageMs / 1000))),
+    'X-Turgalium-Cache-Ttl': String(Math.max(1, Math.round(freshTtlMs / 1000))),
+    'Server-Timing': `cache;desc="${label}", total;dur=${Math.max(0, elapsedMs).toFixed(1)}`,
+  };
+}
+
 function sendJson(
   res: ServerResponse,
   status: number,
   payload: unknown,
   corsHeaders: Record<string, string> = {},
-  isHead = false
+  isHead = false,
+  req?: IncomingMessage
 ): void {
-  const body = JSON.stringify(payload);
+  const rawBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  let outBuf: Buffer = rawBuf;
+  let outEnc: ContentEncodingChoice = 'identity';
+
+  if (!isHead && req && rawBuf.length >= COMPRESS_MIN_BYTES) {
+    const requestedEnc = negotiateEncoding(req);
+    if (requestedEnc !== 'identity') {
+      const compressed = compressBuffer(rawBuf, requestedEnc, 4);
+      if (compressed.length < rawBuf.length) {
+        outBuf = compressed;
+        outEnc = requestedEnc;
+      }
+    }
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': String(Buffer.byteLength(body)),
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
@@ -524,112 +702,347 @@ function sendJson(
     'Cross-Origin-Resource-Policy': 'same-origin',
     'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
     ...corsHeaders,
+    'Content-Length': String(outBuf.byteLength),
   };
+  if (rawBuf.length >= COMPRESS_MIN_BYTES) {
+    headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding');
+  }
+  if (outEnc !== 'identity') {
+    headers['Content-Encoding'] = outEnc;
+  }
   if (status === 413) {
     headers.Connection = 'close';
   }
   res.writeHead(status, headers);
-  res.end(isHead ? undefined : body);
+  res.end(isHead ? undefined : outBuf);
 }
 
-function pipeStaticFileSafely(res: ServerResponse, filePath: string): void {
-  const stream = fs.createReadStream(filePath);
-  stream.on('error', () => {
-    if (!res.headersSent) {
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Static asset read error.' }));
-    } else {
-      res.destroy();
-    }
-  });
-  res.on('close', () => {
-    stream.destroy();
-  });
-  stream.pipe(res);
-}
-
-const REAL_PUBLIC_DIR = fs.existsSync(PUBLIC_DIR) ? fs.realpathSync(PUBLIC_DIR) : PUBLIC_DIR;
-
-function serveStaticFile(res: ServerResponse, reqPath: string, isHead = false): boolean {
-  const baseSecurityHeaders: Record<string, string> = {
+function sendPreEncodedJson<T>(
+  res: ServerResponse,
+  status: number,
+  preEncoded: PreEncodedJson<T>,
+  extraHeaders: Record<string, string> = {},
+  isHead = false,
+  req?: IncomingMessage,
+  opts?: { checkEtag?: boolean; cacheControl?: string }
+): void {
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': opts?.cacheControl ?? 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
     'Cross-Origin-Resource-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    ...extraHeaders,
   };
 
-  const ALLOWED_VENDOR_FILES = new Set([
-    'solana-web3.js',
-    'coinbase-sdk.js',
-    'walletconnect-sdk.js',
-    'gsap.js',
-  ]);
+  if (opts?.checkEtag) {
+    baseHeaders.ETag = preEncoded.etag;
+    if (preEncoded.jsonBuf.length >= COMPRESS_MIN_BYTES) {
+      baseHeaders.Vary = mergeVaryHeader(baseHeaders.Vary, 'Accept-Encoding');
+    }
+    if (matchesIfNoneMatch(req, preEncoded.etag)) {
+      res.writeHead(304, baseHeaders);
+      res.end();
+      return;
+    }
+  }
+
+  const requestedEnc = !isHead && req ? negotiateEncoding(req) : 'identity';
+  const encoded = preEncoded.getEncoded(requestedEnc);
+  baseHeaders['Content-Length'] = String(encoded.buf.byteLength);
+  if (preEncoded.jsonBuf.length >= COMPRESS_MIN_BYTES) {
+    baseHeaders.Vary = mergeVaryHeader(baseHeaders.Vary, 'Accept-Encoding');
+  }
+  if (encoded.encoding !== 'identity') {
+    baseHeaders['Content-Encoding'] = encoded.encoding;
+  }
+  res.writeHead(status, baseHeaders);
+  res.end(isHead ? undefined : encoded.buf);
+}
+
+interface StaticAssetCacheEntry {
+  realTarget: string;
+  ext: string;
+  mtimeMs: number;
+  size: number;
+  rawBuf: Buffer;
+  etag: string;
+  brBuf?: Buffer;
+  gzipBuf?: Buffer;
+}
+
+const MAX_STATIC_CACHE_ENTRIES = 128;
+const staticAssetCache = new Map<string, StaticAssetCacheEntry>();
+
+function loadStaticAssetCached(realTarget: string, ext: string): StaticAssetCacheEntry | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(realTarget);
+  } catch {
+    staticAssetCache.delete(realTarget);
+    return null;
+  }
+  if (stat.isDirectory()) return null;
+
+  const existing = staticAssetCache.get(realTarget);
+  if (existing && existing.mtimeMs === stat.mtimeMs && existing.size === stat.size) {
+    // Refresh LRU position
+    if (staticAssetCache.size > 1) {
+      staticAssetCache.delete(realTarget);
+      staticAssetCache.set(realTarget, existing);
+    }
+    return existing;
+  }
+
+  let rawBuf: Buffer;
+  try {
+    rawBuf = fs.readFileSync(realTarget);
+  } catch {
+    staticAssetCache.delete(realTarget);
+    return null;
+  }
+
+  const entry: StaticAssetCacheEntry = {
+    realTarget,
+    ext,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    rawBuf,
+    etag: computeStrongEtag(rawBuf),
+  };
+
+  if (staticAssetCache.size >= MAX_STATIC_CACHE_ENTRIES && !staticAssetCache.has(realTarget)) {
+    const oldest = staticAssetCache.keys().next().value;
+    if (oldest !== undefined) staticAssetCache.delete(oldest);
+  }
+  staticAssetCache.delete(realTarget);
+  staticAssetCache.set(realTarget, entry);
+  return entry;
+}
+
+function getEncodedStaticBuffer(
+  entry: StaticAssetCacheEntry,
+  encoding: ContentEncodingChoice
+): { buf: Buffer; encoding: ContentEncodingChoice } {
+  if (
+    encoding === 'identity' ||
+    entry.rawBuf.length < COMPRESS_MIN_BYTES ||
+    !COMPRESSIBLE_STATIC_EXTS.has(entry.ext)
+  ) {
+    return { buf: entry.rawBuf, encoding: 'identity' };
+  }
+  if (encoding === 'br') {
+    if (entry.brBuf === undefined) {
+      const brQuality = entry.rawBuf.length >= 256 * 1024 ? 4 : 5;
+      const compressed = compressBuffer(entry.rawBuf, 'br', brQuality);
+      entry.brBuf = compressed.length < entry.rawBuf.length ? compressed : entry.rawBuf;
+    }
+    return {
+      buf: entry.brBuf,
+      encoding: entry.brBuf === entry.rawBuf ? 'identity' : 'br',
+    };
+  }
+  if (entry.gzipBuf === undefined) {
+    const gzLevel = entry.rawBuf.length >= 256 * 1024 ? 4 : 5;
+    const compressed = compressBuffer(entry.rawBuf, 'gzip', gzLevel);
+    entry.gzipBuf = compressed.length < entry.rawBuf.length ? compressed : entry.rawBuf;
+  }
+  return {
+    buf: entry.gzipBuf,
+    encoding: entry.gzipBuf === entry.rawBuf ? 'identity' : 'gzip',
+  };
+}
+
+const REAL_PUBLIC_DIR = fs.existsSync(PUBLIC_DIR) ? fs.realpathSync(PUBLIC_DIR) : PUBLIC_DIR;
+
+function serveStaticFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  reqPath: string,
+  isHead = false
+): boolean {
+  let realTarget: string;
+  let ext: string;
+  let isVendor = false;
+  const safePath = reqPath === '/' ? '/index.html' : reqPath;
+
   if (reqPath.startsWith('/vendor/')) {
     const fileName = reqPath.slice('/vendor/'.length);
     if (!ALLOWED_VENDOR_FILES.has(fileName)) return false;
     const targetFile = path.join(PUBLIC_DIR, 'vendor', fileName);
-    if (fs.existsSync(targetFile)) {
-      res.writeHead(200, {
-        ...baseSecurityHeaders,
-        'Content-Type': 'application/javascript; charset=utf-8',
-        'Cache-Control': 'public, max-age=31536000, immutable',
-      });
-      if (isHead) res.end();
-      else pipeStaticFileSafely(res, targetFile);
-      return true;
+    if (!fs.existsSync(targetFile)) return false;
+    try {
+      realTarget = fs.realpathSync(targetFile);
+    } catch {
+      return false;
     }
-    return false;
+    ext = '.js';
+    isVendor = true;
+  } else {
+    // Block dotfiles / hidden segments
+    const segments = safePath.split('/').filter(Boolean);
+    if (segments.some((seg) => seg.startsWith('.'))) return false;
+
+    const fullPath = path.resolve(PUBLIC_DIR, `.${safePath}`);
+    if (!fullPath.startsWith(PUBLIC_DIR + path.sep)) return false;
+    if (!fs.existsSync(fullPath)) return false;
+
+    try {
+      realTarget = fs.realpathSync(fullPath);
+    } catch {
+      return false;
+    }
+    if (!realTarget.startsWith(REAL_PUBLIC_DIR + path.sep)) return false;
+
+    ext = path.extname(realTarget).toLowerCase();
+    if (!(ext in MIME_TYPES)) return false;
   }
 
-  const safePath = reqPath === '/' ? '/index.html' : reqPath;
-  // Block dotfiles / hidden segments
-  const segments = safePath.split('/').filter(Boolean);
-  if (segments.some((seg) => seg.startsWith('.'))) return false;
-
-  const fullPath = path.resolve(PUBLIC_DIR, `.${safePath}`);
-  if (!fullPath.startsWith(PUBLIC_DIR + path.sep)) return false;
-  if (!fs.existsSync(fullPath)) return false;
-
-  let realTarget: string;
-  try {
-    realTarget = fs.realpathSync(fullPath);
-  } catch {
-    return false;
-  }
-  if (!realTarget.startsWith(REAL_PUBLIC_DIR + path.sep)) return false;
-  if (fs.statSync(realTarget).isDirectory()) return false;
-
-  const ext = path.extname(realTarget).toLowerCase();
-  if (!(ext in MIME_TYPES)) return false;
+  const entry = loadStaticAssetCached(realTarget, ext);
+  if (!entry) return false;
 
   const headers: Record<string, string> = {
-    ...baseSecurityHeaders,
-    'Content-Type': MIME_TYPES[ext],
+    ...STATIC_BASE_SECURITY_HEADERS,
+    'Content-Type': isVendor ? 'application/javascript; charset=utf-8' : MIME_TYPES[ext],
+    ETag: entry.etag,
   };
-  if (safePath.startsWith('/logos/')) {
-    headers['Cross-Origin-Resource-Policy'] = 'cross-origin';
+
+  if (isVendor) {
+    headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+  } else {
+    if (safePath.startsWith('/logos/')) {
+      headers['Cross-Origin-Resource-Policy'] = 'cross-origin';
+    }
+    if (safePath === '/safe-manifest.json') {
+      headers['Access-Control-Allow-Origin'] = '*';
+      headers['Cross-Origin-Resource-Policy'] = 'cross-origin';
+    }
+    if (ext === '.html') {
+      headers['Cache-Control'] = 'public, max-age=0, must-revalidate, stale-while-revalidate=60';
+      headers['Content-Security-Policy'] = HTML_STRICT_CSP;
+      headers['Cross-Origin-Opener-Policy'] = 'same-origin-allow-popups';
+    } else if (ext === '.svg' || ext === '.png' || safePath.startsWith('/logos/')) {
+      headers['Cache-Control'] = 'public, max-age=300, stale-while-revalidate=3600';
+      if (ext === '.svg') {
+        headers['Content-Security-Policy'] = 'sandbox';
+      }
+    } else {
+      headers['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300';
+    }
   }
-  if (safePath === '/safe-manifest.json') {
-    headers['Access-Control-Allow-Origin'] = '*';
-    headers['Cross-Origin-Resource-Policy'] = 'cross-origin';
+
+  if (COMPRESSIBLE_STATIC_EXTS.has(ext) && entry.rawBuf.length >= COMPRESS_MIN_BYTES) {
+    headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding');
   }
-  if (ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css') {
-    headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
-    headers['Pragma'] = 'no-cache';
+
+  if (matchesIfNoneMatch(req, entry.etag)) {
+    res.writeHead(304, headers);
+    res.end();
+    return true;
   }
-  if (ext === '.svg') {
-    headers['Content-Security-Policy'] = 'sandbox';
+
+  const requestedEnc = isHead ? 'identity' : negotiateEncoding(req);
+  const encoded = getEncodedStaticBuffer(entry, requestedEnc);
+  headers['Content-Length'] = String(encoded.buf.byteLength);
+  if (encoded.encoding !== 'identity') {
+    headers['Content-Encoding'] = encoded.encoding;
   }
-  // Strict HTML Content-Security-Policy & COOP (required by Coinbase Smart Wallet SDK popups)
-  if (ext === '.html') {
-    headers['Content-Security-Policy'] =
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
-    headers['Cross-Origin-Opener-Policy'] = 'same-origin-allow-popups';
-  }
+
   res.writeHead(200, headers);
-  if (isHead) res.end();
-  else pipeStaticFileSafely(res, realTarget);
+  res.end(isHead ? undefined : encoded.buf);
   return true;
+}
+
+interface ContractSourcesCache {
+  fingerprint: string;
+  router: string;
+  feeVault: string;
+  delegate: string;
+  agentVault: string;
+}
+let cachedContractSources: ContractSourcesCache | null = null;
+
+function loadContractSourcesCached(): ContractSourcesCache {
+  const files = [
+    path.join(CONTRACTS_DIR, 'TurgaliumRouter.sol'),
+    path.join(CONTRACTS_DIR, 'TurgaliumFeeVault.sol'),
+    path.join(CONTRACTS_DIR, 'TurgaliumSweepDelegate.sol'),
+    path.join(CONTRACTS_DIR, 'TurgaliumAgentVault.sol'),
+  ];
+  const fpParts = files.map((f) => {
+    try {
+      const s = fs.statSync(f);
+      return `${s.mtimeMs}:${s.size}`;
+    } catch {
+      return '0:0';
+    }
+  });
+  const fingerprint = fpParts.join('|');
+  if (cachedContractSources && cachedContractSources.fingerprint === fingerprint) {
+    return cachedContractSources;
+  }
+  const readOpt = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '');
+  cachedContractSources = {
+    fingerprint,
+    router: readOpt(files[0]),
+    feeVault: readOpt(files[1]),
+    delegate: readOpt(files[2]),
+    agentVault: readOpt(files[3]),
+  };
+  return cachedContractSources;
+}
+
+/**
+ * Shared fail-closed eth_call simulator with per-request in-flight coalescing.
+ * Never caches reverts or weakens revert blocking.
+ */
+function createCoalescedEthCallSimulator(defaultChainCfg: (typeof EVM_CHAINS)[EvmChainId]) {
+  const inFlight = new Map<string, Promise<{ ok: boolean; reason?: string }>>();
+  return (tx: {
+    chain: EvmChainId;
+    from: string;
+    to: string;
+    data: string;
+    value?: string;
+  }): Promise<{ ok: boolean; reason?: string }> => {
+    const key = `${tx.chain}:${tx.from.toLowerCase()}:${tx.to.toLowerCase()}:${tx.value ?? '0x0'}:${tx.data}`;
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+
+    const p = (async () => {
+      const txCfg = EVM_CHAINS[tx.chain] ?? defaultChainCfg;
+      const res = await evmJsonRpcCall<string>(
+        txCfg.rpcUrls,
+        'eth_call',
+        [
+          {
+            from: tx.from,
+            to: tx.to,
+            data: tx.data,
+            ...(tx.value && tx.value !== '0x0' ? { value: tx.value } : {}),
+          },
+          'latest',
+        ],
+        2_200
+      ).catch(() => null);
+      if (res?.error) {
+        const msg = String(res.error.message || 'execution reverted');
+        if (
+          res.error.code === 3 ||
+          /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
+        ) {
+          return { ok: false, reason: msg.slice(0, 140) };
+        }
+      }
+      return { ok: true };
+    })().finally(() => {
+      inFlight.delete(key);
+    });
+    inFlight.set(key, p);
+    return p;
+  };
 }
 
 export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
@@ -711,20 +1124,24 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
     ttlMs: opts.scanCacheTtlMs ?? DEFAULT_SCAN_CACHE_TTL_MS,
     nowMs: opts.nowMs,
   });
-  const liveScanCache = new BoundedTtlCache<string, ScanReport>({
+  const liveScanSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<ScanReport>>({
     maxEntries: 64,
-    ttlMs: 45_000,
+    freshTtlMs: 45_000,
+    staleTtlMs: 180_000,
     nowMs: opts.nowMs,
   });
-  const liveScanCoalescer = new InFlightCoalescer<string, ScanReport>(liveScanCache);
-  const solanaBalanceCache = new BoundedTtlCache<string, SolanaWalletBalance>({
+  const presetScanSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<ScanReport>>({
+    maxEntries: 16,
+    freshTtlMs: 45_000,
+    staleTtlMs: 180_000,
+    nowMs: opts.nowMs,
+  });
+  const solanaBalanceSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<SolanaWalletBalance>>({
     maxEntries: 128,
-    ttlMs: 15_000,
+    freshTtlMs: 15_000,
+    staleTtlMs: 60_000,
     nowMs: opts.nowMs,
   });
-  const solanaBalanceCoalescer = new InFlightCoalescer<string, SolanaWalletBalance>(
-    solanaBalanceCache
-  );
   const solanaOverviewCache = new BoundedTtlCache<string, SolanaOverviewResult>({
     maxEntries: 64,
     ttlMs: 15_000,
@@ -733,14 +1150,47 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
   const solanaOverviewCoalescer = new InFlightCoalescer<string, SolanaOverviewResult>(
     solanaOverviewCache
   );
-  const prepareBatchCache = new BoundedTtlCache<string, PrepareBatchResponse>({
+  const prepareBatchSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<PrepareBatchResponse>>({
     maxEntries: 64,
-    ttlMs: 10_000,
+    freshTtlMs: 10_000,
+    staleTtlMs: 20_000,
     nowMs: opts.nowMs,
   });
-  const prepareBatchCoalescer = new InFlightCoalescer<string, PrepareBatchResponse>(
-    prepareBatchCache
-  );
+  const prepareChainBatchSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<unknown>>({
+    maxEntries: 64,
+    freshTtlMs: 10_000,
+    staleTtlMs: 20_000,
+    nowMs: opts.nowMs,
+  });
+  interface HydrateCacheRecord {
+    base: {
+      timingMs: { total: number; scan: number; plan: number; solana: number };
+      scan: ScanReport;
+      plan: ReturnType<typeof buildMigrationPlan>;
+      preservation: unknown;
+      solanaBalances: SolanaWalletBalance | null;
+      solanaOverview?: SolanaOverviewResult | null;
+    };
+    missEncoded: PreEncodedJson<unknown>;
+    hitEncoded?: PreEncodedJson<unknown>;
+    staleEncoded?: PreEncodedJson<unknown>;
+  }
+  const hydrateSwr = new StaleWhileRevalidateCache<string, HydrateCacheRecord>({
+    maxEntries: 64,
+    freshTtlMs: 30_000,
+    staleTtlMs: 180_000,
+    nowMs: opts.nowMs,
+  });
+  const planCache = new BoundedTtlCache<string, PreEncodedJson<unknown>>({
+    maxEntries: 128,
+    ttlMs: 60_000,
+    nowMs: opts.nowMs,
+  });
+  const publicJsonCache = new BoundedTtlCache<string, PreEncodedJson<unknown>>({
+    maxEntries: 32,
+    ttlMs: 60_000,
+    nowMs: opts.nowMs,
+  });
   const jobPollersEnabled = opts.enableBackgroundPollers ?? !isVercelRuntime;
   const jobStore = new BackgroundJobStore({
     maxJobs: opts.jobStoreMaxJobs,
@@ -879,7 +1329,22 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       });
       let rateLimitHeaders: Record<string, string> = {};
       const reply = (status: number, payload: unknown) =>
-        sendJson(res, status, payload, { ...corsHeaders, ...rateLimitHeaders }, method === 'HEAD');
+        sendJson(res, status, payload, { ...corsHeaders, ...rateLimitHeaders }, method === 'HEAD', req);
+      const replyPreEncoded = <T>(
+        status: number,
+        preEncoded: PreEncodedJson<T>,
+        extraHeaders: Record<string, string> = {},
+        optsArg?: { checkEtag?: boolean; cacheControl?: string }
+      ) =>
+        sendPreEncodedJson(
+          res,
+          status,
+          preEncoded,
+          { ...corsHeaders, ...rateLimitHeaders, ...extraHeaders },
+          method === 'HEAD',
+          req,
+          optsArg
+        );
 
       const normalizedOrigin = originHeader ? normalizeOrigin(originHeader) : null;
       const originAllowed = !originHeader || (normalizedOrigin !== null && isAllowedOrigin(normalizedOrigin));
@@ -1005,17 +1470,23 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
-        const protocolFee = getProtocolFeeConfig();
-        return reply(200, {
-          status: 'ok',
-          service: 'turgalium-migrator',
-          chains: CHAIN_LIST.length,
-          solanaCctpDomain: SOLANA_CCTP_DOMAIN,
-          protocolFeeBps: protocolFee.feeBps,
-          protocolFee,
-          l2IndexerProvider: getL2IndexerProvider(),
-          persistence: stateStore.persistent ? 'file' : 'ephemeral-memory',
-        });
+        const healthKey = `health:${stateStore.persistent ? 'file' : 'mem'}:${process.env.TURGALIUM_FEE_BPS ?? ''}:${process.env.TURGALIUM_FEE_RECIPIENT_EVM ?? ''}:${process.env.SIM_API_KEY ? '1' : '0'}:${process.env.MORALIS_API_KEY ? '1' : '0'}:${process.env.ALCHEMY_API_KEY ? '1' : '0'}`;
+        let encoded = publicJsonCache.get(healthKey);
+        if (!encoded) {
+          const protocolFee = getProtocolFeeConfig();
+          encoded = new PreEncodedJson({
+            status: 'ok',
+            service: 'turgalium-migrator',
+            chains: CHAIN_LIST.length,
+            solanaCctpDomain: SOLANA_CCTP_DOMAIN,
+            protocolFeeBps: protocolFee.feeBps,
+            protocolFee,
+            l2IndexerProvider: getL2IndexerProvider(),
+            persistence: stateStore.persistent ? 'file' : 'ephemeral-memory',
+          });
+          publicJsonCache.set(healthKey, encoded);
+        }
+        return replyPreEncoded(200, encoded);
       }
 
       if (method === 'GET' && pathname === '/api/metrics') {
@@ -1045,6 +1516,13 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             scanCacheEntries: scanCache.size,
             gasWatchTriggersTotal: preservationAgents.size,
             unlockWatchesTotal: unlockHarvester.size,
+            swrCaches: {
+              hydrate: hydrateSwr.stats(),
+              liveScan: liveScanSwr.stats(),
+              solanaBalance: solanaBalanceSwr.stats(),
+              prepareBatch: prepareBatchSwr.stats(),
+              prepareChainBatch: prepareChainBatchSwr.stats(),
+            },
           },
           pollers: {
             gasWatch: preservationAgents.getPollerStatus(),
@@ -1073,24 +1551,39 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if ((method === 'GET' || method === 'HEAD') && pathname === '/api/chains') {
-        return reply(200, {
-          solanaCctpDomain: SOLANA_CCTP_DOMAIN,
-          burnSink: DEAD_BURN_ADDRESS,
-          protocolFeeBps: PROTOCOL_FEE_BPS,
-          protocolFee: getProtocolFeeConfig(),
-          chains: CHAIN_LIST.map(({ rpcUrl: _rpcUrl, rpcUrls: _rpcUrls, ...publicChain }) => publicChain),
-          families: listAllFamilyMetas(),
-          presets: WALLET_PRESETS,
+        const feeKey = `chains:${process.env.TURGALIUM_FEE_BPS ?? ''}:${process.env.TURGALIUM_FEE_RECIPIENT_EVM ?? ''}`;
+        let encoded = publicJsonCache.get(feeKey);
+        if (!encoded) {
+          encoded = new PreEncodedJson({
+            solanaCctpDomain: SOLANA_CCTP_DOMAIN,
+            burnSink: DEAD_BURN_ADDRESS,
+            protocolFeeBps: PROTOCOL_FEE_BPS,
+            protocolFee: getProtocolFeeConfig(),
+            chains: PUBLIC_CHAINS_STATIC,
+            families: PUBLIC_FAMILIES_STATIC,
+            presets: WALLET_PRESETS,
+          });
+          publicJsonCache.set(feeKey, encoded);
+        }
+        return replyPreEncoded(200, encoded, {}, {
+          checkEtag: true,
+          cacheControl: 'public, max-age=60, stale-while-revalidate=300',
         });
       }
 
       if ((method === 'GET' || method === 'HEAD') && pathname === '/api/families') {
-        const families = listAllFamilyMetas();
-        const totalChains = families.reduce((s, f) => s + f.chains.length, 0);
-        return reply(200, {
-          totalFamilies: families.length,
-          totalChains,
-          families,
+        let encoded = publicJsonCache.get('families');
+        if (!encoded) {
+          encoded = new PreEncodedJson({
+            totalFamilies: PUBLIC_FAMILIES_STATIC.length,
+            totalChains: TOTAL_FAMILY_CHAINS_STATIC,
+            families: PUBLIC_FAMILIES_STATIC,
+          });
+          publicJsonCache.set('families', encoded);
+        }
+        return replyPreEncoded(200, encoded, {}, {
+          checkEtag: true,
+          cacheControl: 'public, max-age=60, stale-while-revalidate=300',
         });
       }
 
@@ -1116,40 +1609,42 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         );
       }
 
-      if (method === 'GET' && pathname === '/api/contract') {
-        const routerPath = path.join(CONTRACTS_DIR, 'TurgaliumRouter.sol');
-        const feeVaultPath = path.join(CONTRACTS_DIR, 'TurgaliumFeeVault.sol');
-        const delegatePath = path.join(CONTRACTS_DIR, 'TurgaliumSweepDelegate.sol');
-        const agentVaultPath = path.join(CONTRACTS_DIR, 'TurgaliumAgentVault.sol');
-        const source = fs.existsSync(routerPath) ? fs.readFileSync(routerPath, 'utf8') : '';
-        const feeVaultSource = fs.existsSync(feeVaultPath) ? fs.readFileSync(feeVaultPath, 'utf8') : '';
-        const delegateSource = fs.existsSync(delegatePath) ? fs.readFileSync(delegatePath, 'utf8') : '';
-        const agentVaultSource = fs.existsSync(agentVaultPath) ? fs.readFileSync(agentVaultPath, 'utf8') : '';
-        const protocolFee = getProtocolFeeConfig();
-        return reply(200, {
-          name: 'TurgaliumRouter.sol',
-          solidityVersion: '0.8.24',
-          protocolFeeBps: protocolFee.feeBps,
-          protocolFee,
-          burnSink: DEAD_BURN_ADDRESS,
-          solanaCctpDomain: SOLANA_CCTP_DOMAIN,
-          source,
-          feeVaultSource,
-          delegateSource,
-          agentVaultSource,
-          contracts: [
-            { id: 'router', filename: 'contracts/TurgaliumRouter.sol', title: 'TurgaliumRouter.sol', source },
-            { id: 'delegate', filename: 'contracts/TurgaliumSweepDelegate.sol', title: 'TurgaliumSweepDelegate.sol (EIP-7702)', source: delegateSource },
-            { id: 'agent', filename: 'contracts/TurgaliumAgentVault.sol', title: 'TurgaliumAgentVault.sol (Agents)', source: agentVaultSource },
-            { id: 'vault', filename: 'contracts/TurgaliumFeeVault.sol', title: 'TurgaliumFeeVault.sol', source: feeVaultSource },
-          ],
-          chains: CHAIN_LIST.map((c) => ({
-            chain: c.name,
-            chainId: c.chainId,
-            cctpDomain: c.cctpDomain,
-            usdc: c.usdcAddress,
-            tokenMessenger: c.cctpTokenMessenger,
-          })),
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/api/contract') {
+        const sources = loadContractSourcesCached();
+        const contractKey = `contract:${sources.fingerprint}:${process.env.TURGALIUM_FEE_BPS ?? ''}:${process.env.TURGALIUM_FEE_RECIPIENT_EVM ?? ''}`;
+        let encoded = publicJsonCache.get(contractKey);
+        if (!encoded) {
+          const protocolFee = getProtocolFeeConfig();
+          encoded = new PreEncodedJson({
+            name: 'TurgaliumRouter.sol',
+            solidityVersion: '0.8.24',
+            protocolFeeBps: protocolFee.feeBps,
+            protocolFee,
+            burnSink: DEAD_BURN_ADDRESS,
+            solanaCctpDomain: SOLANA_CCTP_DOMAIN,
+            source: sources.router,
+            feeVaultSource: sources.feeVault,
+            delegateSource: sources.delegate,
+            agentVaultSource: sources.agentVault,
+            contracts: [
+              { id: 'router', filename: 'contracts/TurgaliumRouter.sol', title: 'TurgaliumRouter.sol', source: sources.router },
+              { id: 'delegate', filename: 'contracts/TurgaliumSweepDelegate.sol', title: 'TurgaliumSweepDelegate.sol (EIP-7702)', source: sources.delegate },
+              { id: 'agent', filename: 'contracts/TurgaliumAgentVault.sol', title: 'TurgaliumAgentVault.sol (Agents)', source: sources.agentVault },
+              { id: 'vault', filename: 'contracts/TurgaliumFeeVault.sol', title: 'TurgaliumFeeVault.sol', source: sources.feeVault },
+            ],
+            chains: CHAIN_LIST.map((c) => ({
+              chain: c.name,
+              chainId: c.chainId,
+              cctpDomain: c.cctpDomain,
+              usdc: c.usdcAddress,
+              tokenMessenger: c.cctpTokenMessenger,
+            })),
+          });
+          publicJsonCache.set(contractKey, encoded);
+        }
+        return replyPreEncoded(200, encoded, {}, {
+          checkEtag: true,
+          cacheControl: 'public, max-age=300, stale-while-revalidate=3600',
         });
       }
 
@@ -1357,13 +1852,31 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
       // ================= CLAUDE MCP & CHATGPT ACTION PLUGIN =================
       if (method === 'GET' && pathname === '/.well-known/ai-plugin.json') {
-        const { buildAiPluginManifest } = await import('../agent/plugin-spec.js');
-        return reply(200, buildAiPluginManifest(baseUrl));
+        const key = `ai-plugin:${baseUrl}`;
+        let encoded = publicJsonCache.get(key);
+        if (!encoded) {
+          const { buildAiPluginManifest } = await import('../agent/plugin-spec.js');
+          encoded = new PreEncodedJson(buildAiPluginManifest(baseUrl));
+          publicJsonCache.set(key, encoded);
+        }
+        return replyPreEncoded(200, encoded, {}, {
+          checkEtag: true,
+          cacheControl: 'public, max-age=300, stale-while-revalidate=3600',
+        });
       }
 
       if (method === 'GET' && pathname === '/openapi.json') {
-        const { buildOpenApiSpec } = await import('../agent/plugin-spec.js');
-        return reply(200, buildOpenApiSpec(baseUrl));
+        const key = `openapi:${baseUrl}`;
+        let encoded = publicJsonCache.get(key);
+        if (!encoded) {
+          const { buildOpenApiSpec } = await import('../agent/plugin-spec.js');
+          encoded = new PreEncodedJson(buildOpenApiSpec(baseUrl));
+          publicJsonCache.set(key, encoded);
+        }
+        return replyPreEncoded(200, encoded, {}, {
+          checkEtag: true,
+          cacheControl: 'public, max-age=300, stale-while-revalidate=3600',
+        });
       }
 
       if (method === 'GET' && pathname === '/api/plugin/setup') {
@@ -1476,6 +1989,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/scan') {
+        const scanReqStart = performance.now();
         const body = await readJsonBody<{
           address?: string;
           family?: ChainFamily;
@@ -1509,8 +2023,19 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           requestedEvmChains = filtered;
         }
 
-        const sendScanResult = (report: ScanReport, cacheHit = false) => {
+        const sendScanResult = (
+          encoded: PreEncodedJson<ScanReport>,
+          cacheStatus: SwrCacheStatus,
+          ageMs = 0,
+          freshTtlMs = liveScanSwr.freshTtlMs
+        ) => {
+          const report = encoded.value;
+          const cacheHit = cacheStatus === 'hit' || cacheStatus === 'stale';
           scanCache.set(report.scanId, report);
+          const swrHeaders = {
+            ...buildSwrHeaders(cacheStatus, ageMs, freshTtlMs, performance.now() - scanReqStart),
+            ...(cacheHit ? { 'X-Turgalium-Scan-Cache': 'HIT' } : {}),
+          };
           if (wantsStream && !res.headersSent) {
             res.writeHead(200, {
               'Content-Type': 'application/x-ndjson; charset=utf-8',
@@ -1520,7 +2045,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
               'Referrer-Policy': 'no-referrer',
               'Cross-Origin-Resource-Policy': 'same-origin',
               'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
-              ...(cacheHit ? { 'X-Turgalium-Scan-Cache': 'HIT' } : {}),
+              ...swrHeaders,
               ...corsHeaders,
               ...rateLimitHeaders,
             });
@@ -1531,23 +2056,21 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             res.end(`${JSON.stringify({ type: 'done', cached: cacheHit, report })}\n`);
             return;
           }
-          return sendJson(
-            res,
-            200,
-            report,
-            {
-              ...corsHeaders,
-              ...rateLimitHeaders,
-              ...(cacheHit ? { 'X-Turgalium-Scan-Cache': 'HIT' } : {}),
-            }
-          );
+          return replyPreEncoded(200, encoded, swrHeaders);
         };
 
-        let report: ScanReport;
         if (body.presetId) {
-          report = await scanPresetWallet(body.presetId);
-          report.family = 'evm';
-          return sendScanResult(report, false);
+          const presetKey = `preset:${body.presetId}`;
+          const outcome = await presetScanSwr.run(
+            presetKey,
+            async () => {
+              const r = await scanPresetWallet(body.presetId!);
+              r.family = 'evm';
+              return new PreEncodedJson(r);
+            },
+            { refresh: Boolean(body.refresh) }
+          );
+          return sendScanResult(outcome.value, outcome.status, outcome.ageMs, outcome.freshTtlMs);
         } else if (body.address) {
           const detected = detectAddress(body.address, body.family);
           if (!detected) {
@@ -1560,10 +2083,28 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           const cacheKey = `${detected.family}:${detected.normalized.toLowerCase()}:${
             requestedEvmChains ? requestedEvmChains.slice().sort().join(',') : 'all'
           }`;
+
+          // Fast SWR path for streaming & non-streaming callers when cache is warm/stale
           if (!body.refresh) {
-            const cached = liveScanCache.get(cacheKey);
-            if (cached) {
-              return sendScanResult(cached, true);
+            const peeked = liveScanSwr.peek(cacheKey);
+            if (peeked) {
+              const outcome = await liveScanSwr.run(
+                cacheKey,
+                async () => {
+                  const r =
+                    detected.family === 'evm'
+                      ? Object.assign(
+                          await scanEvmWalletWithOptions(body.address!, undefined, {
+                            chains: requestedEvmChains,
+                          }),
+                          { family: 'evm' as const }
+                        )
+                      : await getAdapterForFamily(detected.family).scanWallet(detected.normalized);
+                  return new PreEncodedJson(r);
+                },
+                { refresh: false }
+              );
+              return sendScanResult(outcome.value, outcome.status, outcome.ageMs, outcome.freshTtlMs);
             }
           }
 
@@ -1585,7 +2126,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
                   ...rateLimitHeaders,
                 });
               };
-              report = await scanEvmWalletWithOptions(body.address, undefined, {
+              const report = await scanEvmWalletWithOptions(body.address, undefined, {
                 chains: requestedEvmChains,
                 onChainProgress: (info) => {
                   if (res.writableEnded) return;
@@ -1594,11 +2135,12 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
                 },
               });
               report.family = 'evm';
-              liveScanCache.set(cacheKey, report);
-              return sendScanResult(report, false);
+              const encoded = new PreEncodedJson(report);
+              liveScanSwr.set(cacheKey, encoded);
+              return sendScanResult(encoded, 'miss', 0, liveScanSwr.freshTtlMs);
             }
 
-            const scanOutcome = await liveScanCoalescer.run(
+            const scanOutcome = await liveScanSwr.run(
               cacheKey,
               async () => {
                 if (detected.family === 'evm') {
@@ -1606,14 +2148,19 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
                     chains: requestedEvmChains,
                   });
                   evmReport.family = 'evm';
-                  return evmReport;
+                  return new PreEncodedJson(evmReport);
                 }
-                return getAdapterForFamily(detected.family).scanWallet(detected.normalized);
+                const nonEvm = await getAdapterForFamily(detected.family).scanWallet(detected.normalized);
+                return new PreEncodedJson(nonEvm);
               },
               { refresh: Boolean(body.refresh) }
             );
-            report = scanOutcome.value;
-            return sendScanResult(report, scanOutcome.cached);
+            return sendScanResult(
+              scanOutcome.value,
+              scanOutcome.status,
+              scanOutcome.ageMs,
+              scanOutcome.freshTtlMs
+            );
           } catch (err) {
             if (res.headersSent) {
               const msg = err instanceof Error ? err.message : 'Wallet scan failed';
@@ -1630,13 +2177,21 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
             throw err;
           }
         } else {
-          report = await scanPresetWallet('veteran_defi');
-          report.family = 'evm';
-          return sendScanResult(report, false);
+          const outcome = await presetScanSwr.run(
+            'preset:veteran_defi',
+            async () => {
+              const r = await scanPresetWallet('veteran_defi');
+              r.family = 'evm';
+              return new PreEncodedJson(r);
+            },
+            { refresh: Boolean(body.refresh) }
+          );
+          return sendScanResult(outcome.value, outcome.status, outcome.ageMs, outcome.freshTtlMs);
         }
       }
 
       if (method === 'POST' && pathname === '/api/plan') {
+        const planReqStart = performance.now();
         const body = await readJsonBody<{
           scanId?: string;
           scan?: ScanReport;
@@ -1649,21 +2204,12 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           protocolFeeBps?: number;
           feeRecipientEvm?: string | null;
           hasSolanaUsdcAta?: boolean;
+          refresh?: boolean;
         }>(req);
 
         const rawScan = body.scan ?? (body.scanId ? scanCache.get(body.scanId) : undefined);
         if (!rawScan) {
           return reply(400, { error: 'Valid scan or scanId is required' });
-        }
-
-        let scan: ScanReport;
-        try {
-          scan = await resolveEnsOnScanReport(rawScan);
-        } catch (err) {
-          if (err instanceof EnsResolutionError) {
-            return reply(err.code === 'RPC_ERROR' ? 503 : 400, { error: err.message });
-          }
-          throw err;
         }
 
         if (
@@ -1686,6 +2232,39 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
         assertNoFeeRecipientOverride(body.feeRecipientEvm);
 
+        // Deterministic L1 cache for cached scanId plan builds (skips redundant ENS + plan + JSON stringify)
+        const canCachePlan = !body.scan && Boolean(body.scanId) && !body.refresh;
+        const planKey = canCachePlan
+          ? `${body.scanId}:${isPreviewPlaceholder ? '' : solDestRaw}:${body.outputAsset ?? 'USDC'}:${
+              body.bridgePreference ?? 'auto'
+            }:${String(body.usePermit2Batch ?? true)}:${String(body.includeBurns ?? true)}:${String(
+              body.protocolFeeBps ?? ''
+            )}:${String(body.hasSolanaUsdcAta ?? '')}:${process.env.TURGALIUM_FEE_BPS ?? ''}:${
+              Array.isArray(body.selectedAssetIds) ? body.selectedAssetIds.join(',') : '*'
+            }`
+          : null;
+
+        if (planKey) {
+          const cachedPlan = planCache.get(planKey);
+          if (cachedPlan) {
+            return replyPreEncoded(
+              200,
+              cachedPlan,
+              buildSwrHeaders('hit', 0, 60_000, performance.now() - planReqStart)
+            );
+          }
+        }
+
+        let scan: ScanReport;
+        try {
+          scan = await resolveEnsOnScanReport(rawScan);
+        } catch (err) {
+          if (err instanceof EnsResolutionError) {
+            return reply(err.code === 'RPC_ERROR' ? 503 : 400, { error: err.message });
+          }
+          throw err;
+        }
+
         const plan = buildMigrationPlan({
           scan,
           selectedAssetIds: body.selectedAssetIds,
@@ -1699,10 +2278,19 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           hasSolanaUsdcAta: body.hasSolanaUsdcAta,
         });
 
-        return reply(200, plan);
+        const encodedPlan = new PreEncodedJson(plan);
+        if (planKey) {
+          planCache.set(planKey, encodedPlan);
+        }
+        return replyPreEncoded(
+          200,
+          encodedPlan,
+          buildSwrHeaders('miss', 0, 60_000, performance.now() - planReqStart)
+        );
       }
 
       if (method === 'GET' && pathname === '/api/solana/balance') {
+        const balStart = performance.now();
         const address = url.searchParams.get('address')?.trim();
         if (!address) return reply(400, { error: 'address query parameter is required' });
         try {
@@ -1713,12 +2301,16 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         const refreshParam = (url.searchParams.get('refresh') ?? '').trim().toLowerCase();
         const refresh = refreshParam === '1' || refreshParam === 'true';
         try {
-          const { value: balances } = await solanaBalanceCoalescer.run(
+          const outcome = await solanaBalanceSwr.run(
             address,
-            () => fetchSolanaWalletBalances(address),
+            async () => new PreEncodedJson(await fetchSolanaWalletBalances(address)),
             { refresh }
           );
-          return reply(200, balances);
+          return replyPreEncoded(
+            200,
+            outcome.value,
+            buildSwrHeaders(outcome.status, outcome.ageMs, outcome.freshTtlMs, performance.now() - balStart)
+          );
         } catch (err) {
           return reply(503, {
             rpcUnavailable: true,
@@ -2009,41 +2601,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
         try {
           const chainCfg = isEvmChain(body.asset.chain) ? EVM_CHAINS[body.asset.chain] : undefined;
-          const simulateTxFn = chainCfg
-            ? async (tx: {
-                chain: EvmChainId;
-                from: string;
-                to: string;
-                data: string;
-                value?: string;
-              }) => {
-                const txCfg = EVM_CHAINS[tx.chain] ?? chainCfg;
-                const res = await evmJsonRpcCall<string>(
-                  txCfg.rpcUrls,
-                  'eth_call',
-                  [
-                    {
-                      from: tx.from,
-                      to: tx.to,
-                      data: tx.data,
-                      ...(tx.value && tx.value !== '0x0' ? { value: tx.value } : {}),
-                    },
-                    'latest',
-                  ],
-                  2_200
-                ).catch(() => null);
-                if (res?.error) {
-                  const msg = String(res.error.message || 'execution reverted');
-                  if (
-                    res.error.code === 3 ||
-                    /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
-                  ) {
-                    return { ok: false, reason: msg.slice(0, 140) };
-                  }
-                }
-                return { ok: true };
-              }
-            : undefined;
+          const simulateTxFn = chainCfg ? createCoalescedEthCallSimulator(chainCfg) : undefined;
           const prepared = await prepareRealExecution({
             asset: body.asset,
             userAddress: body.userAddress,
@@ -2063,6 +2621,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/tx/prepare-batch') {
+        const batchReqStart = performance.now();
         const body = await readJsonBody<{
           assets?: ScannedAsset[];
           userAddress?: string;
@@ -2091,27 +2650,38 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           .slice(0, 12)
           .map((a) => `${a?.chain ?? ''}:${a?.address ?? ''}:${a?.rawBalance ?? ''}:${a?.action ?? ''}`)
           .join('|');
-        const cacheKey = `${body.userAddress.trim().toLowerCase()}:${body.solanaDestination.trim()}:${outputAsset}:${bridgePreference}:${String(body.hasSolanaUsdcAta)}:${String(includePreflight)}:${batchSig}`;
+        const cacheKey = `${body.userAddress.trim().toLowerCase()}:${body.solanaDestination.trim()}:${outputAsset}:${bridgePreference}:${String(body.hasSolanaUsdcAta)}:${String(includePreflight)}:${process.env.TURGALIUM_FEE_BPS ?? ''}:${batchSig}`;
 
         try {
-          const { value: result } = await prepareBatchCoalescer.run(
+          const outcome = await prepareBatchSwr.run(
             cacheKey,
-            () =>
-              prepareBatchExecutions({
-                assets: body.assets!,
-                userAddress: body.userAddress!,
-                solanaDestination: body.solanaDestination!,
-                outputAsset,
-                bridgePreference,
-                hasSolanaUsdcAta: body.hasSolanaUsdcAta,
-                includePreflight,
-              }),
+            async () =>
+              new PreEncodedJson(
+                await prepareBatchExecutions({
+                  assets: body.assets!,
+                  userAddress: body.userAddress!,
+                  solanaDestination: body.solanaDestination!,
+                  outputAsset,
+                  bridgePreference,
+                  hasSolanaUsdcAta: body.hasSolanaUsdcAta,
+                  includePreflight,
+                })
+              ),
             {
               refresh,
-              cachePredicate: (res) => res.readyCount > 0 && res.failedCount === 0,
+              cachePredicate: (entry) => entry.value.readyCount > 0 && entry.value.failedCount === 0,
             }
           );
-          return reply(200, result);
+          return replyPreEncoded(
+            200,
+            outcome.value,
+            buildSwrHeaders(
+              outcome.status,
+              outcome.ageMs,
+              outcome.freshTtlMs,
+              performance.now() - batchReqStart
+            )
+          );
         } catch (err) {
           return reply(400, {
             error: err instanceof Error ? err.message : 'Could not prepare batch transactions',
@@ -2250,6 +2820,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/tx/prepare-chain-batch') {
+        const chainBatchStart = performance.now();
         const body = await readJsonBody<{
           chain?: AnyChainId;
           assets?: ScannedAsset[];
@@ -2263,6 +2834,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           allowHighCost?: boolean;
           consolidateMultiInputDust?: boolean;
           addressesByChain?: Record<string, string>;
+          refresh?: boolean;
         }>(req);
 
         if (!body.chain || !Array.isArray(body.assets) || !body.userAddress || !body.solanaDestination) {
@@ -2273,57 +2845,77 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
         assertNoFeeRecipientOverride(body.feeRecipientEvm);
 
+        const refresh = body.refresh === true;
+        const outputAsset = body.outputAsset ?? 'USDC';
+        const bridgePreference = body.bridgePreference ?? 'auto';
+        const bundleDefiCctp = body.bundleDefiCctp ?? true;
+        const allowHighCost = body.allowHighCost ?? false;
+        const consolidateMultiInputDust = body.consolidateMultiInputDust ?? true;
+        const assetSig = body.assets
+          .slice(0, 32)
+          .map(
+            (a) =>
+              `${a?.id ?? ''}:${a?.chain ?? ''}:${a?.address ?? ''}:${a?.rawBalance ?? ''}:${
+                a?.action ?? ''
+              }:${a?.protocolAddress ?? ''}:${a?.aaveDebtUsd ?? ''}:${
+                a?.defiExitPlan?.preflightStatus ?? ''
+              }`
+          )
+          .join('|');
+        const addrMapSig = body.addressesByChain
+          ? Object.keys(body.addressesByChain)
+              .sort()
+              .map((k) => `${k}=${body.addressesByChain![k]}`)
+              .join(',')
+          : '';
+        const cacheKey = `${body.chain}:${body.userAddress.trim().toLowerCase()}:${body.solanaDestination.trim()}:${outputAsset}:${bridgePreference}:${String(
+          bundleDefiCctp
+        )}:${String(allowHighCost)}:${String(consolidateMultiInputDust)}:${String(
+          body.protocolFeeBps ?? ''
+        )}:${process.env.TURGALIUM_FEE_BPS ?? ''}:${addrMapSig}:${assetSig}`;
+
         try {
           if (isEvmChain(body.chain)) {
-            const chainCfg = EVM_CHAINS[body.chain];
-            const simulateTxFn = async (tx: {
-              chain: EvmChainId;
-              from: string;
-              to: string;
-              data: string;
-              value?: string;
-            }) => {
-              const txCfg = EVM_CHAINS[tx.chain] ?? chainCfg;
-              const res = await evmJsonRpcCall<string>(
-                txCfg.rpcUrls,
-                'eth_call',
-                [
-                  {
-                    from: tx.from,
-                    to: tx.to,
-                    data: tx.data,
-                    ...(tx.value && tx.value !== '0x0' ? { value: tx.value } : {}),
-                  },
-                  'latest',
-                ],
-                2_200
-              ).catch(() => null);
-              if (res?.error) {
-                const msg = String(res.error.message || 'execution reverted');
-                if (
-                  res.error.code === 3 ||
-                  /revert|exceeds balance|insufficient|execution reverted/i.test(msg)
-                ) {
-                  return { ok: false, reason: msg.slice(0, 140) };
-                }
+            const evmChain = body.chain;
+            const chainCfg = EVM_CHAINS[evmChain];
+            const outcome = await prepareChainBatchSwr.run(
+              cacheKey,
+              async () => {
+                const simulateTxFn = createCoalescedEthCallSimulator(chainCfg);
+                const batch = await prepareChainBatchExecution({
+                  chain: evmChain,
+                  assets: body.assets!,
+                  userAddress: body.userAddress!,
+                  solanaDestination: body.solanaDestination!,
+                  outputAsset,
+                  bridgePreference,
+                  bundleDefiCctp,
+                  protocolFeeBps: body.protocolFeeBps,
+                  feeRecipientEvm: undefined,
+                  allowHighCost,
+                  consolidateMultiInputDust,
+                  routeAuctionOptions: { simulateTxFn },
+                });
+                return new PreEncodedJson(batch);
+              },
+              {
+                refresh,
+                cachePredicate: (entry) => {
+                  const b = entry.value as { calls?: unknown[]; skippedAssets?: unknown[] };
+                  return Array.isArray(b.calls) && b.calls.length > 0 && (!b.skippedAssets || b.skippedAssets.length === 0);
+                },
               }
-              return { ok: true };
-            };
-            const batch = await prepareChainBatchExecution({
-              chain: body.chain,
-              assets: body.assets,
-              userAddress: body.userAddress,
-              solanaDestination: body.solanaDestination,
-              outputAsset: body.outputAsset ?? 'USDC',
-              bridgePreference: body.bridgePreference ?? 'auto',
-              bundleDefiCctp: body.bundleDefiCctp ?? true,
-              protocolFeeBps: body.protocolFeeBps,
-              feeRecipientEvm: undefined,
-              allowHighCost: body.allowHighCost ?? false,
-              consolidateMultiInputDust: body.consolidateMultiInputDust ?? true,
-              routeAuctionOptions: { simulateTxFn },
-            });
-            return reply(200, batch);
+            );
+            return replyPreEncoded(
+              200,
+              outcome.value,
+              buildSwrHeaders(
+                outcome.status,
+                outcome.ageMs,
+                outcome.freshTtlMs,
+                performance.now() - chainBatchStart
+              )
+            );
           }
 
           const adapter = getAdapterForChain(body.chain);
@@ -2332,19 +2924,45 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
               error: `Direct conversion batching is not supported for ${body.chain}.`,
             });
           }
-          const nonEvmBatch = await adapter.prepareDirectBatch({
-            chain: body.chain,
-            assets: body.assets,
-            userAddress: body.userAddress,
-            solanaDestination: body.solanaDestination,
-            outputAsset: body.outputAsset ?? 'USDC',
-            bridgePreference: body.bridgePreference ?? 'auto',
-            protocolFeeBps: body.protocolFeeBps,
-            feeRecipient: undefined,
-            allowHighCost: body.allowHighCost ?? false,
-            addressesByChain: body.addressesByChain,
-          });
-          return reply(200, nonEvmBatch);
+          const targetChain = body.chain;
+          const outcome = await prepareChainBatchSwr.run(
+            cacheKey,
+            async () =>
+              new PreEncodedJson(
+                await adapter.prepareDirectBatch!({
+                  chain: targetChain,
+                  assets: body.assets!,
+                  userAddress: body.userAddress!,
+                  solanaDestination: body.solanaDestination!,
+                  outputAsset,
+                  bridgePreference,
+                  protocolFeeBps: body.protocolFeeBps,
+                  feeRecipient: undefined,
+                  allowHighCost,
+                  addressesByChain: body.addressesByChain,
+                })
+              ),
+            {
+              refresh,
+              cachePredicate: (entry) => {
+                const b = entry.value as { calls?: unknown[]; transactions?: unknown[] };
+                return (
+                  (Array.isArray(b.calls) && b.calls.length > 0) ||
+                  (Array.isArray(b.transactions) && b.transactions.length > 0)
+                );
+              },
+            }
+          );
+          return replyPreEncoded(
+            200,
+            outcome.value,
+            buildSwrHeaders(
+              outcome.status,
+              outcome.ageMs,
+              outcome.freshTtlMs,
+              performance.now() - chainBatchStart
+            )
+          );
         } catch (err) {
           return reply(400, {
             error: err instanceof Error ? err.message : 'Could not prepare chain conversion batch',
@@ -3023,7 +3641,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         (pathname.startsWith('/api/optimize/') ||
           pathname.startsWith('/api/agents/gas-watch') ||
           pathname.startsWith('/api/agents/unlock-watch')) &&
-        (await (await import('./preservation-routes.js')).handlePreservationRoute({
+        (await handlePreservationRoute({
           req,
           method,
           pathname,
@@ -3132,7 +3750,6 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           }>;
         }>(req, MAX_PRIVILEGED_JSON_BODY_BYTES);
         try {
-          const { pollBridgeStatusesBatch } = await import('../execution/bridge-status-batch.js');
           const batch = await pollBridgeStatusesBatch(body.bridges ?? []);
           return reply(200, batch);
         } catch (err) {
@@ -3222,91 +3839,220 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           requestedEvmChains = filtered;
         }
 
+        let detectedAddress: ReturnType<typeof detectAddress> = null;
+        if (!body.presetId) {
+          if (!body.address) {
+            return reply(400, { error: 'address or presetId is required.' });
+          }
+          detectedAddress = detectAddress(body.address, body.family);
+          if (!detectedAddress) {
+            return reply(400, {
+              error:
+                'Invalid wallet address or checksum. Supported: EVM (0x… / .eth), Cosmos, Sui, Aptos, TON, Tron, Bitcoin.',
+            });
+          }
+        }
+
         const refresh = body.refresh === true;
         const includeSolanaOverview = body.includeSolanaOverview === true;
+        const includePreservation = body.includePreservation !== false;
+        const usePermit2Batch = body.usePermit2Batch !== false;
+        const includeBurns = Boolean(body.includeBurns);
+        const bridgePreference = body.bridgePreference ?? 'auto';
+        const dustMaxUsd =
+          typeof body.dustMaxUsd === 'number' && Number.isFinite(body.dustMaxUsd)
+            ? body.dustMaxUsd
+            : undefined;
+        const dustOutputAsset: 'USDC' | 'SOL' = body.dustOutputAsset === 'SOL' ? 'SOL' : 'USDC';
 
-        // Kick off Solana balance / overview fetch AT t=0 in parallel with wallet scan!
-        const solanaStart = performance.now();
-        let solanaMs = 0;
-        const solanaWorkPromise: Promise<{
-          balances: SolanaWalletBalance | null;
-          overview: SolanaOverviewResult | null;
-        }> = isValidSolDest
-          ? includeSolanaOverview
-            ? (async () => {
-                const dustMaxUsd =
-                  typeof body.dustMaxUsd === 'number' && Number.isFinite(body.dustMaxUsd)
-                    ? body.dustMaxUsd
-                    : undefined;
-                const dustOutputAsset: 'USDC' | 'SOL' =
-                  body.dustOutputAsset === 'SOL' ? 'SOL' : 'USDC';
-                const ovKey = `${solDestClean}:${dustMaxUsd ?? 50}:${dustOutputAsset}`;
-                const overview = await solanaOverviewCoalescer
-                  .run(
-                    ovKey,
-                    async () => {
-                      const { fetchSolanaOverview } = await import('../solana/overview.js');
-                      return fetchSolanaOverview({
-                        address: solDestClean,
-                        dustMaxUsd,
-                        dustOutputAsset,
-                        refresh,
-                      });
-                    },
-                    { refresh, cachePredicate: (res) => !res.rpcUnavailable }
-                  )
-                  .then((r) => r.value)
-                  .catch(() => null);
-                solanaMs = Math.max(0, Math.round(performance.now() - solanaStart));
-                return { balances: overview?.balances ?? null, overview };
-              })()
-            : (async () => {
-                const balances = await solanaBalanceCoalescer
-                  .run(solDestClean, () => fetchSolanaWalletBalances(solDestClean), { refresh })
-                  .then((r) => r.value)
-                  .catch(() => null);
-                solanaMs = Math.max(0, Math.round(performance.now() - solanaStart));
-                return { balances, overview: null };
-              })()
-          : Promise.resolve({ balances: null, overview: null });
+        const subjectKey = body.presetId
+          ? `preset:${body.presetId}`
+          : `${detectedAddress!.family}:${detectedAddress!.normalized.toLowerCase()}`;
+        const chainsKey = requestedEvmChains ? requestedEvmChains.slice().sort().join(',') : 'all';
+        const hydrateKey = `${subjectKey}:${chainsKey}:${solDestClean}:${outputAsset}:${bridgePreference}:${String(
+          usePermit2Batch
+        )}:${String(includeBurns)}:${String(includePreservation)}:${String(
+          includeSolanaOverview
+        )}:${String(dustMaxUsd ?? '')}:${dustOutputAsset}:${process.env.TURGALIUM_FEE_BPS ?? ''}`;
 
-        const scanStart = performance.now();
-        let scan: ScanReport;
-        let cached = false;
-        try {
+        const computeHydrateRecord = async (forceRefresh: boolean): Promise<HydrateCacheRecord> => {
+          const runStart = performance.now();
+          // Kick off Solana balance / overview fetch AT t=0 in parallel with wallet scan!
+          const solanaStart = performance.now();
+          let solanaMs = 0;
+          const solanaWorkPromise: Promise<{
+            balances: SolanaWalletBalance | null;
+            overview: SolanaOverviewResult | null;
+          }> = isValidSolDest
+            ? includeSolanaOverview
+              ? (async () => {
+                  const ovKey = `${solDestClean}:${dustMaxUsd ?? 50}:${dustOutputAsset}`;
+                  const overview = await solanaOverviewCoalescer
+                    .run(
+                      ovKey,
+                      () =>
+                        fetchSolanaOverview({
+                          address: solDestClean,
+                          dustMaxUsd,
+                          dustOutputAsset,
+                          refresh: forceRefresh,
+                        }),
+                      { refresh: forceRefresh, cachePredicate: (res) => !res.rpcUnavailable }
+                    )
+                    .then((r) => r.value)
+                    .catch(() => null);
+                  solanaMs = Math.max(0, Math.round(performance.now() - solanaStart));
+                  return { balances: overview?.balances ?? null, overview };
+                })()
+              : (async () => {
+                  const balances = await solanaBalanceSwr
+                    .run(
+                      solDestClean,
+                      async () => new PreEncodedJson(await fetchSolanaWalletBalances(solDestClean)),
+                      { refresh: forceRefresh }
+                    )
+                    .then((r) => r.value.value)
+                    .catch(() => null);
+                  solanaMs = Math.max(0, Math.round(performance.now() - solanaStart));
+                  return { balances, overview: null };
+                })()
+            : Promise.resolve({ balances: null, overview: null });
+
+          const scanStart = performance.now();
+          let scan: ScanReport;
           if (body.presetId) {
-            scan = await scanPresetWallet(body.presetId);
-            scan.family = 'evm';
-          } else if (body.address) {
-            const detected = detectAddress(body.address, body.family);
-            if (!detected) {
-              return reply(400, {
-                error:
-                  'Invalid wallet address or checksum. Supported: EVM (0x… / .eth), Cosmos, Sui, Aptos, TON, Tron, Bitcoin.',
-              });
-            }
-            const cacheKey = `${detected.family}:${detected.normalized.toLowerCase()}:${
-              requestedEvmChains ? requestedEvmChains.slice().sort().join(',') : 'all'
-            }`;
-            const outcome = await liveScanCoalescer.run(
+            const presetOutcome = await presetScanSwr.run(
+              `preset:${body.presetId}`,
+              async () => {
+                const r = await scanPresetWallet(body.presetId!);
+                r.family = 'evm';
+                return new PreEncodedJson(r);
+              },
+              { refresh: forceRefresh }
+            );
+            scan = presetOutcome.value.value;
+          } else {
+            const cacheKey = `${detectedAddress!.family}:${detectedAddress!.normalized.toLowerCase()}:${chainsKey}`;
+            const outcome = await liveScanSwr.run(
               cacheKey,
               async () => {
-                if (detected.family === 'evm') {
+                if (detectedAddress!.family === 'evm') {
                   const evmScan = await scanEvmWalletWithOptions(body.address!, undefined, {
                     chains: requestedEvmChains,
                   });
                   evmScan.family = 'evm';
-                  return evmScan;
+                  return new PreEncodedJson(evmScan);
                 }
-                return getAdapterForFamily(detected.family).scanWallet(detected.normalized);
+                const nonEvm = await getAdapterForFamily(detectedAddress!.family).scanWallet(
+                  detectedAddress!.normalized
+                );
+                return new PreEncodedJson(nonEvm);
               },
-              { refresh }
+              { refresh: forceRefresh }
             );
-            scan = outcome.value;
-            cached = outcome.cached;
-          } else {
-            return reply(400, { error: 'address or presetId is required.' });
+            scan = outcome.value.value;
           }
+          const scanMs = Math.max(0, Math.round(performance.now() - scanStart));
+
+          scanCache.set(scan.scanId, scan);
+
+          const defaultSelectedIds = scan.assets
+            .filter((a) => a.selectedByDefault)
+            .map((a) => a.id);
+
+          const planStart = performance.now();
+          const [solanaWork, preservation] = await Promise.all([
+            solanaWorkPromise,
+            includePreservation
+              ? evaluatePreservationPlan(scan, { outputAsset }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+          const solBalances = solanaWork.balances;
+          const plan = buildMigrationPlan({
+            scan,
+            selectedAssetIds: defaultSelectedIds,
+            solanaDestination: solDestClean || '11111111111111111111111111111111',
+            usePermit2Batch,
+            includeBurns,
+            outputAsset,
+            bridgePreference,
+            hasSolanaUsdcAta: solBalances ? Boolean(solBalances.hasUsdcAta) : undefined,
+          });
+          const planMs = Math.max(0, Math.round(performance.now() - planStart));
+          const totalMs = Math.max(1, Math.round(performance.now() - runStart));
+
+          const base = {
+            timingMs: {
+              total: totalMs,
+              scan: scanMs,
+              plan: planMs,
+              solana: solanaMs,
+            },
+            scan,
+            plan,
+            preservation,
+            solanaBalances: solBalances,
+            ...(includeSolanaOverview ? { solanaOverview: solanaWork.overview } : {}),
+          };
+
+          const missEncoded = new PreEncodedJson({
+            cached: false,
+            cacheStatus: 'miss' as const,
+            stale: false,
+            cacheAgeMs: 0,
+            ...base,
+          });
+
+          return { base, missEncoded };
+        };
+
+        try {
+          const outcome = await hydrateSwr.run(
+            hydrateKey,
+            (ctx) => computeHydrateRecord(refresh || ctx.isBackgroundRevalidate),
+            { refresh }
+          );
+          const record = outcome.value;
+          scanCache.set(record.base.scan.scanId, record.base.scan);
+
+          let encoded: PreEncodedJson<unknown>;
+          if (outcome.status === 'hit') {
+            if (!record.hitEncoded) {
+              record.hitEncoded = new PreEncodedJson({
+                cached: true,
+                cacheStatus: 'hit' as const,
+                stale: false,
+                cacheAgeMs: outcome.ageMs,
+                ...record.base,
+              });
+            }
+            encoded = record.hitEncoded;
+          } else if (outcome.status === 'stale') {
+            if (!record.staleEncoded) {
+              record.staleEncoded = new PreEncodedJson({
+                cached: true,
+                cacheStatus: 'stale' as const,
+                stale: true,
+                cacheAgeMs: outcome.ageMs,
+                ...record.base,
+              });
+            }
+            encoded = record.staleEncoded;
+          } else {
+            encoded = record.missEncoded;
+          }
+
+          return replyPreEncoded(
+            200,
+            encoded,
+            buildSwrHeaders(
+              outcome.status,
+              outcome.ageMs,
+              outcome.freshTtlMs,
+              performance.now() - hydrateStart
+            )
+          );
         } catch (err) {
           if (err instanceof EnsResolutionError) {
             return reply(err.code === 'RPC_ERROR' ? 503 : 400, { error: err.message });
@@ -3314,56 +4060,6 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           const msg = err instanceof Error ? err.message : 'Wallet scan failed';
           return reply(msg.toLowerCase().includes('invalid') ? 400 : 500, { error: msg });
         }
-        const scanMs = Math.max(0, Math.round(performance.now() - scanStart));
-
-        scanCache.set(scan.scanId, scan);
-
-        const defaultSelectedIds = scan.assets
-          .filter((a) => a.selectedByDefault)
-          .map((a) => a.id);
-
-        const planStart = performance.now();
-        const [solanaWork, preservation] = await Promise.all([
-          solanaWorkPromise,
-          body.includePreservation !== false
-            ? import('../execution/preservation-optimizer.js')
-                .then(({ evaluatePreservationPlan }) =>
-                  evaluatePreservationPlan(scan, {
-                    outputAsset,
-                  })
-                )
-                .catch(() => null)
-            : Promise.resolve(null),
-        ]);
-
-        const solBalances = solanaWork.balances;
-        const plan = buildMigrationPlan({
-          scan,
-          selectedAssetIds: defaultSelectedIds,
-          solanaDestination: solDestClean || '11111111111111111111111111111111',
-          usePermit2Batch: body.usePermit2Batch !== false,
-          includeBurns: Boolean(body.includeBurns),
-          outputAsset,
-          bridgePreference: body.bridgePreference ?? 'auto',
-          hasSolanaUsdcAta: solBalances ? Boolean(solBalances.hasUsdcAta) : undefined,
-        });
-        const planMs = Math.max(0, Math.round(performance.now() - planStart));
-        const totalMs = Math.max(1, Math.round(performance.now() - hydrateStart));
-
-        return reply(200, {
-          cached,
-          timingMs: {
-            total: totalMs,
-            scan: scanMs,
-            plan: planMs,
-            solana: solanaMs,
-          },
-          scan,
-          plan,
-          preservation,
-          solanaBalances: solBalances,
-          ...(includeSolanaOverview ? { solanaOverview: solanaWork.overview } : {}),
-        });
       }
 
       if (method === 'POST' && pathname === '/api/agent/review-link') {
@@ -3398,7 +4094,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
       if (
         pathname.startsWith('/api/solana/') &&
-        (await (await import('./solana-routes.js')).handleSolanaRoutes({
+        (await handleSolanaRoutes({
           method,
           pathname,
           url,
@@ -3413,7 +4109,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
 
       if (
         pathname.startsWith('/api/approvals/') &&
-        (await (await import('./approval-routes.js')).handleApprovalRoutes({
+        (await handleApprovalRoutes({
           method,
           pathname,
           url,
@@ -3425,7 +4121,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         return;
       }
 
-      if ((method === 'GET' || method === 'HEAD') && serveStaticFile(res, pathname, method === 'HEAD')) {
+      if ((method === 'GET' || method === 'HEAD') && serveStaticFile(req, res, pathname, method === 'HEAD')) {
         return;
       }
 

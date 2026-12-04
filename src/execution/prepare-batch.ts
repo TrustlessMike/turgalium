@@ -259,7 +259,8 @@ export async function prepareBatchExecutions(
         }).catch(() => ({} as Partial<Record<EvmChainId, bigint>>))
       : ({} as Partial<Record<EvmChainId, bigint>>);
 
-  const defaultSimulateTxFn:
+  const simMemo = new Map<string, Promise<{ ok: boolean; reason?: string }>>();
+  const rawSimulateTxFn:
     | ((tx: AuctionExecutableTx) => Promise<{ ok: boolean; reason?: string }>)
     | undefined =
     params.simulateTxFn ??
@@ -293,6 +294,20 @@ export async function prepareBatchExecutions(
           return { ok: true };
         }
       : undefined);
+
+  const defaultSimulateTxFn:
+    | ((tx: AuctionExecutableTx) => Promise<{ ok: boolean; reason?: string }>)
+    | undefined = rawSimulateTxFn
+    ? (tx: AuctionExecutableTx) => {
+        const key = `${tx.chain}:${tx.from.toLowerCase()}:${tx.to.toLowerCase()}:${tx.value ?? '0x0'}:${tx.data}`;
+        let p = simMemo.get(key);
+        if (!p) {
+          p = rawSimulateTxFn(tx);
+          simMemo.set(key, p);
+        }
+        return p;
+      }
+    : undefined;
 
   const items = await mapWithConcurrency(
     clampedAssets,

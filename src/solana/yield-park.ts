@@ -280,16 +280,34 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
-const inFlightLiveApy = new Map<'jupiter_lend_usdc' | 'kamino_usdc', Promise<number | null>>();
+const SANCTUM_JUPSOL_APY_URL =
+  `https://extra-api.sanctum.so/v1/apy/inception?lst=${SOLANA_JUPSOL_MINT}`;
+
+const inFlightLiveApy = new Map<'jupsol' | 'jupiter_lend_usdc' | 'kamino_usdc', Promise<number | null>>();
 
 export async function fetchLiveSavingsApy(
-  strategyId: 'jupiter_lend_usdc' | 'kamino_usdc',
+  strategyId: 'jupsol' | 'jupiter_lend_usdc' | 'kamino_usdc',
   timeoutMs: number
 ): Promise<number | null> {
   const existing = inFlightLiveApy.get(strategyId);
   if (existing) return existing;
 
   const task = (async (): Promise<number | null> => {
+    if (strategyId === 'jupsol') {
+      const res = await fetchJsonWithTimeout<{ apys?: Record<string, number> }>(
+        SANCTUM_JUPSOL_APY_URL,
+        { method: 'GET', headers: { Accept: 'application/json' } },
+        Math.min(timeoutMs, 2_500)
+      );
+      if (!res.ok || !res.data?.apys || typeof res.data.apys !== 'object') return null;
+      const rawApy = Number(res.data.apys[SOLANA_JUPSOL_MINT] ?? NaN);
+      if (Number.isFinite(rawApy) && rawApy > 0) {
+        const pct = rawApy < 1 ? rawApy * 100 : rawApy;
+        if (pct > 0 && pct <= 50) return Number(pct.toFixed(2));
+      }
+      return null;
+    }
+
     if (strategyId === 'jupiter_lend_usdc') {
       const res = await fetchJsonWithTimeout<Array<Record<string, unknown>>>(
         JUPITER_LEND_EARN_TOKENS_URL,
@@ -306,10 +324,18 @@ export async function fetchLiveSavingsApy(
           symbol === 'JLUSDC' ||
           symbol === 'USDC'
         ) {
-          const rawRate = Number(item?.totalRate ?? item?.supplyRate ?? item?.apy ?? NaN);
+          const rawField = item?.totalRate ?? item?.supplyRate ?? item?.apy;
+          const rawRate = Number(rawField ?? NaN);
           if (Number.isFinite(rawRate) && rawRate > 0) {
-            // Jupiter Lend rates may be returned in bps (e.g. 740 -> 7.4%) or percentage (7.4) or decimal (0.074)
-            const pct = rawRate > 100 ? rawRate / 100 : rawRate < 1 ? rawRate * 100 : rawRate;
+            // Jupiter Lend rates may be returned as integer bps string ("371" -> 3.71%), bps number (740 -> 7.4%), pct (7.4), or decimal (0.074)
+            const isBpsStr = typeof rawField === 'string' && /^\d+$/.test(rawField.trim());
+            const pct = isBpsStr
+              ? rawRate / 100
+              : rawRate > 100
+              ? rawRate / 100
+              : rawRate < 1
+              ? rawRate * 100
+              : rawRate;
             if (pct > 0 && pct <= 50) return Number(pct.toFixed(2));
           }
         }
@@ -323,15 +349,18 @@ export async function fetchLiveSavingsApy(
       Math.min(timeoutMs, 2_500)
     );
     if (!res.ok || !Array.isArray(res.data)) return null;
-    for (const reserve of res.data) {
-      const tokenSym = String(reserve?.liquidityToken ?? reserve?.symbol ?? '').toUpperCase();
-      const mint = String(reserve?.liquidityTokenMint ?? '');
-      if (mint === SOLANA_USDC_MINT || tokenSym === 'USDC') {
-        const rawApy = Number(reserve?.supplyApy ?? reserve?.apy ?? NaN);
-        if (Number.isFinite(rawApy) && rawApy > 0) {
-          const pct = rawApy < 1 ? rawApy * 100 : rawApy;
-          if (pct > 0 && pct <= 50) return Number(pct.toFixed(2));
-        }
+    const usdcCandidates = res.data
+      .filter((reserve) => {
+        const tokenSym = String(reserve?.liquidityToken ?? reserve?.symbol ?? '').toUpperCase();
+        const mint = String(reserve?.liquidityTokenMint ?? '');
+        return mint === SOLANA_USDC_MINT || tokenSym === 'USDC';
+      })
+      .sort((a, b) => Number(b?.totalSupplyUsd ?? 0) - Number(a?.totalSupplyUsd ?? 0));
+    for (const reserve of usdcCandidates) {
+      const rawApy = Number(reserve?.supplyApy ?? reserve?.apy ?? NaN);
+      if (Number.isFinite(rawApy) && rawApy > 0) {
+        const pct = rawApy < 1 ? rawApy * 100 : rawApy;
+        if (pct > 0 && pct <= 50) return Number(pct.toFixed(2));
       }
     }
     return null;
@@ -353,14 +382,18 @@ export async function fetchSolanaYieldStrategiesWithLiveApy(opts?: {
 }): Promise<SolanaYieldStrategyWithApy[]> {
   const timeoutMs = opts?.timeoutMs ?? 2_500;
   const fetchLive = opts?.fetchLiveApy !== false;
-  const [jupLendLive, kaminoLive] = fetchLive
+  const [jupsolLive, jupLendLive, kaminoLive] = fetchLive
     ? await Promise.all([
+        fetchLiveSavingsApy('jupsol', timeoutMs).catch(() => null),
         fetchLiveSavingsApy('jupiter_lend_usdc', timeoutMs).catch(() => null),
         fetchLiveSavingsApy('kamino_usdc', timeoutMs).catch(() => null),
       ])
-    : [null, null];
+    : [null, null, null];
 
   return listSolanaYieldStrategies().map((meta) => {
+    if (meta.id === 'jupsol' && jupsolLive !== null) {
+      return { ...meta, estimatedApyPct: jupsolLive, apySource: 'live' as const };
+    }
     if (meta.id === 'jupiter_lend_usdc' && jupLendLive !== null) {
       return { ...meta, estimatedApyPct: jupLendLive, apySource: 'live' as const };
     }

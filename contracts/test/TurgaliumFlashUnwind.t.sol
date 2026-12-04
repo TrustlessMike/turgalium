@@ -10,6 +10,7 @@ import {
     IMorphoBlue,
     IERC20
 } from "../TurgaliumFlashUnwind.sol";
+import { DeployTurgaliumFlashUnwind } from "../script/DeployTurgaliumFlashUnwind.s.sol";
 
 // -----------------------------------------------------------------------------
 // Realistic Mocks for ALL 5 Lending Protocol Families + ALL 3 Flash Sources
@@ -1508,5 +1509,108 @@ contract TurgaliumFlashUnwindTest is TestBase {
         assertEq(IERC20(wmonRd.variableDebtTokenAddress).balanceOf(liveUser), 0);
         assertGt(surplus, 15_000e18, "0% Morpho flash fee preserved >15,000 WMON net surplus!");
         assertEq(IERC20(liveWmon).balanceOf(address(liveUnwind)), 0);
+    }
+}
+
+contract DeployTurgaliumFlashUnwindTest is TestBase {
+    DeployTurgaliumFlashUnwind internal script;
+
+    address internal constant DEPLOYER = 0x305b39ae991fb9a93356a14d2B6575dfe687A118;
+    address internal constant TARGET_OWNER = 0xb7b570Dc117b4946925bc39166418516FB011CbB;
+
+    function setUp() public {
+        script = new DeployTurgaliumFlashUnwind();
+    }
+
+    function test_Create2PredictionsMatchMonadAndHyperEvmDeterministically() public view {
+        address monadPred = script.computeCreate2Address(
+            DEPLOYER,
+            script.getChainPools(143),
+            script.getChainRouters(143),
+            script.DEFAULT_SALT()
+        );
+        assertEq(
+            monadPred,
+            0x1F76416972DbB2e49761d3148455537A0aa14975,
+            "Monad CREATE2 address must remain byte-for-byte deterministic"
+        );
+
+        address hyperPred = script.computeCreate2Address(
+            DEPLOYER,
+            script.getChainPools(999),
+            script.getChainRouters(999),
+            script.DEFAULT_SALT()
+        );
+        assertEq(
+            hyperPred,
+            0xC19cdcf09507A9db407D10ce7Cd2C209fBF9E07f,
+            "HyperEVM CREATE2 address must remain byte-for-byte deterministic"
+        );
+    }
+
+    function test_FilterDeployedStripsMissingBytecodeAndVerifyDeploymentEnforcesAllowlists() public {
+        MockERC20 mockPool = new MockERC20("Pool", "POOL", 18);
+        MockERC20 mockRouter = new MockERC20("Router", "RTR", 18);
+        MockERC20 mockMorpho = new MockERC20("Morpho", "MRP", 18);
+
+        address[] memory rawList = new address[](3);
+        rawList[0] = address(mockRouter);
+        rawList[1] = address(0x1111111111111111111111111111111111111111); // EOA / undeployed
+        rawList[2] = address(0);
+
+        address[] memory filtered = script.filterDeployed(rawList);
+        assertEq(filtered.length, 1);
+        assertEq(filtered[0], address(mockRouter));
+
+        address[] memory pools = new address[](1);
+        pools[0] = address(mockPool);
+        address[] memory routers = new address[](1);
+        routers[0] = address(mockRouter);
+        address[] memory morphos = new address[](1);
+        morphos[0] = address(mockMorpho);
+        address[] memory empty = new address[](0);
+
+        TurgaliumFlashUnwind deployed = new TurgaliumFlashUnwind(address(this), pools, routers);
+        deployed.configureExtendedMarkets(empty, empty, empty, morphos, empty);
+        deployed.transferOwnership(TARGET_OWNER);
+
+        // Passes when all pools, routers, extended markets, and pendingOwner match
+        script.verifyDeployment(
+            deployed,
+            address(this),
+            TARGET_OWNER,
+            address(0),
+            pools,
+            routers,
+            empty,
+            empty,
+            empty,
+            morphos,
+            empty
+        );
+
+        // Fail-closed if paused
+        deployed.setPaused(true);
+        bool reverted = false;
+        try
+            script.verifyDeployment(
+                deployed,
+                address(this),
+                TARGET_OWNER,
+                address(0),
+                pools,
+                routers,
+                empty,
+                empty,
+                empty,
+                morphos,
+                empty
+            )
+        {
+            reverted = false;
+        } catch {
+            reverted = true;
+        }
+        assertTrue(reverted, "verifyDeployment must revert when contract is paused");
     }
 }

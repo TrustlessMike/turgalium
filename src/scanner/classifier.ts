@@ -453,7 +453,46 @@ function classifyAndBuildReport(params: {
     };
   });
 
-  // Build per-chain summaries
+  // Build per-chain summaries in O(assets + chains) single pass (avoids repeated filter/reduce passes)
+  const assetsByChain = new Map<EvmChainId, ScannedAsset[]>();
+  let totalGrossRaw = 0;
+  let totalDefiGrossRaw = 0;
+  let totalSingleGasRaw = 0;
+  let totalBatchedGasRaw = 0;
+  let totalSlippageRaw = 0;
+  let totalDefiCount = 0;
+  let totalLiquidCount = 0;
+  let totalBurnCount = 0;
+  let totalHoneypotCount = 0;
+  let totalGasNegativeCount = 0;
+
+  for (let i = 0; i < assets.length; i += 1) {
+    const a = assets[i];
+    const chainList = assetsByChain.get(a.chain as EvmChainId);
+    if (chainList) chainList.push(a);
+    else assetsByChain.set(a.chain as EvmChainId, [a]);
+
+    totalSingleGasRaw += a.estimatedGasUsd;
+    totalBatchedGasRaw += a.batchedGasUsd;
+    if (a.action === 'WITHDRAW_AND_BRIDGE') {
+      totalDefiCount += 1;
+      totalGrossRaw += a.grossUsd;
+      totalDefiGrossRaw += a.grossUsd;
+      totalSlippageRaw += a.estimatedSlippageUsd;
+    } else if (a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC') {
+      totalLiquidCount += 1;
+      totalGrossRaw += a.grossUsd;
+      totalSlippageRaw += a.estimatedSlippageUsd;
+    } else if (a.action === 'BURN_ZERO_LIQUIDITY') {
+      totalBurnCount += 1;
+    } else if (a.action === 'SKIP_HONEYPOT') {
+      totalHoneypotCount += 1;
+    } else if (a.action === 'SKIP_GAS_NEGATIVE') {
+      totalGasNegativeCount += 1;
+    }
+  }
+
+  const useEnvFlatFee = Boolean(process.env.TURGALIUM_FEE_BPS?.trim());
   const chains: ChainScanSummary[] = activeChainConfigs.map((c) => {
     const meta = chainMeta.get(c.id) ?? {
       rpcStatus: 'preset' as const,
@@ -462,19 +501,48 @@ function classifyAndBuildReport(params: {
       nativeBalance: 0,
       nativePriceUsd: 1680,
     };
-    const chainAssets = assets.filter((a) => a.chain === c.id);
-    const activeSweep = chainAssets.filter(
-      (a) =>
-        a.action === 'WITHDRAW_AND_BRIDGE' ||
-        a.action === 'SELL_AND_BRIDGE' ||
-        a.action === 'BRIDGE_DIRECT_USDC'
-    );
-    const grossUsd = round2(activeSweep.reduce((s, a) => s + a.grossUsd, 0));
-    const singleGas = round4(chainAssets.reduce((s, a) => s + a.estimatedGasUsd, 0));
-    const batchedGas = round4(chainAssets.reduce((s, a) => s + a.batchedGasUsd, 0));
-    const slippage = round2(activeSweep.reduce((s, a) => s + a.estimatedSlippageUsd, 0));
+    const chainAssets = assetsByChain.get(c.id) ?? [];
+    let activeSweepCount = 0;
+    let chainGrossRaw = 0;
+    let chainSingleGasRaw = 0;
+    let chainBatchedGasRaw = 0;
+    let chainSlippageRaw = 0;
+    let defiCount = 0;
+    let liquidCount = 0;
+    let burnCount = 0;
+    let skippedCount = 0;
+
+    for (let i = 0; i < chainAssets.length; i += 1) {
+      const a = chainAssets[i];
+      chainSingleGasRaw += a.estimatedGasUsd;
+      chainBatchedGasRaw += a.batchedGasUsd;
+      if (a.action === 'WITHDRAW_AND_BRIDGE') {
+        defiCount += 1;
+        activeSweepCount += 1;
+        chainGrossRaw += a.grossUsd;
+        chainSlippageRaw += a.estimatedSlippageUsd;
+      } else if (a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC') {
+        liquidCount += 1;
+        activeSweepCount += 1;
+        chainGrossRaw += a.grossUsd;
+        chainSlippageRaw += a.estimatedSlippageUsd;
+      } else if (a.action === 'BURN_ZERO_LIQUIDITY') {
+        burnCount += 1;
+      } else if (
+        a.action === 'SKIP_HONEYPOT' ||
+        a.action === 'SKIP_GAS_NEGATIVE' ||
+        a.action === 'SKIP_NEGATIVE_ROI' ||
+        a.action === 'SKIP_UNPRICED'
+      ) {
+        skippedCount += 1;
+      }
+    }
+
+    const grossUsd = round2(chainGrossRaw);
+    const singleGas = round4(chainSingleGasRaw);
+    const batchedGas = round4(chainBatchedGasRaw);
+    const slippage = round2(chainSlippageRaw);
     const chainFeeBase = Math.max(0, grossUsd - slippage);
-    const useEnvFlatFee = Boolean(process.env.TURGALIUM_FEE_BPS?.trim());
     const fee = useEnvFlatFee
       ? round2((chainFeeBase * PROTOCOL_FEE_BPS) / 10_000)
       : computePreservationFee(chainFeeBase).feeUsd;
@@ -492,45 +560,28 @@ function classifyAndBuildReport(params: {
       nativeSymbol: c.nativeSymbol,
       nativePriceUsd: round2(meta.nativePriceUsd),
       assetCount: chainAssets.length,
-      defiCount: chainAssets.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').length,
-      liquidCount: chainAssets.filter(
-        (a) => a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC'
-      ).length,
-      burnCount: chainAssets.filter((a) => a.action === 'BURN_ZERO_LIQUIDITY').length,
-      skippedCount: chainAssets.filter(
-        (a) =>
-          a.action === 'SKIP_HONEYPOT' ||
-          a.action === 'SKIP_GAS_NEGATIVE' ||
-          a.action === 'SKIP_NEGATIVE_ROI' ||
-          a.action === 'SKIP_UNPRICED'
-      ).length,
+      defiCount,
+      liquidCount,
+      burnCount,
+      skippedCount,
       grossUsd,
       netUsdcBridged,
       totalGasUsd: round2(batchedGas),
       gasSavedByBatchUsd: round2(Math.max(0, singleGas - batchedGas)),
       cctpAttestationSec: c.cctpAttestationSec,
       needsGasSponsorship:
-        activeSweep.length > 0 &&
+        activeSweepCount > 0 &&
         meta.nativeBalance * meta.nativePriceUsd < Math.max(0.25, batchedGas * 1.35),
     };
   });
 
-  const activeAll = assets.filter(
-    (a) =>
-      a.action === 'WITHDRAW_AND_BRIDGE' ||
-      a.action === 'SELL_AND_BRIDGE' ||
-      a.action === 'BRIDGE_DIRECT_USDC'
-  );
-  const grossUsd = round2(activeAll.reduce((s, a) => s + a.grossUsd, 0));
-  const defiGrossUsd = round2(
-    activeAll.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').reduce((s, a) => s + a.grossUsd, 0)
-  );
+  const grossUsd = round2(totalGrossRaw);
+  const defiGrossUsd = round2(totalDefiGrossRaw);
   const liquidGrossUsd = round2(grossUsd - defiGrossUsd);
-  const singleTxGasUsd = round2(assets.reduce((s, a) => s + a.estimatedGasUsd, 0));
-  const batchedGasUsd = round2(assets.reduce((s, a) => s + a.batchedGasUsd, 0));
+  const singleTxGasUsd = round2(totalSingleGasRaw);
+  const batchedGasUsd = round2(totalBatchedGasRaw);
   const gasSavedUsd = round2(Math.max(0, singleTxGasUsd - batchedGasUsd));
-  const estimatedSlippageUsd = round2(activeAll.reduce((s, a) => s + a.estimatedSlippageUsd, 0));
-  const useEnvFlatFee = Boolean(process.env.TURGALIUM_FEE_BPS?.trim());
+  const estimatedSlippageUsd = round2(totalSlippageRaw);
   const totalFeeBase = Math.max(0, grossUsd - estimatedSlippageUsd);
   const totalPreservation = useEnvFlatFee ? null : computePreservationFee(totalFeeBase);
   const protocolFeeUsd = totalPreservation
@@ -566,13 +617,11 @@ function classifyAndBuildReport(params: {
       netSolanaUsdc,
       solEquivalent: solPriceUsd > 0 ? round4(netSolanaUsdc / solPriceUsd) : 0,
       solPriceUsd: round2(solPriceUsd),
-      defiPositionCount: assets.filter((a) => a.action === 'WITHDRAW_AND_BRIDGE').length,
-      liquidDustCount: assets.filter(
-        (a) => a.action === 'SELL_AND_BRIDGE' || a.action === 'BRIDGE_DIRECT_USDC'
-      ).length,
-      burnCandidateCount: assets.filter((a) => a.action === 'BURN_ZERO_LIQUIDITY').length,
-      honeypotSkippedCount: assets.filter((a) => a.action === 'SKIP_HONEYPOT').length,
-      gasNegativeCount: assets.filter((a) => a.action === 'SKIP_GAS_NEGATIVE').length,
+      defiPositionCount: totalDefiCount,
+      liquidDustCount: totalLiquidCount,
+      burnCandidateCount: totalBurnCount,
+      honeypotSkippedCount: totalHoneypotCount,
+      gasNegativeCount: totalGasNegativeCount,
     },
     warnings,
   };
@@ -658,30 +707,120 @@ export async function scanLiveWallet(
   const prices = new Map(nativePriceStatus.prices);
   let priceHadError = nativePriceStatus.hadError;
 
-  // Phase 2: Price ONLY curated registry tokens that actually have non-zero onchain balance
+  // Phase 2: Fire held registry token pricing AND early Permit2 / Aave safety / ERC-4626 vault probes
+  // IN PARALLEL with per-chain enrichment (DexScreener, DeFi probing, Uni v3 NFTs, honeypot sims)
+  // instead of waiting for Phase 2 to finish before launching Wave-3 onchain probes!
   const heldRegistryLlamaKeys = new Set<string>();
+  const earlyPermit2ByChain = new Map<EvmChainId, string[]>();
+  const earlyPermit2CheckedByChain = new Map<EvmChainId, Set<string>>();
+  const earlyAavePoolKeys = new Map<string, { chain: EvmChainId; poolAddress?: string }>();
+  const earlyErc4626ByChain = new Map<
+    EvmChainId,
+    Array<{ address: string; rawBalance: bigint; decimals: number; underlyingDecimals: number }>
+  >();
+  const earlyErc4626CheckedKeys = new Set<string>();
+
   for (const out of chainOutputs) {
     if (!out.ok) continue;
-    for (const tok of TOKEN_REGISTRY_BY_CHAIN.get(out.chain.id) ?? []) {
+    const chainId = out.chain.id;
+    for (const tok of TOKEN_REGISTRY_BY_CHAIN.get(chainId) ?? []) {
       const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
-      if (rawBal && rawBal > 0n && tok.llamaKey && !prices.has(tok.llamaKey)) {
+      if (!rawBal || rawBal <= 0n) continue;
+      if (tok.llamaKey && !prices.has(tok.llamaKey)) {
         heldRegistryLlamaKeys.add(tok.llamaKey);
+      }
+      if (tok.address !== 'native' && tok.kind !== 'dead_token') {
+        const lowerAddr = tok.address.toLowerCase();
+        let checked = earlyPermit2CheckedByChain.get(chainId);
+        if (!checked) {
+          checked = new Set<string>();
+          earlyPermit2CheckedByChain.set(chainId, checked);
+        }
+        if (!checked.has(lowerAddr)) {
+          checked.add(lowerAddr);
+          const list = earlyPermit2ByChain.get(chainId) ?? [];
+          list.push(tok.address);
+          earlyPermit2ByChain.set(chainId, list);
+        }
+      }
+      if (tok.kind === 'defi_position') {
+        const pid = identifyProtocolExtractorId({
+          chain: chainId,
+          address: tok.address,
+          symbol: tok.symbol,
+          protocol: tok.protocol,
+          protocolAddress: tok.protocolAddress,
+        });
+        if (pid === 'aave_v3' || pid === 'aave_v2') {
+          const isV2 = pid === 'aave_v2';
+          const poolAddress =
+            tok.protocolAddress || (isV2 ? AAVE_V2_LENDING_POOLS[chainId] : EVM_CHAINS[chainId].aaveV3Pool);
+          const key = `${chainId}:${(poolAddress ?? '').toLowerCase()}`;
+          if (!earlyAavePoolKeys.has(key)) {
+            earlyAavePoolKeys.set(key, { chain: chainId, poolAddress });
+          }
+        } else if (pid === 'erc4626') {
+          const vaultAddr = tok.protocolAddress || tok.address;
+          const vKey = `${chainId}:${vaultAddr.toLowerCase()}`;
+          if (!earlyErc4626CheckedKeys.has(vKey)) {
+            earlyErc4626CheckedKeys.add(vKey);
+            const list = earlyErc4626ByChain.get(chainId) ?? [];
+            list.push({
+              address: vaultAddr,
+              rawBalance: rawBal,
+              decimals: tok.decimals,
+              underlyingDecimals: resolveUnderlyingDecimals({
+                chain: chainId,
+                underlyingAddress: tok.underlyingAddress,
+                fallbackDecimals: tok.decimals,
+              }),
+            });
+            earlyErc4626ByChain.set(chainId, list);
+          }
+        }
       }
     }
   }
-  if (heldRegistryLlamaKeys.size > 0) {
-    const tokenPriceStatus = await fetchLiveUsdPricesWithStatus(Array.from(heldRegistryLlamaKeys));
-    for (const [k, v] of tokenPriceStatus.prices.entries()) {
-      prices.set(k, v);
-    }
-    if (tokenPriceStatus.hadError) priceHadError = true;
-  }
 
-  if (priceHadError) {
-    warnings.push(
-      'DeFiLlama live price feed partially failed or timed out — using verified fallback prices and skipping unpriced assets safely.'
-    );
-  }
+  const earlyPermit2Promise =
+    earlyPermit2ByChain.size > 0
+      ? Promise.all(
+          Array.from(earlyPermit2ByChain.entries()).map(async ([chain, tokenAddresses]) => [
+            chain,
+            await detectPermit2Allowances({ chain, owner: cleanAddr, tokenAddresses }),
+          ] as const)
+        )
+      : Promise.resolve([] as Array<readonly [EvmChainId, Set<string>]>);
+
+  const earlyAavePromise =
+    earlyAavePoolKeys.size > 0
+      ? Promise.all(
+          Array.from(earlyAavePoolKeys.entries()).map(async ([key, { chain, poolAddress }]) => [
+            key,
+            await checkAaveV3AccountSafety(chain, cleanAddr, poolAddress),
+          ] as const)
+        )
+      : Promise.resolve([] as Array<readonly [string, Awaited<ReturnType<typeof checkAaveV3AccountSafety>>]>);
+
+  const earlyVaultPromise =
+    earlyErc4626ByChain.size > 0
+      ? Promise.all(
+          Array.from(earlyErc4626ByChain.entries()).map(async ([chain, vaults]) => [
+            chain,
+            await probeErc4626VaultStates({ chain, owner: cleanAddr, vaults }),
+          ] as const)
+        )
+      : Promise.resolve([] as Array<readonly [EvmChainId, Map<string, Erc4626VaultState>]>);
+
+  const tokenPricePromise =
+    heldRegistryLlamaKeys.size > 0
+      ? fetchLiveUsdPricesWithStatus(Array.from(heldRegistryLlamaKeys)).then((tokenPriceStatus) => {
+          for (const [k, v] of tokenPriceStatus.prices.entries()) {
+            prices.set(k, v);
+          }
+          if (tokenPriceStatus.hadError) priceHadError = true;
+        })
+      : Promise.resolve();
 
   const solPriceUsd = prices.get('coingecko:solana') ?? 70;
   const chainMeta = new Map<
@@ -751,11 +890,51 @@ export async function scanLiveWallet(
       }
 
       const chainTokens = TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [];
+      const heldChainTokens: Array<{ tok: TokenDescriptor; rawBal: bigint }> = [];
       const seenAddrs = new Set<string>();
       for (const tok of chainTokens) {
         const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
         if (!rawBal || rawBal === 0n) continue;
         seenAddrs.add(tok.address.toLowerCase());
+        heldChainTokens.push({ tok, rawBal });
+      }
+
+      // Skip Uniswap v3 / Aerodrome CL NFT RPC round-trip when Multicall3 already proved balanceOf === 0 across all managers
+      const hasNftPositions =
+        out.nftManagerCounts === undefined ||
+        Array.from(out.nftManagerCounts.values()).some((count) => count > 0n);
+      const nftPositionsPromise = hasNftPositions
+        ? discoverUniswapV3NftPositions(c.id, cleanAddr, 4).catch(() => [])
+        : Promise.resolve([]);
+
+      // Kick off DexScreener + expanded DeFi probing immediately while Phase 2 registry prices resolve in parallel
+      const discoveredChainTokens = discoveredByChain.get(c.id) ?? [];
+      const novelTokens =
+        discoveredChainTokens.length > 0
+          ? discoveredChainTokens.filter((dt) => !seenAddrs.has(dt.address.toLowerCase()))
+          : [];
+      const novelBalancesMap =
+        novelTokens.length > 0
+          ? new Map(novelTokens.map((dt) => [dt.address.toLowerCase(), dt.rawBalance]))
+          : null;
+      const novelEnrichPromise =
+        novelTokens.length > 0 && novelBalancesMap
+          ? Promise.all([
+              fetchDexLiquidityBatchWithStatus(
+                c.id,
+                novelTokens.map((dt) => dt.address)
+              ),
+              probeExpandedDefiContracts({
+                chain: c.id,
+                tokenAddresses: novelTokens.map((dt) => dt.address),
+                rawBalances: novelBalancesMap,
+              }),
+            ])
+          : null;
+
+      await tokenPricePromise;
+
+      for (const { tok, rawBal } of heldChainTokens) {
         const priceUsd = (tok.llamaKey ? prices.get(tok.llamaKey) : undefined) ?? 0;
         const pricingUnavailable = priceUsd <= 0;
         chainAssets.push({
@@ -777,31 +956,10 @@ export async function scanLiveWallet(
         });
       }
 
-      // Skip Uniswap v3 / Aerodrome CL NFT RPC round-trip when Multicall3 already proved balanceOf === 0 across all managers
-      const hasNftPositions =
-        out.nftManagerCounts === undefined ||
-        Array.from(out.nftManagerCounts.values()).some((count) => count > 0n);
-      const nftPositionsPromise = hasNftPositions
-        ? discoverUniswapV3NftPositions(c.id, cleanAddr, 4).catch(() => [])
-        : Promise.resolve([]);
-
       // Merge real discovered arbitrary ERC-20s with live DexScreener liquidity verification
       // and expanded DeFi protocol auto-probing (Aave v2/v3, ERC-4626, Compound v2/Venus/Benqi, Uni v2/Aero v2 LP)
-      const discoveredChainTokens = discoveredByChain.get(c.id) ?? [];
-      if (discoveredChainTokens.length > 0) {
-        const novelTokens = discoveredChainTokens.filter((dt) => !seenAddrs.has(dt.address.toLowerCase()));
-        const novelBalancesMap = new Map(novelTokens.map((dt) => [dt.address.toLowerCase(), dt.rawBalance]));
-        const [dexLiquidityResult, defiReceiptMap] = await Promise.all([
-          fetchDexLiquidityBatchWithStatus(
-            c.id,
-            novelTokens.map((dt) => dt.address)
-          ),
-          probeExpandedDefiContracts({
-            chain: c.id,
-            tokenAddresses: novelTokens.map((dt) => dt.address),
-            rawBalances: novelBalancesMap,
-          }),
-        ]);
+      if (novelEnrichPromise) {
+        const [dexLiquidityResult, defiReceiptMap] = await novelEnrichPromise;
         const dexLiquidityMap = dexLiquidityResult.liquidity;
         if (!dexLiquidityResult.ok && novelTokens.length > 0) {
           chainWarnings.push(
@@ -809,17 +967,53 @@ export async function scanLiveWallet(
           );
         }
 
-        // Fetch prices for any auto-detected DeFi underlying assets (ERC-4626 / Yearn v2 / Aave / Compound v2 / LP token0+token1)
+        // Pre-identify non-DeFi novel tokens needing eth_call honeypot simulation so burn-sims
+        // run IN PARALLEL with DeFi underlying price lookups (eliminating a serial RTT per chain).
+        const earlySimTargets: typeof novelTokens = [];
+        let earlyDeadCount = 0;
+        const earlySeen = new Set<string>(seenAddrs);
+        for (const dt of novelTokens) {
+          const addrLower = dt.address.toLowerCase();
+          if (earlySeen.has(addrLower)) continue;
+          earlySeen.add(addrLower);
+          if (defiReceiptMap.has(addrLower)) continue;
+          const dex = dexLiquidityMap.get(addrLower);
+          const verifiedLiq = dex?.liquidityUsd ?? 0;
+          const verifiedPrice = dex && dex.priceUsd > 0 ? dex.priceUsd : 0;
+          const isRegistry = isCuratedRegistryToken(c.id, dt.address);
+          const dexCheckedCleanly =
+            dexLiquidityResult.ok && dexLiquidityResult.queriedAddresses.has(addrLower);
+          if (verifiedLiq >= MIN_VERIFIED_DEX_LIQUIDITY_USD && verifiedPrice > 0) {
+            if (!isRegistry) earlySimTargets.push(dt);
+          } else if (!dexCheckedCleanly || isRegistry || verifiedLiq >= MIN_VERIFIED_DEX_LIQUIDITY_USD) {
+            // SKIP_UNPRICED — never simulated or burned
+          } else if (earlyDeadCount < 6) {
+            earlyDeadCount += 1;
+            earlySimTargets.push(dt);
+          }
+        }
+
+        // Fetch prices for any auto-detected DeFi underlying assets IN PARALLEL with eth_call honeypot sims
         const defiUnderlyings = Array.from(defiReceiptMap.values()).flatMap((d) =>
           d.secondaryUnderlyingAddress ? [d.underlyingAddress, d.secondaryUnderlyingAddress] : [d.underlyingAddress]
         );
         const llamaChainSlug = DEFILLAMA_CHAIN_SLUGS[c.id] ?? c.id;
-        const [underlyingDexMap, underlyingLlamaMap] = defiUnderlyings.length
-          ? await Promise.all([
-              fetchDexLiquidityBatch(c.id, defiUnderlyings),
-              fetchLiveUsdPrices(defiUnderlyings.map((u) => `${llamaChainSlug}:${u}`)),
-            ])
-          : [new Map(), new Map<string, number>()];
+        const [underlyingDexMap, underlyingLlamaMap, earlySimByAddr] = await Promise.all([
+          defiUnderlyings.length ? fetchDexLiquidityBatch(c.id, defiUnderlyings) : Promise.resolve(new Map()),
+          defiUnderlyings.length
+            ? fetchLiveUsdPrices(defiUnderlyings.map((u) => `${llamaChainSlug}:${u}`))
+            : Promise.resolve(new Map<string, number>()),
+          earlySimTargets.length > 0
+            ? simulateBurnTransfersBatchOnchain({
+                chain: c.id,
+                walletAddress: cleanAddr,
+                targets: earlySimTargets.map((dt) => ({
+                  tokenAddress: dt.address,
+                  rawAmount: dt.rawBalance,
+                })),
+              })
+            : Promise.resolve(new Map<string, { safeToBurn: boolean; reason: string }>()),
+        ]);
 
         const liquidCandidates: Array<{
           dt: (typeof novelTokens)[number];
@@ -993,23 +1187,26 @@ export async function scanLiveWallet(
         }
 
         // HIGH-07: Live onchain eth_call transfer/honeypot verification across ALL novel discovered ERC-20s
-        // (both >= $2,500 LP liquid candidates AND < $2,500 LP / zero-liquidity candidates)
-        // so transfer-locked phishing tokens with >= $2,500 locked LP are caught as SKIP_HONEYPOT!
+        // Reuse the parallel early simulation results and only simulate any remaining fallthrough targets.
         const simTargets = [
           ...liquidCandidates.filter((item) => !item.isRegistry).map((item) => item.dt),
           ...extraDead,
         ];
-        const simByAddr =
-          simTargets.length > 0
-            ? await simulateBurnTransfersBatchOnchain({
-                chain: c.id,
-                walletAddress: cleanAddr,
-                targets: simTargets.map((dt) => ({
-                  tokenAddress: dt.address,
-                  rawAmount: dt.rawBalance,
-                })),
-              })
-            : new Map<string, { safeToBurn: boolean; reason: string }>();
+        const remainingSimTargets = simTargets.filter((dt) => !earlySimByAddr.has(dt.address.toLowerCase()));
+        const simByAddr = new Map(earlySimByAddr);
+        if (remainingSimTargets.length > 0) {
+          const extraSims = await simulateBurnTransfersBatchOnchain({
+            chain: c.id,
+            walletAddress: cleanAddr,
+            targets: remainingSimTargets.map((dt) => ({
+              tokenAddress: dt.address,
+              rawAmount: dt.rawBalance,
+            })),
+          });
+          for (const [k, v] of extraSims.entries()) {
+            simByAddr.set(k, v);
+          }
+        }
 
         for (const item of liquidCandidates) {
           const sim = simByAddr.get(item.dt.address.toLowerCase());
@@ -1102,6 +1299,13 @@ export async function scanLiveWallet(
       return { chainAssets, chainWarnings };
     })
   );
+
+  await tokenPricePromise;
+  if (priceHadError) {
+    warnings.push(
+      'DeFiLlama live price feed partially failed or timed out — using verified fallback prices and skipping unpriced assets safely.'
+    );
+  }
 
   const rawAssets: RawAssetSeed[] = [];
   for (const res of perChainResults) {
@@ -1228,9 +1432,12 @@ export async function scanLiveWallet(
   const erc20ByChain = new Map<EvmChainId, string[]>();
   for (const a of rawAssets) {
     if (a.kind === 'defi_position' && identifyProtocolExtractorId(a) === 'erc4626') {
-      const list = erc4626ByChain.get(a.chain) ?? [];
-      list.push(a);
-      erc4626ByChain.set(a.chain, list);
+      const vKey = `${a.chain}:${(a.protocolAddress || a.address).toLowerCase()}`;
+      if (!earlyErc4626CheckedKeys.has(vKey)) {
+        const list = erc4626ByChain.get(a.chain) ?? [];
+        list.push(a);
+        erc4626ByChain.set(a.chain, list);
+      }
     }
     const aavePid = a.kind === 'defi_position' ? identifyProtocolExtractorId(a) : null;
     if (aavePid === 'aave_v3' || aavePid === 'aave_v2') {
@@ -1238,16 +1445,31 @@ export async function scanLiveWallet(
       const poolAddress =
         a.protocolAddress || (isV2 ? AAVE_V2_LENDING_POOLS[a.chain] : EVM_CHAINS[a.chain].aaveV3Pool);
       const key = `${a.chain}:${(poolAddress ?? '').toLowerCase()}`;
-      aavePoolKeys.set(key, { chain: a.chain, poolAddress });
+      if (!earlyAavePoolKeys.has(key)) {
+        aavePoolKeys.set(key, { chain: a.chain, poolAddress });
+      }
     }
     if (a.address !== 'native' && a.kind !== 'dead_token' && !a.honeypot) {
-      const list = erc20ByChain.get(a.chain) ?? [];
-      list.push(a.address);
-      erc20ByChain.set(a.chain, list);
+      const checked = earlyPermit2CheckedByChain.get(a.chain);
+      if (!checked || !checked.has(a.address.toLowerCase())) {
+        const list = erc20ByChain.get(a.chain) ?? [];
+        list.push(a.address);
+        erc20ByChain.set(a.chain, list);
+      }
     }
   }
 
-  const [vaultResults, aaveChecks, permit2Checks] = await Promise.all([
+  const [
+    earlyVaultResults,
+    earlyAaveChecks,
+    earlyPermit2Checks,
+    extraVaultResults,
+    extraAaveChecks,
+    extraPermit2Checks,
+  ] = await Promise.all([
+    earlyVaultPromise,
+    earlyAavePromise,
+    earlyPermit2Promise,
     erc4626ByChain.size > 0
       ? Promise.all(
           Array.from(erc4626ByChain.entries()).map(async ([chain, seeds]) => {
@@ -1278,20 +1500,30 @@ export async function scanLiveWallet(
           ] as const)
         )
       : Promise.resolve([]),
-    Promise.all(
-      Array.from(erc20ByChain.entries()).map(async ([chain, tokenAddresses]) => {
-        const approved = await detectPermit2Allowances({
-          chain,
-          owner: cleanAddr,
-          tokenAddresses,
-        });
-        return [chain, approved] as const;
-      })
-    ),
+    erc20ByChain.size > 0
+      ? Promise.all(
+          Array.from(erc20ByChain.entries()).map(async ([chain, tokenAddresses]) => {
+            const approved = await detectPermit2Allowances({
+              chain,
+              owner: cleanAddr,
+              tokenAddresses,
+            });
+            return [chain, approved] as const;
+          })
+        )
+      : Promise.resolve([]),
   ]);
 
-  if (vaultResults.length > 0) {
-    const vaultMapByChain = new Map(vaultResults);
+  const vaultMapByChain = new Map<EvmChainId, Map<string, Erc4626VaultState>>();
+  for (const [chain, map] of [...earlyVaultResults, ...extraVaultResults]) {
+    let target = vaultMapByChain.get(chain);
+    if (!target) {
+      target = new Map<string, Erc4626VaultState>();
+      vaultMapByChain.set(chain, target);
+    }
+    for (const [k, v] of map.entries()) target.set(k, v);
+  }
+  if (vaultMapByChain.size > 0) {
     for (const a of rawAssets) {
       if (a.kind !== 'defi_position' || identifyProtocolExtractorId(a) !== 'erc4626') continue;
       const vState = vaultMapByChain.get(a.chain)?.get((a.protocolAddress || a.address).toLowerCase());
@@ -1320,6 +1552,7 @@ export async function scanLiveWallet(
       }
     }
   }
+  const aaveChecks = [...earlyAaveChecks, ...extraAaveChecks];
   if (aaveChecks.length > 0) {
     const aaveMap = new Map(aaveChecks);
     for (const a of rawAssets) {
@@ -1340,7 +1573,15 @@ export async function scanLiveWallet(
       }
     }
   }
-  const permit2Map = new Map(permit2Checks);
+  const permit2Map = new Map<EvmChainId, Set<string>>();
+  for (const [chain, approvedSet] of [...earlyPermit2Checks, ...extraPermit2Checks]) {
+    let target = permit2Map.get(chain);
+    if (!target) {
+      target = new Set<string>();
+      permit2Map.set(chain, target);
+    }
+    for (const addr of approvedSet) target.add(addr);
+  }
   for (const a of rawAssets) {
     if (a.address !== 'native') {
       a.permit2Approved = permit2Map.get(a.chain)?.has(a.address.toLowerCase()) ?? false;

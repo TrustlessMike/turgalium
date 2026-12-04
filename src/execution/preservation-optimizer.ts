@@ -909,6 +909,35 @@ export async function evaluatePreservationPlan(
   const ataRentUsdOnce =
     options.hasSolanaUsdcAta === false ? r2(SOLANA_ATA_RENT_SOL * solPrice) : 0;
 
+  // Start live unlock-queue queries AT t=0 in parallel with live Ethereum L1 gas fetch!
+  const liveUnlockQueuesPromise: Promise<LiveUnlockScheduleItem[]> =
+    options.fetchLiveUnlockQueues || options.liveUnlockReaderOptions
+      ? (async () => {
+          const { evmAddresses, cosmosAddresses } = extractScanWalletAddresses(scanReport);
+          if (evmAddresses.length === 0 && cosmosAddresses.length === 0) return [];
+          const ethChainSummary = scanReport.chains.find((c) => c.chain === 'ethereum');
+          const ethPriceUsd =
+            options.liveUnlockReaderOptions?.ethPriceUsd ??
+            (ethChainSummary && Number.isFinite(ethChainSummary.nativePriceUsd) && ethChainSummary.nativePriceUsd > 0
+              ? ethChainSummary.nativePriceUsd
+              : DEFAULT_NATIVE_PRICE_USD.ethereum);
+          try {
+            const liveQueues = await readLiveUnlockQueues({
+              ...options.liveUnlockReaderOptions,
+              evmAddresses,
+              cosmosAddresses,
+              nowMs,
+              timeoutMs: options.liveUnlockReaderOptions?.timeoutMs ?? options.rpcTimeoutMs,
+              ethPriceUsd,
+            });
+            return liveQueues.items;
+          } catch {
+            // Fail-safe: live unlock-queue read failures never abort preservation planning
+            return [];
+          }
+        })()
+      : Promise.resolve([]);
+
   // Resolve live Ethereum L1 gas (injectable override -> fetcher -> live RPC if enabled -> scan snapshot)
   const liveGasMap: Partial<Record<AnyChainId, number>> = {
     ...(options.liveGasGweiByChain ?? {}),
@@ -1267,31 +1296,10 @@ export async function evaluatePreservationPlan(
       .reduce((s, g) => s + g.estimatedWaitSavingsUsd, 0)
   );
 
-  const mergedLiveUnlockItems: UnlockScheduleItem[] = [...(options.liveUnlockItems ?? [])];
-  if (options.fetchLiveUnlockQueues || options.liveUnlockReaderOptions) {
-    const { evmAddresses, cosmosAddresses } = extractScanWalletAddresses(scanReport);
-    if (evmAddresses.length > 0 || cosmosAddresses.length > 0) {
-      const ethChainSummary = scanReport.chains.find((c) => c.chain === 'ethereum');
-      const ethPriceUsd =
-        options.liveUnlockReaderOptions?.ethPriceUsd ??
-        (ethChainSummary && Number.isFinite(ethChainSummary.nativePriceUsd) && ethChainSummary.nativePriceUsd > 0
-          ? ethChainSummary.nativePriceUsd
-          : DEFAULT_NATIVE_PRICE_USD.ethereum);
-      try {
-        const liveQueues = await readLiveUnlockQueues({
-          ...options.liveUnlockReaderOptions,
-          evmAddresses,
-          cosmosAddresses,
-          nowMs,
-          timeoutMs: options.liveUnlockReaderOptions?.timeoutMs ?? options.rpcTimeoutMs,
-          ethPriceUsd,
-        });
-        mergedLiveUnlockItems.push(...liveQueues.items);
-      } catch {
-        // Fail-safe: live unlock-queue read failures never abort preservation planning
-      }
-    }
-  }
+  const mergedLiveUnlockItems: UnlockScheduleItem[] = [
+    ...(options.liveUnlockItems ?? []),
+    ...(await liveUnlockQueuesPromise),
+  ];
 
   const unlockSchedule = buildUnlockSchedule(
     scanReport,

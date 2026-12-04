@@ -34,6 +34,9 @@ contract DeployTurgaliumFlashUnwind {
     IVmFlashScript private constant vm =
         IVmFlashScript(address(uint160(uint256(keccak256("hevm cheat code")))));
 
+    address public constant DETERMINISTIC_CREATE2_DEPLOYER =
+        0x4e59b44847b379578588920cA78FbF26c0B4956C;
+
     bytes32 public constant DEFAULT_SALT = keccak256("TURGALIUM_FLASH_UNWIND_V2_UNIVERSAL");
 
     address public constant KYBERSWAP_ROUTER_V2 = 0x6131B5fae19EA4f9D964eAc0408E4408b66337b5;
@@ -41,6 +44,8 @@ contract DeployTurgaliumFlashUnwind {
     address public constant LIFI_DIAMOND_MONAD = 0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37;
     address public constant OPENOCEAN_EXCHANGE = 0x6352a56caadC4F1E25CD6c75970Fa768A3304e64;
     address public constant BALANCER_V2_VAULT = 0xBA12222222228d8Ba445958a75a0704d566BF2C8;
+
+    error FlashUnwindVerificationFailed(string check);
 
     function getChainPools(uint256 chainId) public pure returns (address[] memory pools) {
         if (chainId == 143) {
@@ -230,6 +235,120 @@ contract DeployTurgaliumFlashUnwind {
         }
     }
 
+    function filterDeployed(address[] memory addrs) public view returns (address[] memory out) {
+        uint256 count = 0;
+        for (uint256 i = 0; i < addrs.length; i++) {
+            if (addrs[i] != address(0) && addrs[i].code.length > 0) {
+                count++;
+            }
+        }
+        out = new address[](count);
+        uint256 idx = 0;
+        for (uint256 i = 0; i < addrs.length; i++) {
+            if (addrs[i] != address(0) && addrs[i].code.length > 0) {
+                out[idx++] = addrs[i];
+            }
+        }
+    }
+
+    function computeCreate2Address(
+        address deployerAddr,
+        address[] memory pools,
+        address[] memory routers,
+        bytes32 salt
+    ) public pure returns (address) {
+        bytes memory initCode = abi.encodePacked(
+            type(TurgaliumFlashUnwind).creationCode,
+            abi.encode(deployerAddr, pools, routers)
+        );
+        return address(
+            uint160(
+                uint256(
+                    keccak256(
+                        abi.encodePacked(
+                            bytes1(0xff),
+                            DETERMINISTIC_CREATE2_DEPLOYER,
+                            salt,
+                            keccak256(initCode)
+                        )
+                    )
+                )
+            )
+        );
+    }
+
+    function _allFlagsSet(
+        TurgaliumFlashUnwind deployed,
+        address[] memory targets,
+        uint8 flag
+    ) internal view returns (bool) {
+        for (uint256 i = 0; i < targets.length; i++) {
+            if ((deployed.protocolFlags(targets[i]) & flag) == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function verifyDeployment(
+        TurgaliumFlashUnwind deployed,
+        address deployerAddr,
+        address ownerAddr,
+        address relayerAddr,
+        address[] memory pools,
+        address[] memory routers,
+        address[] memory aaveV2,
+        address[] memory compV3,
+        address[] memory compV2,
+        address[] memory morpho,
+        address[] memory balancer
+    ) public view {
+        if (address(deployed) == address(0) || address(deployed).code.length == 0) {
+            revert FlashUnwindVerificationFailed("missing bytecode");
+        }
+        if (deployed.paused()) {
+            revert FlashUnwindVerificationFailed("unexpectedly paused");
+        }
+        for (uint256 i = 0; i < pools.length; i++) {
+            if (!deployed.allowedPools(pools[i])) {
+                revert FlashUnwindVerificationFailed("pool not allowlisted");
+            }
+        }
+        for (uint256 i = 0; i < routers.length; i++) {
+            if (!deployed.allowedSwapRouters(routers[i])) {
+                revert FlashUnwindVerificationFailed("router not allowlisted");
+            }
+        }
+        if (!_allFlagsSet(deployed, aaveV2, deployed.FLAG_AAVE_V2())) {
+            revert FlashUnwindVerificationFailed("aaveV2 market not allowlisted");
+        }
+        if (!_allFlagsSet(deployed, compV3, deployed.FLAG_COMPOUND_V3())) {
+            revert FlashUnwindVerificationFailed("compoundV3 market not allowlisted");
+        }
+        if (!_allFlagsSet(deployed, compV2, deployed.FLAG_COMPOUND_V2())) {
+            revert FlashUnwindVerificationFailed("compoundV2 market not allowlisted");
+        }
+        if (!_allFlagsSet(deployed, morpho, deployed.FLAG_MORPHO_BLUE())) {
+            revert FlashUnwindVerificationFailed("morpho market not allowlisted");
+        }
+        if (!_allFlagsSet(deployed, balancer, deployed.FLAG_BALANCER_V2())) {
+            revert FlashUnwindVerificationFailed("balancer vault not allowlisted");
+        }
+        if (relayerAddr != address(0) && !deployed.allowedRelayers(relayerAddr)) {
+            revert FlashUnwindVerificationFailed("relayer not allowlisted");
+        }
+        if (ownerAddr == deployerAddr) {
+            if (deployed.owner() != ownerAddr) {
+                revert FlashUnwindVerificationFailed("owner mismatch");
+            }
+        } else {
+            bool ownerOk = deployed.owner() == ownerAddr || deployed.pendingOwner() == ownerAddr;
+            if (!ownerOk) {
+                revert FlashUnwindVerificationFailed("pendingOwner handoff mismatch");
+            }
+        }
+    }
+
     function run() external returns (TurgaliumFlashUnwind deployed) {
         uint256 pk = vm.envOr("TURGALIUM_DEPLOYER_PRIVATE_KEY", uint256(0));
         address deployerAddr = pk != 0 ? vm.addr(pk) : msg.sender;
@@ -237,15 +356,22 @@ contract DeployTurgaliumFlashUnwind {
         address relayerAddr = vm.envOr("TURGALIUM_RELAYER", address(0));
         bytes32 salt = vm.envOr("TURGALIUM_FLASH_UNWIND_SALT", DEFAULT_SALT);
 
-        address[] memory pools = getChainPools(block.chainid);
-        address[] memory routers = getChainRouters(block.chainid);
+        address[] memory pools = filterDeployed(getChainPools(block.chainid));
+        address[] memory routers = filterDeployed(getChainRouters(block.chainid));
         (
-            address[] memory aaveV2,
-            address[] memory compV3,
-            address[] memory compV2,
-            address[] memory morpho,
-            address[] memory balancer
+            address[] memory rawAaveV2,
+            address[] memory rawCompV3,
+            address[] memory rawCompV2,
+            address[] memory rawMorpho,
+            address[] memory rawBalancer
         ) = getExtendedMarkets(block.chainid);
+        address[] memory aaveV2 = filterDeployed(rawAaveV2);
+        address[] memory compV3 = filterDeployed(rawCompV3);
+        address[] memory compV2 = filterDeployed(rawCompV2);
+        address[] memory morpho = filterDeployed(rawMorpho);
+        address[] memory balancer = filterDeployed(rawBalancer);
+
+        address predicted = computeCreate2Address(deployerAddr, pools, routers, salt);
 
         if (pk != 0) {
             vm.startBroadcast(pk);
@@ -253,28 +379,56 @@ contract DeployTurgaliumFlashUnwind {
             vm.startBroadcast();
         }
 
-        // Deploy with deployer as temporary owner so we can atomically call configureExtendedMarkets,
-        // then transfer ownership via 2-step handoff (or keep owner == deployer if identical).
-        deployed = new TurgaliumFlashUnwind{ salt: salt }(deployerAddr, pools, routers);
-
-        if (
-            aaveV2.length > 0 ||
-            compV3.length > 0 ||
-            compV2.length > 0 ||
-            morpho.length > 0 ||
-            balancer.length > 0
-        ) {
-            deployed.configureExtendedMarkets(aaveV2, compV3, compV2, morpho, balancer);
+        // Idempotent CREATE2 deployment: reuse existing contract if already deployed at predicted address.
+        if (predicted.code.length > 0) {
+            deployed = TurgaliumFlashUnwind(predicted);
+        } else {
+            // Deploy with deployer as temporary owner so we can atomically call configureExtendedMarkets,
+            // then transfer ownership via 2-step handoff (or keep owner == deployer if identical).
+            deployed = new TurgaliumFlashUnwind{ salt: salt }(deployerAddr, pools, routers);
         }
 
-        if (relayerAddr != address(0)) {
-            deployed.setAllowedRelayer(relayerAddr, true);
-        }
+        if (deployed.owner() == deployerAddr) {
+            bool needsExtended =
+                !_allFlagsSet(deployed, aaveV2, deployed.FLAG_AAVE_V2()) ||
+                !_allFlagsSet(deployed, compV3, deployed.FLAG_COMPOUND_V3()) ||
+                !_allFlagsSet(deployed, compV2, deployed.FLAG_COMPOUND_V2()) ||
+                !_allFlagsSet(deployed, morpho, deployed.FLAG_MORPHO_BLUE()) ||
+                !_allFlagsSet(deployed, balancer, deployed.FLAG_BALANCER_V2());
+            if (
+                needsExtended &&
+                (aaveV2.length > 0 ||
+                    compV3.length > 0 ||
+                    compV2.length > 0 ||
+                    morpho.length > 0 ||
+                    balancer.length > 0)
+            ) {
+                deployed.configureExtendedMarkets(aaveV2, compV3, compV2, morpho, balancer);
+            }
 
-        if (ownerAddr != deployerAddr) {
-            deployed.transferOwnership(ownerAddr);
+            if (relayerAddr != address(0) && !deployed.allowedRelayers(relayerAddr)) {
+                deployed.setAllowedRelayer(relayerAddr, true);
+            }
+
+            if (ownerAddr != deployerAddr && deployed.pendingOwner() != ownerAddr) {
+                deployed.transferOwnership(ownerAddr);
+            }
         }
 
         vm.stopBroadcast();
+
+        verifyDeployment(
+            deployed,
+            deployerAddr,
+            ownerAddr,
+            relayerAddr,
+            pools,
+            routers,
+            aaveV2,
+            compV3,
+            compV2,
+            morpho,
+            balancer
+        );
     }
 }

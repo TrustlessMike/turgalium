@@ -4,7 +4,7 @@ import type { EvmChainId } from '../scanner/types.js';
 import { evmJsonRpcCall, formatUnits } from '../scanner/rpc.js';
 import { FALLBACK_PRICES, fetchLiveUsdPrices } from '../scanner/prices.js';
 import { fetchLatestSolanaBlockhash } from '../bridge/solana-claim.js';
-import { fetchWithTimeout } from '../lib/http.js';
+import { defaultFetch, fetchWithTimeout } from '../lib/http.js';
 import {
   CANONICAL_RELAY_EVM_TARGETS,
   validateRouterCallTarget,
@@ -402,7 +402,7 @@ export async function buildGasRefuelQuote(
   const amountInUi = round6(amountUsd / fromPriceUsd);
   const amountInUnits = BigInt(Math.max(1, Math.floor(amountInUi * 10 ** fromDecimals)));
 
-  const fetcher = params.fetcher ?? globalThis.fetch.bind(globalThis);
+  const fetcher = params.fetcher ?? defaultFetch;
   const timeoutMs = params.timeoutMs ?? 6_500;
   // Fetch Solana recentBlockhash in parallel with Relay quote to eliminate a serial RPC round-trip
   const solanaBlockhashPromise = isSolanaSource

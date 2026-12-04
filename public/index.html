@@ -26,7 +26,7 @@
         rel="stylesheet"
       />
     </noscript>
-    <link rel="stylesheet" href="/styles.css?v=19" />
+    <link rel="stylesheet" href="/styles.css?v=20" />
   </head>
   <body>
     <!-- =============================================================== -->
@@ -300,8 +300,11 @@
 
           <!-- 2-Column Workspace (Sweep Card FIRST on Mobile <= 960px) -->
           <div class="sweep-workspace">
-            <!-- LEFT COLUMN: DeFi Quick-Unwind + Chain Filters + Bounded Selectable Asset List -->
+            <!-- LEFT COLUMN: Live Solana Position Monitor + DeFi Quick-Unwind + Chain Filters + Bounded Selectable Asset List -->
             <div class="sweep-left">
+              <!-- Live Solana Position Monitor (Auto-visible whenever a Solana wallet or destination is active) -->
+              <section class="card sol-monitor-card hidden" id="solanaPositionMonitor" aria-label="Solana Position Monitor" aria-live="polite"></section>
+
               <!-- DeFi Positions Quick-Unwind Panel -->
               <section class="card defi-unwind-panel hidden" id="defiUnwindPanel" aria-label="DeFi Positions Quick-Unwind">
                 <div class="defi-unwind-head">
@@ -1272,6 +1275,6 @@
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=24"></script>
+    <script type="module" src="/app.js?v=25"></script>
   </body>
 </html>

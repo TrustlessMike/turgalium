@@ -14,6 +14,7 @@ Verifies Desktop (1440x900), Tablet (900x800), and Mobile (390x844) across all 5
      POST /api/solana/overview), 1-Click Sweep UX flow, 100% principal-safe Earn on Solana,
      and strict regression checks that zero gambling / prediction-market UI or endpoints exist.
 """
+import datetime
 import json
 import os
 import subprocess
@@ -156,6 +157,387 @@ def make_sol_overview_route(hits=None):
             status=200,
             content_type="application/json",
             body=json.dumps(make_solana_overview_payload(addr, dust_out)),
+        )
+
+    return _route
+
+
+def make_solana_positions_payload(address=SOL_PUBKEY, degraded=False):
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    if degraded:
+        return {
+            "monitorVersion": "turgalium-solana-position-monitor-v1",
+            "address": address,
+            "protocolFeeBps": 0,
+            "fetchedAt": now_iso,
+            "slot": 318421009,
+            "durationMs": 42,
+            "rpcEndpointRedacted": "mainnet-beta.solana.com",
+            "cacheHit": False,
+            "cacheAgeMs": 0,
+            "cacheTtlMs": 15000,
+            "isLiveOnChain": True,
+            "rpcUnavailable": False,
+            "degradedSources": [
+                "jupiter_apy",
+                'kamino_apy<img src=x onerror="window.__xssMon=true">',
+            ],
+            "summary": {
+                "totalUsd": 920.50,
+                "liquidUsd": 420.50,
+                "stakedYieldUsd": 500.00,
+                "defiUsd": 0,
+                "yieldingUsd": 500.00,
+                "dustUsd": 0,
+                "totalDebtUsd": 0,
+                "solBalance": 1.25,
+                "usdcBalance": 420.50,
+                "hasUsdcAta": True,
+                "solPriceUsd": 160.0,
+                "reclaimableRentLamports": 0,
+                "reclaimableRentSol": 0,
+                "reclaimableRentUsd": 0,
+                "emptyTokenAccountsCount": 0,
+                "dustTokenAccountsCount": 0,
+                "totalPositionsCount": 2,
+                "yieldingPositionsCount": 1,
+                "weightedAvgApyPct": None,
+                "projectedDailyYieldUsd": 0,
+                "projectedMonthlyYieldUsd": 0,
+                "projectedAnnualYieldUsd": 0,
+            },
+            "positions": [
+                {
+                    "id": "pos-degraded-xss",
+                    "mint": "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v",
+                    "tokenAccount": "9xPosAcct11111111111111111111111111111111111",
+                    "programKind": "spl-token",
+                    "symbol": 'JupSOL<img src=x onerror="window.__xssMon=true">',
+                    "name": "Jupiter Staked SOL",
+                    "protocol": "<script>window.__xssMon=true</script>Jupiter / Sanctum",
+                    "protocolId": "jupiter_sanctum",
+                    "logoKey": "jupsol",
+                    "category": "liquid_staking",
+                    "categoryLabel": "Liquid Staking",
+                    "balanceUi": 3.125,
+                    "balanceRaw": "3125000000",
+                    "decimals": 9,
+                    "priceUsd": 160.0,
+                    "priceSource": "jupiter",
+                    "usdValue": 500.0,
+                    "solExchangeRate": 1.09,
+                    "solValue": 3.406,
+                    "apyPct": None,
+                    "apySource": "unavailable",
+                    "projectedDailyYieldUsd": None,
+                    "projectedMonthlyYieldUsd": None,
+                    "projectedAnnualYieldUsd": None,
+                    "isDust": False,
+                    "isProtected": True,
+                    "frozen": False,
+                    "riskTier": "low",
+                    "healthStatus": "none",
+                    "healthFactor": None,
+                    "ltvPct": None,
+                    "debtUsd": None,
+                    "appUrl": "javascript:alert(1)",
+                    "suggestedAction": {
+                        "type": "view_protocol",
+                        "label": "Open Vault",
+                        "appUrl": "javascript:window.__xssMon=true",
+                    },
+                },
+                {
+                    "id": "pos-usdc-degraded",
+                    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "tokenAccount": "9xPosUsdc11111111111111111111111111111111111",
+                    "programKind": "spl-token",
+                    "symbol": "USDC",
+                    "name": "USD Coin",
+                    "protocol": "Solana SPL",
+                    "protocolId": "spl",
+                    "logoKey": "usdc",
+                    "category": "stablecoin",
+                    "categoryLabel": "Liquid",
+                    "balanceUi": 420.5,
+                    "balanceRaw": "420500000",
+                    "decimals": 6,
+                    "priceUsd": 1.0,
+                    "priceSource": "jupiter",
+                    "usdValue": 420.5,
+                    "solExchangeRate": None,
+                    "solValue": None,
+                    "apyPct": None,
+                    "apySource": "none",
+                    "projectedDailyYieldUsd": None,
+                    "projectedMonthlyYieldUsd": None,
+                    "projectedAnnualYieldUsd": None,
+                    "isDust": False,
+                    "isProtected": True,
+                    "frozen": False,
+                    "riskTier": "low",
+                    "healthStatus": "none",
+                    "healthFactor": None,
+                    "ltvPct": None,
+                    "debtUsd": None,
+                    "appUrl": None,
+                    "suggestedAction": {"type": "park_usdc", "label": "Park Idle USDC"},
+                },
+            ],
+            "rentAccounts": {
+                "emptyCount": 0,
+                "dustCount": 0,
+                "reclaimableLamports": 0,
+                "reclaimableSol": 0,
+                "reclaimableUsd": 0,
+                "accounts": [],
+            },
+            "incomingTransfers": {
+                "pendingCount": 0,
+                "attestedCount": 0,
+                "settledCount": 0,
+                "failedCount": 0,
+                "totalPendingUsd": 0,
+                "items": [],
+            },
+            "recommendedActions": [],
+        }
+
+    return {
+        "monitorVersion": "turgalium-solana-position-monitor-v1",
+        "address": address,
+        "protocolFeeBps": 0,
+        "fetchedAt": now_iso,
+        "slot": 318421004,
+        "durationMs": 28,
+        "rpcEndpointRedacted": "mainnet-beta.solana.com",
+        "cacheHit": False,
+        "cacheAgeMs": 0,
+        "cacheTtlMs": 15000,
+        "isLiveOnChain": True,
+        "rpcUnavailable": False,
+        "degradedSources": [],
+        "summary": {
+            "totalUsd": 2840.50,
+            "liquidUsd": 920.50,
+            "stakedYieldUsd": 1360.00,
+            "defiUsd": 560.00,
+            "yieldingUsd": 1920.00,
+            "dustUsd": 1.45,
+            "totalDebtUsd": 0,
+            "solBalance": 3.125,
+            "usdcBalance": 420.50,
+            "hasUsdcAta": True,
+            "solPriceUsd": 160.0,
+            "reclaimableRentLamports": 6117840,
+            "reclaimableRentSol": 0.00611784,
+            "reclaimableRentUsd": 0.98,
+            "emptyTokenAccountsCount": 3,
+            "dustTokenAccountsCount": 1,
+            "totalPositionsCount": 4,
+            "yieldingPositionsCount": 2,
+            "weightedAvgApyPct": 7.49,
+            "projectedDailyYieldUsd": 0.39,
+            "projectedMonthlyYieldUsd": 11.99,
+            "projectedAnnualYieldUsd": 143.84,
+        },
+        "positions": [
+            {
+                "id": "pos-jupsol",
+                "mint": "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v",
+                "tokenAccount": "7jupSolAcct111111111111111111111111111111111",
+                "programKind": "spl-token",
+                "symbol": "JupSOL",
+                "name": "Jupiter Staked SOL",
+                "protocol": "Jupiter / Sanctum",
+                "protocolId": "jupiter_sanctum",
+                "logoKey": "jupsol",
+                "category": "liquid_staking",
+                "categoryLabel": "Liquid Staking",
+                "balanceUi": 8.5,
+                "balanceRaw": "8500000000",
+                "decimals": 9,
+                "priceUsd": 160.0,
+                "priceSource": "jupiter",
+                "usdValue": 1360.0,
+                "solExchangeRate": 1.09,
+                "solValue": 9.265,
+                "apyPct": 7.12,
+                "apySource": "sanctum",
+                "projectedDailyYieldUsd": 0.27,
+                "projectedMonthlyYieldUsd": 8.07,
+                "projectedAnnualYieldUsd": 96.83,
+                "isDust": False,
+                "isProtected": True,
+                "frozen": False,
+                "riskTier": "low",
+                "healthStatus": "none",
+                "healthFactor": None,
+                "ltvPct": None,
+                "debtUsd": None,
+                "appUrl": "https://jup.ag",
+                "suggestedAction": {"type": "view_protocol", "label": "Jupiter", "appUrl": "https://jup.ag"},
+            },
+            {
+                "id": "pos-jlusdc",
+                "mint": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D",
+                "tokenAccount": "7jlUsdcAcct111111111111111111111111111111111",
+                "programKind": "spl-token",
+                "symbol": "jlUSDC",
+                "name": "Jupiter Lend USDC",
+                "protocol": "Jupiter Lend",
+                "protocolId": "jupiter_lend",
+                "logoKey": "jupiter",
+                "category": "lending",
+                "categoryLabel": "Lending",
+                "balanceUi": 560.0,
+                "balanceRaw": "560000000",
+                "decimals": 6,
+                "priceUsd": 1.0,
+                "priceSource": "protocol",
+                "usdValue": 560.0,
+                "solExchangeRate": None,
+                "solValue": None,
+                "apyPct": 8.40,
+                "apySource": "jupiter",
+                "projectedDailyYieldUsd": 0.13,
+                "projectedMonthlyYieldUsd": 3.92,
+                "projectedAnnualYieldUsd": 47.04,
+                "isDust": False,
+                "isProtected": True,
+                "frozen": False,
+                "riskTier": "low",
+                "healthStatus": "healthy",
+                "healthFactor": 2.45,
+                "ltvPct": 0,
+                "debtUsd": 0,
+                "appUrl": "https://jup.ag/lend",
+                "suggestedAction": None,
+            },
+            {
+                "id": "pos-usdc-idle",
+                "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                "tokenAccount": "7usdcAcct11111111111111111111111111111111111",
+                "programKind": "spl-token",
+                "symbol": "USDC",
+                "name": "USD Coin",
+                "protocol": "Solana SPL",
+                "protocolId": "spl",
+                "logoKey": "usdc",
+                "category": "stablecoin",
+                "categoryLabel": "Liquid",
+                "balanceUi": 420.5,
+                "balanceRaw": "420500000",
+                "decimals": 6,
+                "priceUsd": 1.0,
+                "priceSource": "jupiter",
+                "usdValue": 420.5,
+                "solExchangeRate": None,
+                "solValue": None,
+                "apyPct": 0,
+                "apySource": "none",
+                "projectedDailyYieldUsd": 0,
+                "projectedMonthlyYieldUsd": 0,
+                "projectedAnnualYieldUsd": 0,
+                "isDust": False,
+                "isProtected": True,
+                "frozen": False,
+                "riskTier": "low",
+                "healthStatus": "none",
+                "healthFactor": None,
+                "ltvPct": None,
+                "debtUsd": None,
+                "appUrl": None,
+                "suggestedAction": {"type": "park_usdc", "label": "Park Idle USDC"},
+            },
+            {
+                "id": "pos-sol-native",
+                "mint": "So11111111111111111111111111111111111111112",
+                "tokenAccount": None,
+                "programKind": "native",
+                "symbol": "SOL",
+                "name": "Solana",
+                "protocol": "Native Reserve",
+                "protocolId": "solana_native",
+                "logoKey": "solana",
+                "category": "token",
+                "categoryLabel": "Liquid",
+                "balanceUi": 3.125,
+                "balanceRaw": "3125000000",
+                "decimals": 9,
+                "priceUsd": 160.0,
+                "priceSource": "jupiter",
+                "usdValue": 500.0,
+                "solExchangeRate": 1.0,
+                "solValue": 3.125,
+                "apyPct": None,
+                "apySource": "none",
+                "projectedDailyYieldUsd": None,
+                "projectedMonthlyYieldUsd": None,
+                "projectedAnnualYieldUsd": None,
+                "isDust": False,
+                "isProtected": True,
+                "frozen": False,
+                "riskTier": "low",
+                "healthStatus": "none",
+                "healthFactor": None,
+                "ltvPct": None,
+                "debtUsd": None,
+                "appUrl": None,
+                "suggestedAction": None,
+            },
+        ],
+        "rentAccounts": {
+            "emptyCount": 3,
+            "dustCount": 1,
+            "reclaimableLamports": 6117840,
+            "reclaimableSol": 0.00611784,
+            "reclaimableUsd": 0.98,
+            "accounts": [
+                {
+                    "tokenAccount": "8xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAs1",
+                    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                    "programKind": "spl-token",
+                    "rentLamports": 2039280,
+                    "rentSol": 0.00203928,
+                    "kind": "empty",
+                    "symbol": "USDC",
+                }
+            ],
+        },
+        "incomingTransfers": {
+            "pendingCount": 0,
+            "attestedCount": 0,
+            "settledCount": 0,
+            "failedCount": 0,
+            "totalPendingUsd": 0,
+            "items": [],
+        },
+        "recommendedActions": [
+            {
+                "id": "rec-reclaim-rent",
+                "type": "reclaim_rent",
+                "label": "Reclaim 0.00612 SOL",
+                "detail": "Close 3 empty token accounts",
+                "estimatedValueUsd": 0.98,
+                "estimatedSol": 0.00611784,
+                "priority": 1,
+            }
+        ],
+    }
+
+
+def make_sol_positions_route(hits=None, degraded_flag=None):
+    def _route(route):
+        body = route.request.post_data_json or {}
+        if hits is not None:
+            hits.append(body)
+        addr = body.get("address") or SOL_PUBKEY
+        is_deg = bool(degraded_flag["active"]) if degraded_flag is not None else False
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(make_solana_positions_payload(addr, degraded=is_deg)),
         )
 
     return _route
@@ -467,6 +849,7 @@ def main():
 
             route_hydrate_deterministic = make_hydrate_route(build_deterministic_scan)
             route_sol_overview = make_sol_overview_route()
+            route_sol_positions = make_sol_positions_route()
 
             def route_proof_deterministic(route):
                 body = route.request.post_data_json or {}
@@ -562,6 +945,7 @@ def main():
             pgD.route("**/api/scan", route_scan_deterministic)
             pgD.route("**/api/tx/simulate-proof", route_proof_deterministic)
             pgD.route("**/api/solana/overview", route_sol_overview)
+            pgD.route("**/api/solana/positions*", route_sol_positions)
             pgD.route("**/api/solana/balance*", route_sol_balance)
             pgD.route("**/api/tx/prepare-chain-batch", route_prepare_base_eip5792)
 
@@ -1161,6 +1545,7 @@ def main():
             pgS.route("**/api/tx/prepare-chain-batch", route_prepare_3step_seq)
             pgS.route("**/api/tx/status", route_status_reverted)
             pgS.route("**/api/solana/overview", route_sol_overview)
+            pgS.route("**/api/solana/positions*", route_sol_positions)
             pgS.route("**/api/solana/balance*", route_sol_balance)
 
             pgS.goto(BASE, wait_until="networkidle")
@@ -1225,7 +1610,7 @@ def main():
 
             # 2D. Direct Client-Side Pre-Sign Assertions + ton_rawSign Removal + ensureEvmChain Switch Check
             wallet_safety = pgS.evaluate(f"""async () => {{
-              const w = await import('/wallets.js?v=12');
+              const w = await import('/wallets.js?v=13');
               const checks = {{}};
 
               // 1. Blind ton_rawSign must be removed and throw structured TonConnect guidance
@@ -1367,10 +1752,96 @@ def main():
                     body=json.dumps({"evmConfirmed": True, "evmFailed": False, "bridgeStatus": "confirmed"}),
                 )
 
+            def route_prepare_polygon_legacy(route):
+                body = route.request.post_data_json or {}
+                if body.get("chain") == "polygon":
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({
+                            "chain": "polygon",
+                            "chainId": 137,
+                            "chainName": "Polygon",
+                            "explorerUrl": "https://polygonscan.com",
+                            "userAddress": VET_ADDR,
+                            "solanaDestination": SOL_PUBKEY,
+                            "outputAsset": "USDC",
+                            "calls": [
+                                {
+                                    "stepId": "aave_withdraw",
+                                    "assetId": "polygon_apolusdcn_15",
+                                    "assetSymbol": "aPolUSDCn",
+                                    "action": "WITHDRAW_AND_BRIDGE",
+                                    "provider": "aave_v3",
+                                    "label": "Withdraw aPolUSDCn from Aave v3",
+                                    "to": "0x794a61358D6845594F94dc1DB02A252b5b4814aD",
+                                    "data": "0x69328dec0000000000000000000000003c499c542cef5e3811e1192ce70d8cc03d5c3359ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000000000000000000071c7656ec7ab88b098defb751b7401b5f6d8976f",
+                                    "value": "0x0",
+                                },
+                                {
+                                    "stepId": "approve_cctp_after_defi",
+                                    "assetId": "polygon_apolusdcn_15",
+                                    "assetSymbol": "aPolUSDCn",
+                                    "action": "WITHDRAW_AND_BRIDGE",
+                                    "provider": "circle_cctp",
+                                    "label": "Approve withdrawn 245.80 USDC for Circle CCTP",
+                                    "to": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+                                    "data": "0x095ea7b300000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d000000000000000000000000000000000000000000000000000000000ea69c40",
+                                    "value": "0x0",
+                                },
+                                {
+                                    "stepId": "cctp_deposit_for_burn_after_defi",
+                                    "assetId": "polygon_apolusdcn_15",
+                                    "assetSymbol": "aPolUSDCn",
+                                    "action": "WITHDRAW_AND_BRIDGE",
+                                    "provider": "circle_cctp",
+                                    "label": "Bridge withdrawn 245.80 USDC → Solana (Circle CCTP V2 Fast)",
+                                    "to": "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d",
+                                    "data": "0x8e0250ee000000000000000000000000000000000000000000000000000000000ea69c400000000000000000000000000000000000000000000000000000000000000005a44ea6f2bacfbf0778851373b51a8e87b4261458d7fd93871c9cda790f0e1b260000000000000000000000003c499c542cef5e3811e1192ce70d8cc03d5c33590000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003e8",
+                                    "value": "0x0",
+                                },
+                            ],
+                            "bridgeTrackers": [{
+                                "assetId": "polygon_apolusdcn_15",
+                                "assetSymbol": "aPolUSDCn",
+                                "provider": "circle_cctp",
+                                "estimatedOutput": "245.80 USDC (Atomic DeFi Exit + CCTP)",
+                                "estimatedSeconds": 15,
+                                "requiresSolanaClaim": True,
+                            }],
+                            "skippedAssets": [],
+                            "savings": {"totalCalls": 3, "walletPopupsEip5792": 1, "walletPopupsLegacy": 3, "popupsSaved": 2},
+                            "chainedFollowUpPlans": [{
+                                "sourceAssetId": "polygon_apolusdcn_15",
+                                "sourceSymbol": "aPolUSDCn",
+                                "protocol": "Aave v3",
+                                "chain": "polygon",
+                                "unlockedAssets": [{
+                                    "address": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+                                    "symbol": "USDC",
+                                    "decimals": 6,
+                                    "expectedRawAmount": "245800000",
+                                    "expectedUiAmount": 245.8,
+                                    "estimatedUsd": 245.8,
+                                }],
+                                "bundledInCurrentBatch": True,
+                                "bridgeProvider": "circle_cctp",
+                                "solanaDestination": SOL_PUBKEY,
+                                "outputAsset": "USDC",
+                                "autoAdvanceAction": "complete_in_single_batch",
+                                "plainEnglishSummary": "Atomic 1-click batch ready: unwind aPolUSDCn and immediately bridge 245.8 USDC to Solana USDC.",
+                            }],
+                        }),
+                    )
+                    return
+                route.continue_()
+
             pgL.route("**/api/workspace/hydrate", route_vet_hydrate)
             pgL.route("**/api/scan", route_vet)
+            pgL.route("**/api/tx/prepare-chain-batch", route_prepare_polygon_legacy)
             pgL.route("**/api/tx/status", route_tx_status_ok)
             pgL.route("**/api/solana/overview", route_sol_overview)
+            pgL.route("**/api/solana/positions*", route_sol_positions)
             pgL.route("**/api/solana/balance*", route_sol_balance)
             pgL.goto(BASE, wait_until="networkidle")
             pgL.click("#siteConnectBtn")
@@ -1576,6 +2047,7 @@ def main():
             pgX.route("**/api/tx/prepare-chain-batch", route_prepare_two_stage)
             pgX.route("**/api/tx/status", route_tx_status_ok)
             pgX.route("**/api/solana/overview", route_sol_overview)
+            pgX.route("**/api/solana/positions*", route_sol_positions)
             pgX.route("**/api/solana/balance*", route_sol_balance)
             pgX.goto(BASE, wait_until="networkidle")
             pgX.click("#siteConnectBtn")
@@ -1642,6 +2114,7 @@ def main():
             pgT.route("**/api/workspace/hydrate", route_hydrate_deterministic)
             pgT.route("**/api/scan", route_scan_deterministic)
             pgT.route("**/api/solana/overview", route_sol_overview)
+            pgT.route("**/api/solana/positions*", route_sol_positions)
             pgT.route("**/api/solana/balance*", route_sol_balance)
             pgT.goto(BASE, wait_until="networkidle")
             pgT.wait_for_timeout(300)
@@ -1702,6 +2175,7 @@ def main():
             pgM.route("**/api/workspace/hydrate", route_hydrate_deterministic)
             pgM.route("**/api/scan", route_scan_deterministic)
             pgM.route("**/api/solana/overview", route_sol_overview)
+            pgM.route("**/api/solana/positions*", route_sol_positions)
             pgM.route("**/api/solana/balance*", route_sol_balance)
             pgM.goto(BASE, wait_until="networkidle")
             pgM.wait_for_timeout(350)
@@ -1957,6 +2431,7 @@ def main():
             pgE.route("**/api/workspace/hydrate", route_export_hydrate)
             pgE.route("**/api/scan", route_export_scan)
             pgE.route("**/api/solana/overview", route_sol_overview)
+            pgE.route("**/api/solana/positions*", route_sol_positions)
             pgE.route("**/api/solana/balance*", route_sol_balance)
             pgE.route("**/api/tx/prepare-chain-batch", route_prepare_base_eip5792)
 
@@ -2180,6 +2655,7 @@ def main():
             pgP.route("**/api/workspace/hydrate", make_hydrate_route(build_deterministic_scan, hits=hydrate_hits_p))
             pgP.route("**/api/scan", route_scan_deterministic)
             pgP.route("**/api/solana/overview", make_sol_overview_route(hits=sol_overview_hits_p))
+            pgP.route("**/api/solana/positions*", route_sol_positions)
             pgP.route("**/api/solana/balance*", route_sol_balance)
 
             # Real valid serialized Solana v0 VersionedTransactions for SOL_PUBKEY (verified client-side pre-sign!)
@@ -2950,6 +3426,7 @@ def main():
             pgW9.route("**/api/workspace/hydrate", route_w9_hydrate)
             pgW9.route("**/api/scan", route_w9_scan)
             pgW9.route("**/api/solana/overview", route_sol_overview)
+            pgW9.route("**/api/solana/positions*", route_sol_positions)
             pgW9.route("**/api/solana/balance*", route_sol_balance)
             pgW9.route("**/api/solana/rent-scan", route_w9_rent_scan)
 
@@ -3149,6 +3626,280 @@ def main():
                 "autoDetectFamilyVerified": True,
             }
             ctxW9.close()
+
+            # ------------------------------------------------------------------
+            # 9. LIVE SOLANA POSITION MONITOR, DEGRADED-SOURCE HONESTY,
+            #    XSS IMMUNITY, 1-TAP AUTOPILOT CTA & SILENT SESSION RESTORE
+            #    (DESKTOP 1440x900 + MOBILE 390x844)
+            # ------------------------------------------------------------------
+            ctxMon = browser.new_context(viewport={"width": 1440, "height": 900})
+            pgMon = ctxMon.new_page()
+            errsMon = []
+            badHttpMon = []
+            mon_pos_hits = []
+            mon_degraded_flag = {"active": False}
+            pgMon.on("pageerror", lambda e: errsMon.append(f"pageerror: {e}"))
+            pgMon.on("console", lambda m: errsMon.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+            pgMon.on(
+                "response",
+                lambda r: badHttpMon.append(f"{r.status} {r.request.method} {r.url}")
+                if r.status >= 400 and "/api/solana/balance" not in r.url
+                else None,
+            )
+
+            pgMon.add_init_script(f"""
+              window.__xssMon = false;
+              window.__solSignMon = [];
+              window.ethereum = {{
+                isMetaMask: true,
+                on() {{}},
+                removeListener() {{}},
+                async request({{ method }}) {{
+                  if (method === 'eth_requestAccounts' || method === 'eth_accounts') return ['{VITALIK}'];
+                  if (method === 'eth_chainId') return '0x1';
+                  return null;
+                }},
+              }};
+              window.phantom = {{
+                solana: {{
+                  isPhantom: true,
+                  isConnected: true,
+                  publicKey: {{ toString: () => '{SOL_PUBKEY}' }},
+                  on() {{}},
+                  removeListener() {{}},
+                  async connect(opts) {{ return {{ publicKey: {{ toString: () => '{SOL_PUBKEY}' }} }}; }},
+                  async disconnect() {{}},
+                  async signAndSendTransaction(tx) {{
+                    window.__solSignMon.push({{ ok: true }});
+                    return {{ signature: '6zHu1qwD7q4s8kN2p9mX6vY3zB1cR4tG8jL2nP5qS7uW' }};
+                  }},
+                }},
+              }};
+            """)
+
+            pgMon.route("**/api/workspace/hydrate", route_hydrate_deterministic)
+            pgMon.route("**/api/scan", route_scan_deterministic)
+            pgMon.route("**/api/solana/overview", route_sol_overview)
+            pgMon.route("**/api/solana/positions*", make_sol_positions_route(hits=mon_pos_hits, degraded_flag=mon_degraded_flag))
+            pgMon.route("**/api/solana/balance*", route_sol_balance)
+            pgMon.route("**/api/solana/rent-scan", route_rent_scan_mock)
+            pgMon.route("**/api/solana/yield-park", route_yield_park_mock)
+
+            pgMon.goto(BASE, wait_until="networkidle")
+            pgMon.wait_for_timeout(250)
+
+            # Connect EVM + Solana -> verify Solana Position Monitor appears automatically with ZERO extra clicks
+            pgMon.click("#heroConnectBtn")
+            pgMon.wait_for_selector("[data-pick-evm]")
+            pgMon.click("[data-pick-evm]")
+            pgMon.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
+
+            pgMon.click("#connectSolBtn")
+            pgMon.wait_for_selector("[data-pick-sol]")
+            pgMon.click("[data-pick-sol]")
+            pgMon.wait_for_selector("#walletModalBackdrop", state="hidden")
+            pgMon.wait_for_selector("#solanaPositionMonitor:not(.hidden)", timeout=10000)
+            pgMon.wait_for_selector("#solMonitorPositionList .sol-mon-row", timeout=10000)
+
+            mon_desktop = pgMon.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              const cta = document.getElementById('runLiveQueueBtn');
+              const ctaRect = cta ? cta.getBoundingClientRect() : null;
+              const imgs = Array.from(mon.querySelectorAll('img'));
+              const brokenImgs = imgs.filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src);
+              const rows = Array.from(mon.querySelectorAll('.sol-mon-row')).map(r => r.innerText);
+              const appText = document.getElementById('appShell')?.innerText || '';
+              return {
+                totalUsd: document.getElementById('solMonitorTotalUsd')?.textContent?.trim() || '',
+                yieldingUsd: document.getElementById('solMonitorYieldingUsd')?.textContent?.trim() || '',
+                weightedApy: document.getElementById('solMonitorWeightedApy')?.textContent?.trim() || '',
+                projectedYield: document.getElementById('solMonitorProjectedYield')?.textContent?.trim() || '',
+                rentBarText: document.getElementById('solMonitorRentBar')?.innerText?.trim() || '',
+                rowCount: rows.length,
+                monText: mon.innerText,
+                brokenImgs,
+                ctaText: cta?.textContent?.trim() || '',
+                ctaTopPx: ctaRect ? Math.round(ctaRect.top) : 99999,
+                overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+                hasRawEmoji: /[⚡🔄🛡️⏳⊘⚠✕✓◉○]/.test(appText),
+              };
+            }""")
+            assert mon_desktop["totalUsd"] == "$2,840.50", mon_desktop
+            assert mon_desktop["yieldingUsd"] == "$1,920.00", mon_desktop
+            assert mon_desktop["weightedApy"] == "7.49%", mon_desktop
+            assert "$0.39/d" in mon_desktop["projectedYield"], mon_desktop
+            assert "$143.84 / yr" in mon_desktop["monText"], mon_desktop
+            assert "0.00611784 SOL" in mon_desktop["rentBarText"], mon_desktop
+            assert mon_desktop["rowCount"] == 4, mon_desktop
+            assert "Liquid Staking" in mon_desktop["monText"] and "Lending" in mon_desktop["monText"] and "Liquid" in mon_desktop["monText"], mon_desktop
+            assert "7.12% APY" in mon_desktop["monText"] and "8.40% APY" in mon_desktop["monText"], mon_desktop
+            assert not mon_desktop["brokenImgs"], mon_desktop
+            assert "Sweep" in mon_desktop["ctaText"] and "Solana" in mon_desktop["ctaText"], mon_desktop
+            assert mon_desktop["ctaTopPx"] <= 760, mon_desktop
+            assert mon_desktop["overflowPx"] <= 0, mon_desktop
+            assert not mon_desktop["hasRawEmoji"], mon_desktop
+            assert_zero_gambling_in_dom(pgMon, "solana_monitor_desktop_1440")
+            if SHOT_DIR:
+                pgMon.evaluate("() => document.getElementById('toastRegion')?.replaceChildren()")
+                pgMon.wait_for_timeout(80)
+            maybe_shot(pgMon, "desktop_solana_monitor_1440.png", full_page=False)
+
+            # 9A-bis. 1-Click Reclaim Rent & 1-Click Park Idle USDC directly from Solana Position Monitor
+            pgMon.click("#solMonitorReclaimBtn")
+            pgMon.wait_for_function("() => (window.__solSignMon || []).length === 1", timeout=8000)
+            pgMon.locator("[data-sol-mon-action='park_usdc']").first.click()
+            pgMon.wait_for_function("() => (window.__solSignMon || []).length === 2", timeout=8000)
+
+            # 9B. Mobile 390x844 layout & 0px overflow with Solana Position Monitor live
+            pgMon.set_viewport_size({"width": 390, "height": 844})
+            pgMon.wait_for_timeout(180)
+            pgMon.evaluate("() => window.scrollTo(0, 0)")
+            pgMon.wait_for_timeout(100)
+            mon_mobile = pgMon.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              const cta = document.getElementById('runLiveQueueBtn');
+              const ctaRect = cta ? cta.getBoundingClientRect() : null;
+              const monRect = mon ? mon.getBoundingClientRect() : null;
+              return {
+                overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+                ctaTopPx: ctaRect ? Math.round(ctaRect.top) : 99999,
+                monRightPx: monRect ? Math.ceil(monRect.right) : 99999,
+              };
+            }""")
+            assert mon_mobile["overflowPx"] <= 0, mon_mobile
+            assert mon_mobile["ctaTopPx"] < 600, mon_mobile
+            assert mon_mobile["monRightPx"] <= 390, mon_mobile
+            assert_zero_gambling_in_dom(pgMon, "solana_monitor_mobile_390")
+            if SHOT_DIR:
+                pgMon.evaluate("() => { document.getElementById('toastRegion')?.replaceChildren(); window.scrollTo(0, 0); }")
+                pgMon.wait_for_timeout(80)
+            maybe_shot(pgMon, "mobile_autopilot_cta_390.png", full_page=False)
+            if SHOT_DIR:
+                pgMon.evaluate("() => { document.getElementById('solanaPositionMonitor')?.scrollIntoView({ block: 'start' }); }")
+                pgMon.wait_for_timeout(120)
+            maybe_shot(pgMon, "mobile_solana_monitor_390.png", full_page=False)
+
+            # 9C. Degraded-source honesty (NEVER fake APY) + Stored DOM XSS immunity
+            pgMon.set_viewport_size({"width": 1440, "height": 900})
+            mon_degraded_flag["active"] = True
+            hits_before_refresh = len(mon_pos_hits)
+            pgMon.click("#solMonitorRefreshBtn")
+            pgMon.wait_for_selector("#solMonitorDegradedBanner", timeout=8000)
+            deg_check = pgMon.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              const weightedApy = document.getElementById('solMonitorWeightedApy')?.textContent?.trim() || '';
+              const firstApy = mon.querySelector('.sol-mon-apy-pill')?.textContent?.trim() || '';
+              const bannerText = document.getElementById('solMonitorDegradedBanner')?.textContent?.trim() || '';
+              const badLinks = Array.from(mon.querySelectorAll('a[href]')).filter(a => /^javascript:/i.test(a.getAttribute('href') || '')).length;
+              return {
+                xssFired: Boolean(window.__xssMon),
+                injectedScripts: mon.querySelectorAll('script').length,
+                injectedImgs: mon.querySelectorAll('img[src="x"]').length,
+                badLinks,
+                weightedApy,
+                firstApy,
+                bannerText,
+              };
+            }""")
+            assert len(mon_pos_hits) > hits_before_refresh and mon_pos_hits[-1].get("refresh") is True, mon_pos_hits
+            assert deg_check["weightedApy"] == "—", f"Expected honest '—' on degraded APY, got: {deg_check}"
+            assert deg_check["firstApy"] == "—", f"Expected honest '—' on position APY, got: {deg_check}"
+            assert "jupiter_apy" in deg_check["bannerText"], deg_check
+            assert not deg_check["xssFired"] and deg_check["injectedScripts"] == 0 and deg_check["injectedImgs"] == 0 and deg_check["badLinks"] == 0, deg_check
+
+            # 9D. Silent remember-session restore on reload + clean clear on disconnect
+            mon_degraded_flag["active"] = False
+            pgMon.reload(wait_until="networkidle")
+            pgMon.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
+            pgMon.wait_for_selector("#solMonitorPositionList .sol-mon-row", timeout=15000)
+            restored_state = pgMon.evaluate(f"""() => ({{
+              evmBtn: document.getElementById('connectEvmBtn')?.textContent?.trim() || '',
+              solDest: document.getElementById('solanaDestInput')?.value || '',
+              hasSessionKey: Boolean(localStorage.getItem('turgalium_wallet_session_v1')),
+            }})""")
+            assert "MetaMask" in restored_state["evmBtn"] and restored_state["solDest"] == SOL_PUBKEY and restored_state["hasSessionKey"], restored_state
+
+            # Disconnect Solana -> clears monitor & session slot cleanly
+            pgMon.click("#connectSolBtn")
+            pgMon.wait_for_selector("#walletModalDisconnectBtn", timeout=5000)
+            pgMon.click("#walletModalDisconnectBtn")
+            pgMon.wait_for_timeout(200)
+            after_sol_disc = pgMon.evaluate("""() => ({
+              monitorHidden: Boolean(document.getElementById('solanaPositionMonitor')?.classList.contains('hidden')),
+              solDest: document.getElementById('solanaDestInput')?.value || '',
+            })""")
+            assert after_sol_disc["monitorHidden"] and after_sol_disc["solDest"] == "", after_sol_disc
+
+            # 9E. Flash Unwind 1-Tap Hero CTA when only blocked debt-guarded lending position exists
+            def build_flash_only_scan(body=None):
+                scan_copy = json.loads(json.dumps(veteran_fixture))
+                scan_copy["walletAddress"] = VITALIK
+                scan_copy["assets"] = [
+                    {
+                        "id": "monad-neverland-aave-debt",
+                        "chain": "monad",
+                        "chainId": 143,
+                        "chainName": "Monad",
+                        "address": "0x5555555555555555555555555555555555555555",
+                        "protocolAddress": "0x6666666666666666666666666666666666666666",
+                        "symbol": "aMonWETH",
+                        "name": "Neverland Aave v3 WETH",
+                        "protocol": "Neverland (Aave v3)",
+                        "decimals": 18,
+                        "rawBalance": "1000000000000000000",
+                        "uiBalance": 1.0,
+                        "priceUsd": 2400.0,
+                        "grossUsd": 2400.0,
+                        "kind": "defi_position",
+                        "action": "SKIP_NEGATIVE_ROI",
+                        "actionReason": "Active borrow of $850.00 requires repayment before withdraw.",
+                        "selectedByDefault": False,
+                        "defiExitPlan": {
+                            "status": "blocked",
+                            "debtUsd": 850.0,
+                            "netUsd": 1550.0,
+                            "healthFactor": 1.82,
+                            "reason": "Active borrow of $850.00 requires Flash Unwind.",
+                        },
+                    }
+                ]
+                scan_copy["chains"] = [{"chain": "monad", "chainName": "Monad", "assetCount": 1, "totalUsd": 2400.0}]
+                return scan_copy
+
+            pgMon.unroute("**/api/workspace/hydrate", route_hydrate_deterministic)
+            pgMon.route("**/api/workspace/hydrate", make_hydrate_route(build_flash_only_scan))
+            pgMon.click("#walletModalCloseBtn")
+            pgMon.fill("#appEvmInput", VITALIK)
+            pgMon.click("#appScanBtn")
+            pgMon.wait_for_function(
+                "() => (document.getElementById('runLiveQueueBtn')?.textContent || '').includes('Flash Unwind')",
+                timeout=10000,
+            )
+            flash_cta = pgMon.evaluate("""() => ({
+              text: document.getElementById('runLiveQueueBtn')?.textContent?.trim() || '',
+              disabled: Boolean(document.getElementById('runLiveQueueBtn')?.disabled),
+              action: document.getElementById('runLiveQueueBtn')?.dataset?.autopilotAction || '',
+            })""")
+            assert "Flash Unwind" in flash_cta["text"] and "$0 Upfront" in flash_cta["text"] and not flash_cta["disabled"] and flash_cta["action"] == "flash_unwind", flash_cta
+
+            assert not errsMon, f"Solana Monitor / Autopilot errors: {errsMon}"
+            assert not badHttpMon, f"Solana Monitor / Autopilot bad HTTP: {badHttpMon}"
+            results["solana_position_monitor_and_autopilot"] = {
+                "ok": True,
+                "liveKpisAndRowsVerified": True,
+                "oneClickRentAndYieldFromMonitorVerified": True,
+                "degradedHonestyZeroFakeApy": True,
+                "xssBlocked": True,
+                "silentSessionRestoreVerified": True,
+                "flashUnwindHeroCtaVerified": True,
+                "desktopCtaTopPx": mon_desktop["ctaTopPx"],
+                "mobileCtaTopPx": mon_mobile["ctaTopPx"],
+                "overflowPx": {
+                    "desktop_1440": mon_desktop["overflowPx"],
+                    "mobile_390": mon_mobile["overflowPx"],
+                },
+            }
+            ctxMon.close()
 
             browser.close()
 

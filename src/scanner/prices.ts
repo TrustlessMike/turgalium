@@ -127,9 +127,25 @@ interface CacheEntry {
   ts: number;
 }
 
+const NATIVE_FETCH = globalThis.fetch;
+function isUsingNativeFetch(): boolean {
+  return globalThis.fetch === NATIVE_FETCH;
+}
+
 const priceCache = new Map<string, CacheEntry>();
 const inFlightKeyPrices = new Map<string, Promise<{ price: number | null; failed: boolean }>>();
 const CACHE_TTL_MS = 60_000;
+const STALE_TTL_MS = 240_000; // Serve stale for up to 4 min while refreshing in background
+const MAX_PRICE_CACHE_ENTRIES = 4096;
+
+function setBoundedPriceCache(key: string, price: number, ts: number): void {
+  if (priceCache.size >= MAX_PRICE_CACHE_ENTRIES && !priceCache.has(key)) {
+    const oldest = priceCache.keys().next().value;
+    if (oldest !== undefined) priceCache.delete(oldest);
+  }
+  priceCache.delete(key);
+  priceCache.set(key, { price, ts });
+}
 
 export function clearPriceCache(): void {
   priceCache.clear();
@@ -145,6 +161,79 @@ export interface LiveUsdPricesResult {
 
 export interface FetchLiveUsdPricesOptions {
   refresh?: boolean;
+  /** Enable/disable stale-while-revalidate serving (defaults to true on live fetch). */
+  allowStale?: boolean;
+}
+
+function launchLlamaChunkFetch(
+  chunk: string[],
+  outPrices?: Map<string, number>,
+  outFailedKeys?: Set<string>,
+  onError?: () => void
+): Promise<void> {
+  const resolvers = new Map<string, (val: { price: number | null; failed: boolean }) => void>();
+  for (const k of chunk) {
+    let resolveFn!: (val: { price: number | null; failed: boolean }) => void;
+    const p = new Promise<{ price: number | null; failed: boolean }>((resolve) => {
+      resolveFn = resolve;
+    });
+    resolvers.set(k, resolveFn);
+    inFlightKeyPrices.set(k, p);
+  }
+
+  return (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const url = `https://coins.llama.fi/prices/current/${encodeURIComponent(chunk.join(','))}`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) {
+        onError?.();
+        for (const k of chunk) {
+          outFailedKeys?.add(k);
+          resolvers.get(k)?.({ price: null, failed: true });
+        }
+        return;
+      }
+      const json = (await res.json()) as {
+        coins?: Record<string, { price?: number; confidence?: number }>;
+      };
+      const coins = json.coins ?? {};
+      let coinsLower: Map<string, { price?: number; confidence?: number }> | null = null;
+      const fetchedTs = Date.now();
+      for (const k of chunk) {
+        let entry = coins[k];
+        if (entry === undefined) {
+          if (coinsLower === null) {
+            coinsLower = new Map();
+            for (const ck of Object.keys(coins)) {
+              coinsLower.set(ck.toLowerCase(), coins[ck]);
+            }
+          }
+          entry = coinsLower.get(k.toLowerCase()) as { price?: number; confidence?: number };
+        }
+        if (entry && typeof entry.price === 'number' && Number.isFinite(entry.price) && entry.price > 0) {
+          outPrices?.set(k, entry.price);
+          setBoundedPriceCache(k, entry.price, fetchedTs);
+          resolvers.get(k)?.({ price: entry.price, failed: false });
+        } else {
+          resolvers.get(k)?.({ price: null, failed: false });
+        }
+      }
+    } catch {
+      clearTimeout(timer);
+      onError?.();
+      for (const k of chunk) {
+        outFailedKeys?.add(k);
+        resolvers.get(k)?.({ price: null, failed: true });
+      }
+    } finally {
+      for (const k of chunk) {
+        inFlightKeyPrices.delete(k);
+      }
+    }
+  })();
 }
 
 export async function fetchLiveUsdPricesWithStatus(
@@ -153,124 +242,93 @@ export async function fetchLiveUsdPricesWithStatus(
 ): Promise<LiveUsdPricesResult> {
   const now = Date.now();
   const refresh = Boolean(opts?.refresh);
+  const allowStale = opts?.allowStale ?? isUsingNativeFetch();
   const prices = new Map<string, number>();
-  const failedKeys = new Set<string>();
-  const usedFallbackKeys = new Set<string>();
-  let hadError = false;
 
   let missedSet: Set<string> | null = null;
   let toFetch: string[] | null = null;
+  let staleToRevalidate: string[] | null = null;
   let waitingKeys: Array<{ key: string; promise: Promise<{ price: number | null; failed: boolean }> }> | null = null;
 
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    if (!k) continue;
+  if (!refresh) {
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k) continue;
 
-    if (!refresh) {
       const cached = priceCache.get(k);
-      if (cached !== undefined && now - cached.ts < CACHE_TTL_MS) {
-        prices.set(k, cached.price);
+      if (cached !== undefined) {
+        const age = now - cached.ts;
+        if (age < CACHE_TTL_MS) {
+          prices.set(k, cached.price);
+          continue;
+        }
+        if (allowStale && age < CACHE_TTL_MS + STALE_TTL_MS) {
+          prices.set(k, cached.price);
+          if (!inFlightKeyPrices.has(k)) {
+            if (staleToRevalidate === null) staleToRevalidate = [];
+            staleToRevalidate.push(k);
+          }
+          continue;
+        }
+      }
+
+      if (missedSet === null) {
+        missedSet = new Set<string>();
+      } else if (missedSet.has(k)) {
         continue;
       }
-    }
+      missedSet.add(k);
 
-    if (missedSet === null) {
-      missedSet = new Set<string>();
-    } else if (missedSet.has(k)) {
-      continue;
-    }
-    missedSet.add(k);
-
-    if (!refresh) {
       const existing = inFlightKeyPrices.get(k);
       if (existing !== undefined) {
         if (waitingKeys === null) waitingKeys = [];
         waitingKeys.push({ key: k, promise: existing });
         continue;
       }
+      if (toFetch === null) toFetch = [];
+      toFetch.push(k);
     }
-    if (toFetch === null) toFetch = [];
-    toFetch.push(k);
+  } else {
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i];
+      if (!k) continue;
+      if (missedSet === null) {
+        missedSet = new Set<string>();
+      } else if (missedSet.has(k)) {
+        continue;
+      }
+      missedSet.add(k);
+      if (toFetch === null) toFetch = [];
+      toFetch.push(k);
+    }
   }
 
-  // Fast path: 100% warm cache hit (zero Set allocations, zero promises, zero fallback scan)
+  // Trigger non-blocking background SWR refresh for any stale keys served immediately
+  if (staleToRevalidate !== null && staleToRevalidate.length > 0) {
+    const uniqueStale = Array.from(new Set(staleToRevalidate));
+    for (let i = 0; i < uniqueStale.length; i += LLAMA_PRICE_BATCH_SIZE) {
+      const chunk = uniqueStale.slice(i, i + LLAMA_PRICE_BATCH_SIZE);
+      void launchLlamaChunkFetch(chunk).catch(() => undefined);
+    }
+  }
+
+  // Fast path: 100% warm / SWR cache hit (zero upstream awaits, zero fallback scan)
   if (missedSet === null) {
-    return { prices, hadError, failedKeys, usedFallbackKeys };
+    return { prices, hadError: false, failedKeys: new Set<string>(), usedFallbackKeys: new Set<string>() };
   }
 
+  const failedKeys = new Set<string>();
+  const usedFallbackKeys = new Set<string>();
+  let hadError = false;
   const fetchPromises: Array<Promise<void>> = [];
 
   if (toFetch !== null && toFetch.length > 0) {
-    const chunks: string[][] = [];
     for (let i = 0; i < toFetch.length; i += LLAMA_PRICE_BATCH_SIZE) {
-      chunks.push(toFetch.slice(i, i + LLAMA_PRICE_BATCH_SIZE));
-    }
-
-    for (const chunk of chunks) {
-      const resolvers = new Map<string, (val: { price: number | null; failed: boolean }) => void>();
-      for (const k of chunk) {
-        let resolveFn!: (val: { price: number | null; failed: boolean }) => void;
-        const p = new Promise<{ price: number | null; failed: boolean }>((resolve) => {
-          resolveFn = resolve;
-        });
-        resolvers.set(k, resolveFn);
-        inFlightKeyPrices.set(k, p);
-      }
-
+      const chunk = toFetch.slice(i, i + LLAMA_PRICE_BATCH_SIZE);
       fetchPromises.push(
-        (async () => {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4500);
-          try {
-            const url = `https://coins.llama.fi/prices/current/${encodeURIComponent(chunk.join(','))}`;
-            const res = await fetch(url, { signal: controller.signal });
-            clearTimeout(timer);
-            if (!res.ok) {
-              hadError = true;
-              for (const k of chunk) {
-                failedKeys.add(k);
-                resolvers.get(k)?.({ price: null, failed: true });
-              }
-              return;
-            }
-            const json = (await res.json()) as {
-              coins?: Record<string, { price?: number; confidence?: number }>;
-            };
-            const coins = json.coins ?? {};
-            let coinsLower: Map<string, { price?: number; confidence?: number }> | null = null;
-            const fetchedTs = Date.now();
-            for (const k of chunk) {
-              let entry = coins[k];
-              if (entry === undefined) {
-                if (coinsLower === null) {
-                  coinsLower = new Map();
-                  for (const ck of Object.keys(coins)) {
-                    coinsLower.set(ck.toLowerCase(), coins[ck]);
-                  }
-                }
-                entry = coinsLower.get(k.toLowerCase()) as { price?: number; confidence?: number };
-              }
-              if (entry && typeof entry.price === 'number' && Number.isFinite(entry.price) && entry.price > 0) {
-                prices.set(k, entry.price);
-                priceCache.set(k, { price: entry.price, ts: fetchedTs });
-                resolvers.get(k)?.({ price: entry.price, failed: false });
-              } else {
-                resolvers.get(k)?.({ price: null, failed: false });
-              }
-            }
-          } catch {
-            clearTimeout(timer);
-            hadError = true;
-            for (const k of chunk) {
-              failedKeys.add(k);
-              resolvers.get(k)?.({ price: null, failed: true });
-            }
-          } finally {
-            for (const k of chunk) {
-              inFlightKeyPrices.delete(k);
-            }
-          }
-        })()
+        launchLlamaChunkFetch(chunk, prices, failedKeys, () => {
+          hadError = true;
+        })
       );
     }
   }

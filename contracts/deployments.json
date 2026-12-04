@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-03T23:24:00Z",
+  "deployer": "0x305b39ae991fb9a93356a14d2B6575dfe687A118",
+  "targetOwner": "0xb7b570Dc117b4946925bc39166418516FB011CbB",
+  "create2Deployer": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+  "flashUnwindSalt": "0x41d3af5f62f1cd62baecc9ecc2fd32cfd69331643239915a3f29577aef94572d",
+  "flashUnwindEstimatedGasUnits": 7600000,
+  "deployments": [
+    {
+      "chainId": 143,
+      "chainKey": "monad",
+      "chainName": "Monad",
+      "contractName": "TurgaliumFlashUnwind",
+      "address": "0x1F76416972DbB2e49761d3148455537A0aa14975",
+      "deployTx": "0x72c0447418f1a949240f62b85379e74d22ce4d4d370bc42fe0a36d1ebf988927",
+      "configureTx": "0x380f00fea3792c246cdeb821542854cbb234c87d631e495360fe58966a1341a1",
+      "transferOwnershipTx": "0x69b42e2e3a6b03e8a4442dd65cdeee3cf4de89cf2302fffd5dd1b002a655e668",
+      "blockNumber": 127585775,
+      "verifiedAt": "2026-12-03T23:16:36Z",
+      "owner": "0x305b39ae991fb9a93356a14d2B6575dfe687A118",
+      "pendingOwner": "0xb7b570Dc117b4946925bc39166418516FB011CbB",
+      "runtimeBytecodeBytes": 22212,
+      "protocolFeeBps": 0,
+      "allowlistedPools": [
+        "0x80F00661b13CC5F6ccd3885bE7b4C9c67545D585"
+      ],
+      "allowlistedExtendedMarkets": {
+        "morphoBlue": [
+          "0xD5D960E8C380B724a48AC59E2DfF1b2CB4a1eAee"
+        ]
+      },
+      "allowlistedRouters": [
+        "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5",
+        "0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37",
+        "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64"
+      ]
+    }
+  ]
+}

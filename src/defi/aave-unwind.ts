@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { EVM_CHAINS } from '../scanner/chains.js';
 import {
   encodeMulticall3Aggregate3,
@@ -6,6 +9,256 @@ import {
   formatUnits,
 } from '../scanner/rpc.js';
 import type { EvmChainId } from '../scanner/types.js';
+
+export interface VerifiedContractDeployment {
+  chainId: number;
+  chainKey: EvmChainId;
+  chainName: string;
+  contractName: string;
+  address: string;
+  deployTx: string;
+  configureTx?: string;
+  transferOwnershipTx?: string;
+  blockNumber: number;
+  verifiedAt: string;
+  owner: string;
+  pendingOwner: string | null;
+  runtimeBytecodeBytes?: number;
+  protocolFeeBps?: number;
+  allowlistedPools?: string[];
+  allowlistedExtendedMarkets?: Partial<
+    Record<'aaveV2' | 'compoundV3' | 'compoundV2' | 'morphoBlue' | 'balancerV2', string[]>
+  >;
+  allowlistedRouters?: string[];
+}
+
+export interface TurgaliumDeploymentsManifest {
+  schemaVersion: number;
+  updatedAt: string;
+  deployer: string;
+  targetOwner: string;
+  create2Deployer: string;
+  flashUnwindSalt: string;
+  flashUnwindEstimatedGasUnits: number;
+  deployments: VerifiedContractDeployment[];
+}
+
+export interface FlashUnwindDeploymentStatus {
+  status: 'deployed' | 'needs_deploy';
+  chain: EvmChainId;
+  chainId: number;
+  chainName: string;
+  contractName: 'TurgaliumFlashUnwind';
+  address: string | null;
+  source: 'override' | 'env_chain' | 'env_default' | 'canonical_manifest' | 'none';
+  /** 0 when already deployed; estimated total deploy gas units when status === 'needs_deploy' */
+  estimatedGas: number;
+  deployTx?: string;
+  blockNumber?: number;
+  verifiedAt?: string;
+  owner?: string;
+  pendingOwner?: string | null;
+  deployerAddress?: string;
+  deployCommand?: string;
+  deployNote?: string;
+}
+
+const DEFAULT_FLASH_UNWIND_ESTIMATED_GAS = 7_600_000;
+const DEFAULT_DEPLOYER_ADDRESS = '0x305b39ae991fb9a93356a14d2B6575dfe687A118';
+
+let cachedManifest: TurgaliumDeploymentsManifest | null | undefined;
+
+export function clearCanonicalDeploymentsCacheForTest(): void {
+  cachedManifest = undefined;
+}
+
+function resolveCandidateManifestPaths(): string[] {
+  const candidates: string[] = [];
+  try {
+    candidates.push(fileURLToPath(new URL('../../contracts/deployments.json', import.meta.url)));
+  } catch {
+    // ignore URL resolution errors in non-file runtimes
+  }
+  try {
+    candidates.push(fileURLToPath(new URL('../../../contracts/deployments.json', import.meta.url)));
+  } catch {
+    // ignore
+  }
+  candidates.push(path.resolve(process.cwd(), 'contracts/deployments.json'));
+  return Array.from(new Set(candidates));
+}
+
+export function loadCanonicalDeploymentsManifest(
+  manifestPathOverride?: string
+): TurgaliumDeploymentsManifest | null {
+  if (!manifestPathOverride && cachedManifest !== undefined) {
+    return cachedManifest;
+  }
+  const paths = manifestPathOverride ? [manifestPathOverride] : resolveCandidateManifestPaths();
+  for (const candidate of paths) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<TurgaliumDeploymentsManifest>;
+      if (!parsed || !Array.isArray(parsed.deployments)) continue;
+      const manifest: TurgaliumDeploymentsManifest = {
+        schemaVersion: typeof parsed.schemaVersion === 'number' ? parsed.schemaVersion : 1,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
+        deployer:
+          typeof parsed.deployer === 'string' && EVM_ADDR_RE.test(parsed.deployer)
+            ? parsed.deployer
+            : DEFAULT_DEPLOYER_ADDRESS,
+        targetOwner: typeof parsed.targetOwner === 'string' ? parsed.targetOwner : '',
+        create2Deployer: typeof parsed.create2Deployer === 'string' ? parsed.create2Deployer : '',
+        flashUnwindSalt: typeof parsed.flashUnwindSalt === 'string' ? parsed.flashUnwindSalt : '',
+        flashUnwindEstimatedGasUnits:
+          typeof parsed.flashUnwindEstimatedGasUnits === 'number' &&
+          Number.isFinite(parsed.flashUnwindEstimatedGasUnits) &&
+          parsed.flashUnwindEstimatedGasUnits > 0
+            ? Math.round(parsed.flashUnwindEstimatedGasUnits)
+            : DEFAULT_FLASH_UNWIND_ESTIMATED_GAS,
+        deployments: parsed.deployments.filter(
+          (d): d is VerifiedContractDeployment =>
+            Boolean(d) &&
+            typeof d.chainId === 'number' &&
+            typeof d.chainKey === 'string' &&
+            typeof d.contractName === 'string' &&
+            typeof d.address === 'string' &&
+            EVM_ADDR_RE.test(d.address) &&
+            d.address.toLowerCase() !== ZERO_ADDRESS
+        ),
+      };
+      if (!manifestPathOverride) cachedManifest = manifest;
+      return manifest;
+    } catch {
+      continue;
+    }
+  }
+  if (!manifestPathOverride) cachedManifest = null;
+  return null;
+}
+
+export function getCanonicalFlashUnwindDeployment(
+  chain: EvmChainId,
+  manifestPathOverride?: string
+): VerifiedContractDeployment | null {
+  const cfg = EVM_CHAINS[chain];
+  if (!cfg) return null;
+  const manifest = loadCanonicalDeploymentsManifest(manifestPathOverride);
+  if (!manifest) return null;
+  return (
+    manifest.deployments.find(
+      (d) =>
+        d.contractName === 'TurgaliumFlashUnwind' &&
+        d.chainKey === chain &&
+        d.chainId === cfg.chainId &&
+        EVM_ADDR_RE.test(d.address) &&
+        d.address.toLowerCase() !== ZERO_ADDRESS
+    ) ?? null
+  );
+}
+
+export function getFlashUnwindDeploymentStatus(
+  chain: EvmChainId,
+  opts?: {
+    contractOverride?: string | null;
+    manifestPathOverride?: string;
+  }
+): FlashUnwindDeploymentStatus {
+  const cfg = EVM_CHAINS[chain];
+  const chainId = cfg?.chainId ?? 0;
+  const chainName = cfg?.name ?? chain;
+  const manifest = loadCanonicalDeploymentsManifest(opts?.manifestPathOverride);
+  const estimatedDeployGas =
+    manifest?.flashUnwindEstimatedGasUnits ?? DEFAULT_FLASH_UNWIND_ESTIMATED_GAS;
+  const deployerAddress = manifest?.deployer ?? DEFAULT_DEPLOYER_ADDRESS;
+  const deployNote =
+    chain === 'hyperevm'
+      ? 'HyperEVM requires Big Blocks enabled (eth_usingBigBlocks=true, 30M gas limit) and ~0.05 HYPE on deployer.'
+      : undefined;
+
+  const isValidAddr = (val?: string | null): val is string =>
+    Boolean(val && EVM_ADDR_RE.test(val.trim()) && val.trim().toLowerCase() !== ZERO_ADDRESS);
+
+  const needsDeploy = (): FlashUnwindDeploymentStatus => ({
+    status: 'needs_deploy',
+    chain,
+    chainId,
+    chainName,
+    contractName: 'TurgaliumFlashUnwind',
+    address: null,
+    source: 'none',
+    estimatedGas: estimatedDeployGas,
+    deployerAddress,
+    deployCommand: `npx tsx scripts/deploy-needed-contracts.ts --chain ${chain} --broadcast`,
+    ...(deployNote ? { deployNote } : {}),
+  });
+
+  if (opts && opts.contractOverride !== undefined) {
+    if (isValidAddr(opts.contractOverride)) {
+      return {
+        status: 'deployed',
+        chain,
+        chainId,
+        chainName,
+        contractName: 'TurgaliumFlashUnwind',
+        address: opts.contractOverride.trim(),
+        source: 'override',
+        estimatedGas: 0,
+      };
+    }
+    return needsDeploy();
+  }
+
+  const specific = process.env[`TURGALIUM_FLASH_UNWIND_${chain.toUpperCase()}`]?.trim();
+  if (isValidAddr(specific)) {
+    return {
+      status: 'deployed',
+      chain,
+      chainId,
+      chainName,
+      contractName: 'TurgaliumFlashUnwind',
+      address: specific,
+      source: 'env_chain',
+      estimatedGas: 0,
+    };
+  }
+
+  const shared = process.env.TURGALIUM_FLASH_UNWIND_DEFAULT?.trim();
+  if (isValidAddr(shared)) {
+    return {
+      status: 'deployed',
+      chain,
+      chainId,
+      chainName,
+      contractName: 'TurgaliumFlashUnwind',
+      address: shared,
+      source: 'env_default',
+      estimatedGas: 0,
+    };
+  }
+
+  const canonical = getCanonicalFlashUnwindDeployment(chain, opts?.manifestPathOverride);
+  if (canonical) {
+    return {
+      status: 'deployed',
+      chain,
+      chainId,
+      chainName,
+      contractName: 'TurgaliumFlashUnwind',
+      address: canonical.address,
+      source: 'canonical_manifest',
+      estimatedGas: 0,
+      deployTx: canonical.deployTx,
+      blockNumber: canonical.blockNumber,
+      verifiedAt: canonical.verifiedAt,
+      owner: canonical.owner,
+      pendingOwner: canonical.pendingOwner,
+    };
+  }
+
+  return needsDeploy();
+}
 
 interface Multicall3Call {
   target: string;
@@ -60,6 +313,7 @@ export interface AavePoolDebtInspection {
   reservesCount: number;
   activeDebts: AaveActiveDebtItem[];
   canRepayAllFromWallet: boolean;
+  deploymentStatus?: FlashUnwindDeploymentStatus;
   reason?: string;
 }
 
@@ -196,6 +450,7 @@ export async function inspectAavePoolActiveDebts(params: {
 }): Promise<AavePoolDebtInspection> {
   const { chain, poolAddress, userAddress } = params;
   const cfg = EVM_CHAINS[chain];
+  const deploymentStatus = cfg ? getFlashUnwindDeploymentStatus(chain) : undefined;
   if (!cfg || !EVM_ADDR_RE.test(poolAddress) || !EVM_ADDR_RE.test(userAddress)) {
     return {
       checked: false,
@@ -205,6 +460,7 @@ export async function inspectAavePoolActiveDebts(params: {
       reservesCount: 0,
       activeDebts: [],
       canRepayAllFromWallet: false,
+      ...(deploymentStatus ? { deploymentStatus } : {}),
       reason: 'Invalid chain, poolAddress, or userAddress.',
     };
   }
@@ -229,6 +485,7 @@ export async function inspectAavePoolActiveDebts(params: {
         reservesCount: 0,
         activeDebts: [],
         canRepayAllFromWallet: false,
+        deploymentStatus,
         reason: reservesRes.error?.message || 'Pool.getReservesList() returned empty result.',
       };
     }
@@ -243,6 +500,7 @@ export async function inspectAavePoolActiveDebts(params: {
         reservesCount: 0,
         activeDebts: [],
         canRepayAllFromWallet: true,
+        deploymentStatus,
       };
     }
 
@@ -268,6 +526,7 @@ export async function inspectAavePoolActiveDebts(params: {
         reservesCount: reserves.length,
         activeDebts: [],
         canRepayAllFromWallet: false,
+        deploymentStatus,
         reason: mc1.error?.message || 'Multicall3 getReserveData failed.',
       };
     }
@@ -303,6 +562,7 @@ export async function inspectAavePoolActiveDebts(params: {
         reservesCount: reserves.length,
         activeDebts: [],
         canRepayAllFromWallet: true,
+        deploymentStatus,
       };
     }
 
@@ -336,6 +596,7 @@ export async function inspectAavePoolActiveDebts(params: {
         reservesCount: reserves.length,
         activeDebts: [],
         canRepayAllFromWallet: false,
+        deploymentStatus,
         reason: mc2.error?.message || 'Multicall3 debt/balance scan failed.',
       };
     }
@@ -397,6 +658,7 @@ export async function inspectAavePoolActiveDebts(params: {
       reservesCount: reserves.length,
       activeDebts,
       canRepayAllFromWallet: activeDebts.every((d) => d.canRepayFull),
+      deploymentStatus,
     };
   } catch (err) {
     return {
@@ -407,6 +669,7 @@ export async function inspectAavePoolActiveDebts(params: {
       reservesCount: 0,
       activeDebts: [],
       canRepayAllFromWallet: false,
+      deploymentStatus,
       reason: err instanceof Error ? err.message : 'Unexpected RPC error inspecting Aave pool debts.',
     };
   }

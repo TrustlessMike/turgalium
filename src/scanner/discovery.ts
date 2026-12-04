@@ -1,6 +1,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { decodeAbiUint256Word } from '../defi/extractors.js';
-import { fetchWithTimeout } from '../lib/http.js';
+import { fetchWithTimeout, raceHedgedFailover } from '../lib/http.js';
+import { StaleWhileRevalidateCache } from '../server/cache.js';
 import { DEAD_BURN_ADDRESS, EVM_CHAINS } from './chains.js';
 import {
   decodeMulticall3Aggregate3,
@@ -235,6 +236,10 @@ export interface DexLiquidityBatchResult {
   error?: string;
 }
 
+const DEX_LIQUIDITY_CACHE_TTL_MS = 30_000;
+const DEX_LIQUIDITY_CACHE_MAX = 2048;
+const dexLiquidityCache = new Map<string, { expiresAt: number; info: DexLiquidityInfo | null }>();
+
 /**
  * Batch-verifies real DEX liquidity & spot price for up to 30 token addresses on a chain
  * using DexScreener's free public API, explicitly distinguishing a genuine 0-pair response
@@ -262,8 +267,27 @@ export async function fetchDexLiquidityBatchWithStatus(
     return { liquidity: out, ok: true, queriedAddresses };
   }
 
+  const useCache = isUsingNativeFetch();
+  const now = Date.now();
+  const uncached: string[] = [];
+  if (useCache) {
+    for (const addr of unique) {
+      const hit = dexLiquidityCache.get(`${chain}:${addr}`);
+      if (hit && hit.expiresAt > now) {
+        if (hit.info) out.set(addr, hit.info);
+        continue;
+      }
+      uncached.push(addr);
+    }
+    if (uncached.length === 0) {
+      return { liquidity: out, ok: true, queriedAddresses };
+    }
+  } else {
+    uncached.push(...unique);
+  }
+
   try {
-    const url = `https://api.dexscreener.com/tokens/v1/${slug}/${unique.join(',')}`;
+    const url = `https://api.dexscreener.com/tokens/v1/${slug}/${uncached.join(',')}`;
     const res = await fetchWithTimeout(url, undefined, 3500);
     if (!res.ok) {
       return {
@@ -337,6 +361,16 @@ export async function fetchDexLiquidityBatchWithStatus(
             dexId: pair.dexId ?? prev?.dexId,
           });
         }
+      }
+    }
+    if (useCache) {
+      const expiresAt = Date.now() + DEX_LIQUIDITY_CACHE_TTL_MS;
+      for (const addr of uncached) {
+        if (dexLiquidityCache.size >= DEX_LIQUIDITY_CACHE_MAX) {
+          const oldestKey = dexLiquidityCache.keys().next().value;
+          if (oldestKey !== undefined) dexLiquidityCache.delete(oldestKey);
+        }
+        dexLiquidityCache.set(`${chain}:${addr}`, { expiresAt, info: out.get(addr) ?? null });
       }
     }
     return { liquidity: out, ok: true, queriedAddresses };
@@ -775,7 +809,11 @@ export interface DiscoveredProtocolPosition {
  */
 const RABBY_PROTOCOL_CACHE_TTL_MS = 30_000;
 const RABBY_PROTOCOL_CACHE_MAX = 200;
-const rabbyProtocolCache = new Map<string, { expiresAt: number; data: DiscoveredProtocolPosition[] }>();
+const rabbyProtocolSwrCache = new StaleWhileRevalidateCache<string, DiscoveredProtocolPosition[]>({
+  maxEntries: RABBY_PROTOCOL_CACHE_MAX,
+  freshTtlMs: RABBY_PROTOCOL_CACHE_TTL_MS,
+  staleTtlMs: 120_000,
+});
 const rabbyProtocolInFlight = new Map<string, Promise<DiscoveredProtocolPosition[]>>();
 
 const ERC20_METADATA_CACHE_TTL_MS = 3_600_000;
@@ -783,8 +821,10 @@ const ERC20_METADATA_CACHE_MAX = 500;
 const erc20MetadataCache = new Map<string, { expiresAt: number; data: ResolvedErc20Metadata }>();
 
 export function clearDiscoveryCaches(): void {
-  rabbyProtocolCache.clear();
+  rabbyProtocolSwrCache.clear();
+  rabbyProtocolInFlight.clear();
   erc20MetadataCache.clear();
+  dexLiquidityCache.clear();
 }
 
 export async function discoverDefiProtocolPositions(
@@ -793,16 +833,8 @@ export async function discoverDefiProtocolPositions(
   if (!/^0x[0-9a-fA-F]{40}$/.test(walletAddress)) return [];
   const cacheKey = walletAddress.toLowerCase();
   const useCache = isUsingNativeFetch();
-  if (useCache) {
-    const cached = rabbyProtocolCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      return cached.data;
-    }
-  }
-  const existing = rabbyProtocolInFlight.get(cacheKey);
-  if (existing) return existing;
 
-  const task = (async (): Promise<DiscoveredProtocolPosition[]> => {
+  const fetchLive = async (): Promise<DiscoveredProtocolPosition[]> => {
   try {
     const res = await fetchWithTimeout(
       `https://api.rabby.io/v1/user/complex_protocol_list?id=${encodeURIComponent(walletAddress)}`,
@@ -959,24 +991,21 @@ export async function discoverDefiProtocolPositions(
       }
     }
 
-    if (useCache) {
-      if (rabbyProtocolCache.size >= RABBY_PROTOCOL_CACHE_MAX) {
-        const oldestKey = rabbyProtocolCache.keys().next().value;
-        if (oldestKey !== undefined) rabbyProtocolCache.delete(oldestKey);
-      }
-      rabbyProtocolCache.set(cacheKey, {
-        expiresAt: Date.now() + RABBY_PROTOCOL_CACHE_TTL_MS,
-        data: out,
-      });
-    }
     return out;
   } catch {
     return [];
   }
-  })().finally(() => {
+  };
+
+  if (useCache) {
+    return (await rabbyProtocolSwrCache.run(cacheKey, fetchLive)).value;
+  }
+
+  const existing = rabbyProtocolInFlight.get(cacheKey);
+  if (existing) return existing;
+  const task = fetchLive().finally(() => {
     rabbyProtocolInFlight.delete(cacheKey);
   });
-
   rabbyProtocolInFlight.set(cacheKey, task);
   return task;
 }
@@ -1686,78 +1715,81 @@ export async function fetchSolanaWalletBalances(
   if (existing) return existing;
 
   const task = (async (): Promise<SolanaWalletBalance> => {
-    let lastErr: unknown;
-    for (const rpcUrl of SOLANA_RPC_URLS) {
-      try {
-        const res = await fetchWithTimeout(
-          rpcUrl,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify([
-              { jsonrpc: '2.0', id: 1, method: 'getBalance', params: [pubkey, { commitment: 'confirmed' }] },
-              {
-                jsonrpc: '2.0',
-                id: 2,
-                method: 'getTokenAccountsByOwner',
-                params: [pubkey, { mint: SOLANA_USDC_MINT }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-              },
-            ]),
-          },
-          4500
-        );
-        if (!res.ok) {
-          lastErr = new Error(`Solana RPC HTTP ${res.status}`);
-          continue;
-        }
+    const bodyJson = JSON.stringify([
+      { jsonrpc: '2.0', id: 1, method: 'getBalance', params: [pubkey, { commitment: 'confirmed' }] },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'getTokenAccountsByOwner',
+        params: [pubkey, { mint: SOLANA_USDC_MINT }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
+      },
+    ]);
 
-        const parsed = (await res.json()) as Array<{
-          id: number;
-          result?: {
-            context?: { slot?: number };
-            value?:
-              | number
-              | Array<{
-                  account?: {
-                    data?: {
-                      parsed?: { info?: { tokenAmount?: { uiAmount?: number } } };
+    try {
+      return await raceHedgedFailover(
+        SOLANA_RPC_URLS,
+        async (rpcUrl, signal) => {
+          const res = await fetchWithTimeout(
+            rpcUrl,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: bodyJson,
+            },
+            4500,
+            undefined,
+            signal
+          );
+          if (!res.ok) {
+            throw new Error(`Solana RPC HTTP ${res.status}`);
+          }
+
+          const parsed = (await res.json()) as Array<{
+            id: number;
+            result?: {
+              context?: { slot?: number };
+              value?:
+                | number
+                | Array<{
+                    account?: {
+                      data?: {
+                        parsed?: { info?: { tokenAmount?: { uiAmount?: number } } };
+                      };
                     };
-                  };
-                }>;
+                  }>;
+            };
+          }>;
+
+          const byId = new Map((Array.isArray(parsed) ? parsed : [parsed]).map((r) => [r.id, r]));
+          const balRes = byId.get(1)?.result;
+          const tokRes = byId.get(2)?.result;
+          if (!balRes) {
+            throw new Error('Solana RPC returned empty balance response');
+          }
+
+          const lamports = typeof balRes.value === 'number' ? balRes.value : 0;
+          const accounts = Array.isArray(tokRes?.value) ? tokRes.value : [];
+          const usdcBalance = accounts.reduce(
+            (sum, acc) => sum + Number(acc.account?.data?.parsed?.info?.tokenAmount?.uiAmount ?? 0),
+            0
+          );
+
+          return {
+            address: pubkey,
+            solBalance: Number((lamports / 1e9).toFixed(6)),
+            usdcBalance: Number(usdcBalance.toFixed(6)),
+            hasUsdcAta: accounts.length > 0,
+            slot: balRes.context?.slot ?? 0,
+            checkedAt: new Date().toISOString(),
           };
-        }>;
-
-        const byId = new Map((Array.isArray(parsed) ? parsed : [parsed]).map((r) => [r.id, r]));
-        const balRes = byId.get(1)?.result;
-        const tokRes = byId.get(2)?.result;
-        if (!balRes) {
-          lastErr = new Error('Solana RPC returned empty balance response');
-          continue;
-        }
-
-        const lamports = typeof balRes.value === 'number' ? balRes.value : 0;
-        const accounts = Array.isArray(tokRes?.value) ? tokRes.value : [];
-        const usdcBalance = accounts.reduce(
-          (sum, acc) => sum + Number(acc.account?.data?.parsed?.info?.tokenAmount?.uiAmount ?? 0),
-          0
-        );
-
-        return {
-          address: pubkey,
-          solBalance: Number((lamports / 1e9).toFixed(6)),
-          usdcBalance: Number(usdcBalance.toFixed(6)),
-          hasUsdcAta: accounts.length > 0,
-          slot: balRes.context?.slot ?? 0,
-          checkedAt: new Date().toISOString(),
-        };
-      } catch (err) {
-        lastErr = err;
-      }
+        },
+        { hedgeDelayMs: 180, timeoutMs: 4500 }
+      );
+    } catch (lastErr) {
+      throw new Error(
+        `Solana RPC unavailable (${lastErr instanceof Error ? lastErr.message : 'timeout'})`
+      );
     }
-
-    throw new Error(
-      `Solana RPC unavailable (${lastErr instanceof Error ? lastErr.message : 'timeout'})`
-    );
   })().finally(() => {
     inFlightSolanaBalances.delete(pubkey);
   });

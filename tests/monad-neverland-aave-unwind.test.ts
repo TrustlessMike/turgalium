@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net';
 import {
   buildAaveRepayPreSteps,
   encodeAaveV3RepayCalldata,
+  getFlashUnwindDeploymentStatus,
+  inspectAavePoolActiveDebts,
   AAVE_V3_UNWIND_SELECTORS,
   type AavePoolDebtInspection,
 } from '../src/defi/aave-unwind.js';
@@ -234,9 +236,81 @@ test('Wave 25: When wallet lacks debt token, safety guard blocks liquidation and
             },
           ],
         }),
+        aaveFlashUnwindPlannerFn: async () => ({
+          checked: true,
+          supported: false,
+          mode: 'unprofitable',
+          lendingFamily: 'aave_v3',
+          flashProviderName: 'Neverland',
+          flashProviderAddress: NEVERLAND_POOL,
+          chain: 'monad',
+          chainId: 143,
+          chainName: 'Monad',
+          poolAddress: NEVERLAND_POOL,
+          protocolName: 'Neverland',
+          userAddress: USER_ADDR,
+          recipient: USER_ADDR,
+          flashUnwindContract: null,
+          contractDeployed: false,
+          deploymentStatus: getFlashUnwindDeploymentStatus('monad', { contractOverride: null }),
+          previewOnly: true,
+          flashLoanPremiumBps: 50,
+          slippageBps: 100,
+          collaterals: [],
+          activeDebts: [],
+          swaps: [],
+          estimatedNetSurplus: [],
+          transactions: [],
+          notes: [],
+          reason: 'Mocked unavailable flash route',
+        }),
       }),
     /Hold 130\.375001 USDC on Monad to unlock 1-Click Repay \+ Full Withdraw/i
   );
+});
+
+test('Canonical deployments.json enriches inspectAavePoolActiveDebts with deploymentStatus metadata', async () => {
+  const prevMonad = process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+  const prevHyper = process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+  const prevDefault = process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+  delete process.env.TURGALIUM_FLASH_UNWIND_MONAD;
+  delete process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM;
+  delete process.env.TURGALIUM_FLASH_UNWIND_DEFAULT;
+  try {
+    const mockEmptyReservesRpc = (async () => ({
+      result: '0x' + '0'.repeat(128),
+      rpcUrl: 'mock',
+    })) as any;
+
+    const monadInspection = await inspectAavePoolActiveDebts({
+      chain: 'monad',
+      poolAddress: NEVERLAND_POOL,
+      userAddress: USER_ADDR,
+      rpcCallFn: mockEmptyReservesRpc,
+    });
+    assert.equal(monadInspection.deploymentStatus?.status, 'deployed');
+    assert.equal(monadInspection.deploymentStatus?.source, 'canonical_manifest');
+    assert.equal(
+      monadInspection.deploymentStatus?.address,
+      '0x1F76416972DbB2e49761d3148455537A0aa14975'
+    );
+    assert.equal(monadInspection.deploymentStatus?.estimatedGas, 0);
+
+    const hyperInspection = await inspectAavePoolActiveDebts({
+      chain: 'hyperevm',
+      poolAddress: '0x00A89d7a5A02160f20150EbEA7a2b5E4879A1A8b',
+      userAddress: USER_ADDR,
+      rpcCallFn: mockEmptyReservesRpc,
+    });
+    assert.equal(hyperInspection.deploymentStatus?.status, 'needs_deploy');
+    assert.equal(hyperInspection.deploymentStatus?.address, null);
+    assert.ok((hyperInspection.deploymentStatus?.estimatedGas ?? 0) >= 7_000_000);
+    assert.match(hyperInspection.deploymentStatus?.deployNote ?? '', /Big Blocks/i);
+  } finally {
+    if (prevMonad !== undefined) process.env.TURGALIUM_FLASH_UNWIND_MONAD = prevMonad;
+    if (prevHyper !== undefined) process.env.TURGALIUM_FLASH_UNWIND_HYPEREVM = prevHyper;
+    if (prevDefault !== undefined) process.env.TURGALIUM_FLASH_UNWIND_DEFAULT = prevDefault;
+  }
 });
 
 test('Wave 25: HTTP POST /api/defi/aave-unwind-plan rejects spoofed pools fail-closed (400)', async () => {

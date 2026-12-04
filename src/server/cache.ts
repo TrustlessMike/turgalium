@@ -278,3 +278,260 @@ export class InFlightCoalescer<K, V> {
     return { value, cached: false, coalesced: false };
   }
 }
+
+export interface SwrCacheOptions {
+  maxEntries: number;
+  freshTtlMs: number;
+  /** Extra stale-while-revalidate window AFTER freshTtlMs expires (defaults to 3x freshTtlMs). */
+  staleTtlMs?: number;
+  nowMs?: () => number;
+}
+
+export type SwrCacheStatus = 'hit' | 'stale' | 'coalesced' | 'miss';
+
+export interface SwrCacheResult<V> {
+  value: V;
+  status: SwrCacheStatus;
+  cached: boolean;
+  stale: boolean;
+  coalesced: boolean;
+  ageMs: number;
+  freshTtlMs: number;
+}
+
+interface SwrEntry<V> {
+  value: V;
+  createdAt: number;
+  freshUntil: number;
+  staleUntil: number;
+}
+
+export interface SwrCacheStats {
+  size: number;
+  inFlight: number;
+  hits: number;
+  staleHits: number;
+  misses: number;
+  coalesced: number;
+  backgroundRevalidations: number;
+}
+
+/**
+ * Bounded LRU Stale-While-Revalidate (SWR) cache with in-flight promise coalescing.
+ *
+ * - Within `freshTtlMs`: returns immediately (`status: 'hit'`, sub-microsecond L1 lookup).
+ * - Within `freshTtlMs .. freshTtlMs + staleTtlMs`: returns stale value immediately
+ *   (`status: 'stale'`) while firing at most one coalesced background refresh.
+ * - On cold miss: coalesces concurrent identical callers into a single `factory()` invocation.
+ * - With `refresh: true`: bypasses fresh, stale, and existing in-flight entries to force live reload.
+ * - Strictly bounded to `maxEntries` via O(1) Map LRU eviction (NaN/non-finite safe).
+ */
+export class StaleWhileRevalidateCache<K, V> {
+  private readonly store = new Map<K, SwrEntry<V>>();
+  private readonly inFlight = new Map<K, Promise<V>>();
+  private readonly maxEntries: number;
+  readonly freshTtlMs: number;
+  readonly staleTtlMs: number;
+  private readonly nowMs: () => number;
+
+  private hitsCount = 0;
+  private staleHitsCount = 0;
+  private missesCount = 0;
+  private coalescedCount = 0;
+  private bgRevalidationsCount = 0;
+
+  constructor(opts: SwrCacheOptions) {
+    const rawMax = Number.isFinite(opts.maxEntries) ? opts.maxEntries : 1;
+    const rawFresh = Number.isFinite(opts.freshTtlMs) ? opts.freshTtlMs : 1;
+    this.maxEntries = Math.max(1, Math.floor(rawMax));
+    this.freshTtlMs = Math.max(1, Math.floor(rawFresh));
+    const rawStale =
+      opts.staleTtlMs !== undefined && Number.isFinite(opts.staleTtlMs)
+        ? opts.staleTtlMs
+        : this.freshTtlMs * 3;
+    this.staleTtlMs = Math.max(0, Math.floor(rawStale));
+    this.nowMs = opts.nowMs ?? (() => Date.now());
+  }
+
+  get size(): number {
+    this.pruneExpired();
+    return this.store.size;
+  }
+
+  get inFlightSize(): number {
+    return this.inFlight.size;
+  }
+
+  stats(): SwrCacheStats {
+    return {
+      size: this.store.size,
+      inFlight: this.inFlight.size,
+      hits: this.hitsCount,
+      staleHits: this.staleHitsCount,
+      misses: this.missesCount,
+      coalesced: this.coalescedCount,
+      backgroundRevalidations: this.bgRevalidationsCount,
+    };
+  }
+
+  /**
+   * Synchronous zero-Promise L1 peek. Returns `'fresh'` or `'stale'` entry if still within
+   * the SWR window, or `undefined` if missing / fully expired.
+   */
+  peek(key: K): { state: 'fresh' | 'stale'; value: V; ageMs: number } | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    const now = this.nowMs();
+    if (now >= entry.staleUntil) {
+      this.store.delete(key);
+      return undefined;
+    }
+    if (this.store.size > 1) {
+      this.store.delete(key);
+      this.store.set(key, entry);
+    }
+    const ageMs = Math.max(0, now - entry.createdAt);
+    return {
+      state: now < entry.freshUntil ? 'fresh' : 'stale',
+      value: entry.value,
+      ageMs,
+    };
+  }
+
+  set(key: K, value: V): this {
+    const now = this.nowMs();
+    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
+      this.pruneExpired(now);
+    }
+    this.store.delete(key);
+    this.store.set(key, {
+      value,
+      createdAt: now,
+      freshUntil: now + this.freshTtlMs,
+      staleUntil: now + this.freshTtlMs + this.staleTtlMs,
+    });
+    if (this.store.size > this.maxEntries) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    return this;
+  }
+
+  delete(key: K): boolean {
+    return this.store.delete(key);
+  }
+
+  clear(): void {
+    this.store.clear();
+    this.inFlight.clear();
+  }
+
+  pruneExpired(now = this.nowMs()): number {
+    let removed = 0;
+    for (const [k, entry] of this.store.entries()) {
+      if (now >= entry.staleUntil) {
+        this.store.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  private launchFetch(
+    key: K,
+    factory: (ctx: { isBackgroundRevalidate: boolean }) => Promise<V>,
+    isBackgroundRevalidate: boolean,
+    cachePredicate?: (value: V) => boolean
+  ): Promise<V> {
+    let promise!: Promise<V>;
+    promise = (async () => {
+      try {
+        const value = await factory({ isBackgroundRevalidate });
+        if (!cachePredicate || cachePredicate(value)) {
+          this.set(key, value);
+        }
+        return value;
+      } finally {
+        if (this.inFlight.get(key) === promise) {
+          this.inFlight.delete(key);
+        }
+      }
+    })();
+    this.inFlight.set(key, promise);
+    return promise;
+  }
+
+  async run(
+    key: K,
+    factory: (ctx: { isBackgroundRevalidate: boolean }) => Promise<V>,
+    opts?: {
+      refresh?: boolean;
+      cachePredicate?: (value: V) => boolean;
+      allowBackgroundRevalidate?: boolean;
+    }
+  ): Promise<SwrCacheResult<V>> {
+    const refresh = Boolean(opts?.refresh);
+
+    if (!refresh) {
+      const hit = this.peek(key);
+      if (hit) {
+        if (hit.state === 'fresh') {
+          this.hitsCount += 1;
+          return {
+            value: hit.value,
+            status: 'hit',
+            cached: true,
+            stale: false,
+            coalesced: false,
+            ageMs: hit.ageMs,
+            freshTtlMs: this.freshTtlMs,
+          };
+        }
+        // Stale-While-Revalidate: return immediately and refresh in background (coalesced)
+        this.staleHitsCount += 1;
+        if (opts?.allowBackgroundRevalidate !== false && !this.inFlight.has(key)) {
+          this.bgRevalidationsCount += 1;
+          void this.launchFetch(key, factory, true, opts?.cachePredicate).catch(() => undefined);
+        }
+        return {
+          value: hit.value,
+          status: 'stale',
+          cached: true,
+          stale: true,
+          coalesced: false,
+          ageMs: hit.ageMs,
+          freshTtlMs: this.freshTtlMs,
+        };
+      }
+
+      const existing = this.inFlight.get(key);
+      if (existing) {
+        this.coalescedCount += 1;
+        const value = await existing;
+        return {
+          value,
+          status: 'coalesced',
+          cached: false,
+          stale: false,
+          coalesced: true,
+          ageMs: 0,
+          freshTtlMs: this.freshTtlMs,
+        };
+      }
+    }
+
+    this.missesCount += 1;
+    const value = await this.launchFetch(key, factory, false, opts?.cachePredicate);
+    return {
+      value,
+      status: 'miss',
+      cached: false,
+      stale: false,
+      coalesced: false,
+      ageMs: 0,
+      freshTtlMs: this.freshTtlMs,
+    };
+  }
+}

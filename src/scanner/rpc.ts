@@ -1,4 +1,10 @@
+import { StaleWhileRevalidateCache } from '../server/cache.js';
 import type { ChainConfig, TokenDescriptor } from './types.js';
+
+const NATIVE_FETCH = globalThis.fetch;
+function isUsingNativeFetch(): boolean {
+  return globalThis.fetch === NATIVE_FETCH;
+}
 
 const BALANCE_OF_SELECTOR = '70a08231'; // balanceOf(address)
 const AGGREGATE3_SELECTOR = '82ad56cb'; // aggregate3((address,bool,bytes)[])
@@ -8,6 +14,14 @@ const WORD_0 = ZEROS_64;
 const WORD_1 = '0000000000000000000000000000000000000000000000000000000000000001';
 const WORD_20 = '0000000000000000000000000000000000000000000000000000000000000020';
 const WORD_60 = '0000000000000000000000000000000000000000000000000000000000000060';
+
+// Precomputed 32-byte ABI uint words for 0..1024 and bounded address pad cache
+const PAD32_UINT_LUT: readonly string[] = Array.from({ length: 1025 }, (_, i) => {
+  const hex = i.toString(16);
+  return ZEROS_64.slice(hex.length) + hex;
+});
+const PAD32_ADDR_CACHE = new Map<string, string>();
+const MAX_PAD32_ADDR_CACHE = 4096;
 
 const HEX_VAL = new Int8Array(128).fill(-1);
 for (let c = 48; c <= 57; c++) HEX_VAL[c] = c - 48; // '0'-'9'
@@ -45,12 +59,22 @@ function strip0x(hex: string): string {
 }
 
 function pad32(hex: string): string {
+  const cached = PAD32_ADDR_CACHE.get(hex);
+  if (cached !== undefined) return cached;
   const clean = strip0x(hex).toLowerCase();
   const len = clean.length;
-  return len >= 64 ? clean : ZEROS_64.slice(len) + clean;
+  const out = len >= 64 ? clean : ZEROS_64.slice(len) + clean;
+  if (len === 40) {
+    if (PAD32_ADDR_CACHE.size >= MAX_PAD32_ADDR_CACHE) {
+      PAD32_ADDR_CACHE.clear();
+    }
+    PAD32_ADDR_CACHE.set(hex, out);
+  }
+  return out;
 }
 
 function pad32Uint(n: number): string {
+  if (n >= 0 && n <= 1024) return PAD32_UINT_LUT[n];
   const hex = n.toString(16);
   return ZEROS_64.slice(hex.length) + hex;
 }
@@ -268,6 +292,10 @@ export interface RpcCircuitBreakerConfig {
   circuitBreakerCooldownMs?: number;
   rateLimitErrorThreshold?: number;
   nowMs?: () => number;
+  /** Explicitly opt in/out of L1 SWR metadata caching for read-only eth_blockNumber/eth_gasPrice/eth_getBalance calls. */
+  useMetadataCache?: boolean;
+  /** Bypass L1 RPC metadata cache and force a live RPC round-trip. */
+  refresh?: boolean;
 }
 
 interface RpcEndpointCircuitState {
@@ -305,6 +333,16 @@ const rpcCircuitStates = new Map<string, RpcEndpointCircuitState>();
 const rpcLatencyEwmaMs = new Map<string, number>();
 const batchUnsupportedEndpoints = new Map<string, number>();
 const BATCH_UNSUPPORTED_TTL_MS = 10 * 60_000;
+const rpcMetadataSwrCache = new StaleWhileRevalidateCache<
+  string,
+  { result?: unknown; error?: { message?: string; code?: number } }
+>({
+  maxEntries: 512,
+  freshTtlMs: 6_000,
+  staleTtlMs: 18_000,
+  nowMs: () => circuitBreakerNowMs(),
+});
+const CACHEABLE_RPC_METADATA_METHODS = new Set(['eth_blockNumber', 'eth_gasPrice', 'eth_getBalance']);
 let circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
 let circuitBreakerThreshold = DEFAULT_RPC_RATE_LIMIT_THRESHOLD;
 let circuitBreakerNowMs: () => number = () => Date.now();
@@ -330,6 +368,7 @@ export function resetRpcCircuitBreaker(): void {
   rpcCircuitStates.clear();
   rpcLatencyEwmaMs.clear();
   batchUnsupportedEndpoints.clear();
+  rpcMetadataSwrCache.clear();
   circuitBreakerCooldownMs = getEnvDefaultCooldownMs();
   circuitBreakerThreshold = DEFAULT_RPC_RATE_LIMIT_THRESHOLD;
   circuitBreakerNowMs = () => Date.now();
@@ -338,6 +377,10 @@ export function resetRpcCircuitBreaker(): void {
   rpcTotalFailovers = 0;
   rpcCircuitBreakerTrips = 0;
   rpcCircuitBreakerSkips = 0;
+}
+
+export function getRpcMetadataCacheStats() {
+  return rpcMetadataSwrCache.stats();
 }
 
 export function isRateLimitRpcError(error?: JsonRpcErrorLike): boolean {
@@ -897,6 +940,34 @@ async function attemptCallOnEndpoint<T>(
 }
 
 export async function evmJsonRpcCall<T = string>(
+  rpcUrls: string[],
+  method: string,
+  params: unknown[],
+  timeoutMs = 3800,
+  circuitOpts?: RpcCircuitBreakerConfig
+): Promise<{ result?: T; error?: { message?: string; code?: number } }> {
+  const enableMetaCache =
+    CACHEABLE_RPC_METADATA_METHODS.has(method) &&
+    (circuitOpts?.useMetadataCache === true ||
+      (circuitOpts?.useMetadataCache !== false && isUsingNativeFetch()));
+
+  if (enableMetaCache && rpcUrls.length > 0) {
+    const cacheKey = `${rpcUrls[0]}:${method}:${params.length > 0 ? JSON.stringify(params) : ''}`;
+    const outcome = await rpcMetadataSwrCache.run(
+      cacheKey,
+      () => evmJsonRpcCallUncached<T>(rpcUrls, method, params, timeoutMs, circuitOpts),
+      {
+        refresh: Boolean(circuitOpts?.refresh),
+        cachePredicate: (val) => val.result !== undefined && val.error === undefined,
+      }
+    );
+    return outcome.value as { result?: T; error?: { message?: string; code?: number } };
+  }
+
+  return evmJsonRpcCallUncached<T>(rpcUrls, method, params, timeoutMs, circuitOpts);
+}
+
+async function evmJsonRpcCallUncached<T = string>(
   rpcUrls: string[],
   method: string,
   params: unknown[],
