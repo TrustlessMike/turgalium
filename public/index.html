@@ -26,7 +26,7 @@
         rel="stylesheet"
       />
     </noscript>
-    <link rel="stylesheet" href="/styles.css?v=20" />
+    <link rel="stylesheet" href="/styles.css?v=21" />
   </head>
   <body>
     <!-- =============================================================== -->
@@ -517,6 +517,9 @@
                 <div class="sweep-cta-note" id="sweepCtaNote">
                   Sweeps directly to your Solana wallet
                 </div>
+
+                <!-- Step-Based Execution Hooks & Auto-Sign / Signature Collapse Strip -->
+                <div class="step-hooks-strip hidden" id="stepHooksStrip" role="region" aria-label="Step hooks and signature optimization"></div>
 
                 <!-- Bounded Per-Chain Quick Queue (Pro Mode Only) -->
                 <div class="chain-queue-list pro-only" id="chainQueueList"></div>
@@ -1275,6 +1278,6 @@
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=25"></script>
+    <script type="module" src="/app.js?v=26"></script>
   </body>
 </html>

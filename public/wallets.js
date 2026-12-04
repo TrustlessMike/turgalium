@@ -499,10 +499,13 @@ let cachedBatchCapabilities = {
   probed: false,
   anySupported: false,
   anyPaymaster: false,
+  anyPermissions: false,
   supportedChains: [],
+  permissionChains: [],
   details: {},
   modeLabel: 'EIP-5792 Ready (connect MetaMask, Rabby, Coinbase, or Phantom)',
 };
+let activeAutoSignSession = null;
 let walletSdkConfig = {
   coinbaseSmartWalletEnabled: true,
   walletConnectProjectId: null,
@@ -884,6 +887,9 @@ function attachEvmListeners(provider, callbacks = {}) {
     }
     const previousAddress = connectedEvmAddress;
     connectedEvmAddress = next;
+    if (String(previousAddress || '').toLowerCase() !== String(connectedEvmAddress).toLowerCase()) {
+      revokeAutoSignSession();
+    }
     await detectWalletBatchCapabilities(connectedEvmAddress);
     if (String(previousAddress || '').toLowerCase() !== String(connectedEvmAddress).toLowerCase()) {
       dispatchWalletChangedEvent({
@@ -972,10 +978,13 @@ export function disconnectEvmWallet() {
     probed: false,
     anySupported: false,
     anyPaymaster: false,
+    anyPermissions: false,
     supportedChains: [],
+    permissionChains: [],
     details: {},
     modeLabel: 'EIP-5792 Ready (connect MetaMask, Rabby, Coinbase, or Phantom)',
   };
+  activeAutoSignSession = null;
   if (typeof prevProvider?.disconnect === 'function') {
     try {
       Promise.resolve(prevProvider.disconnect()).catch(() => {});
@@ -1043,13 +1052,190 @@ export function getWalletBatchCapabilities() {
 
 export function isChainBatchSupported(chainId) {
   const entry = cachedBatchCapabilities.details[Number(chainId)];
-  return entry || { supported: false, status: 'unknown', paymaster: false };
+  return entry || { supported: false, status: 'unknown', paymaster: false, permissions: false };
+}
+
+export function isChainAutoSignSupported(chainId) {
+  const entry = cachedBatchCapabilities.details[Number(chainId)];
+  return Boolean(entry?.permissions);
+}
+
+export function getActiveAutoSignSession() {
+  if (!activeAutoSignSession || !connectedEvmAddress) return null;
+  if (
+    typeof activeAutoSignSession.expiresAt !== 'number' ||
+    !Number.isFinite(activeAutoSignSession.expiresAt) ||
+    activeAutoSignSession.expiresAt <= Date.now()
+  ) {
+    activeAutoSignSession = null;
+    return null;
+  }
+  if (
+    !activeAutoSignSession.ownerAddress ||
+    activeAutoSignSession.ownerAddress.toLowerCase() !== connectedEvmAddress.toLowerCase()
+  ) {
+    activeAutoSignSession = null;
+    return null;
+  }
+  if (
+    !activeAutoSignSession.permissionsContext ||
+    !activeAutoSignSession.lockedSolanaDestination ||
+    !Array.isArray(activeAutoSignSession.allowedTargets) ||
+    activeAutoSignSession.allowedTargets.length === 0
+  ) {
+    activeAutoSignSession = null;
+    return null;
+  }
+  return { ...activeAutoSignSession };
+}
+
+export function revokeAutoSignSession() {
+  const had = Boolean(activeAutoSignSession);
+  activeAutoSignSession = null;
+  if (had && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('turgalium:autosign-changed', { detail: { active: false } }));
+  }
+  return had;
+}
+
+/**
+ * Requests a bounded, destination-locked ERC-7715 `wallet_grantPermissions` session grant
+ * on smart-account wallets that advertise `permissions` capability.
+ * Never asks for private keys; stores permission context in memory only (cleared on disconnect).
+ */
+export async function requestErc7715SessionGrant(grantRequest) {
+  if (!activeEvmProvider || !connectedEvmAddress) {
+    throw new Error('Connect an EVM wallet supporting ERC-7715 before enabling Auto-Sign.');
+  }
+  if (!grantRequest || grantRequest.method !== 'wallet_grantPermissions' || !Array.isArray(grantRequest.params)) {
+    throw new Error('Invalid ERC-7715 session grant request payload.');
+  }
+  const lockedSol = String(grantRequest.lockedSolanaDestination || '').trim();
+  if (!lockedSol || !isValidSolanaBase58(lockedSol)) {
+    throw new Error('Auto-Sign session must be strictly locked to a verified Solana destination.');
+  }
+  const maxUsd = Number(grantRequest.maxUsd);
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0 || maxUsd > 50_000) {
+    throw new Error('Auto-Sign session maxUsd must be between $0.01 and $50,000.');
+  }
+  const allowedTargets = Array.from(
+    new Set(
+      (Array.isArray(grantRequest.allowedTargets) ? grantRequest.allowedTargets : [])
+        .map((a) => String(a || '').trim().toLowerCase())
+        .filter((a) => /^0x[0-9a-f]{40}$/.test(a))
+    )
+  );
+  if (allowedTargets.length === 0) {
+    throw new Error('Auto-Sign session requires at least one allowlisted 0x target contract.');
+  }
+  const expiresAtSec = Number(grantRequest.expiresAt);
+  const expiresAtMs = expiresAtSec * 1000;
+  if (!Number.isFinite(expiresAtSec) || expiresAtMs <= Date.now() || expiresAtMs > Date.now() + 3_700_000) {
+    throw new Error('Auto-Sign session expiry must be bounded within 60 minutes.');
+  }
+  await ensureEvmChain(grantRequest.chainId);
+
+  try {
+    const res = await activeEvmProvider.request({
+      method: 'wallet_grantPermissions',
+      params: grantRequest.params,
+    });
+    const first = Array.isArray(res) ? res[0] : res;
+    const permissionsContext =
+      first?.context || first?.permissionsContext || first?.permissionContext || null;
+    if (!permissionsContext) {
+      throw new Error('Wallet did not return a valid ERC-7715 permissions context.');
+    }
+    const delegationManager = first?.signerMeta?.delegationManager || first?.delegationManager || null;
+
+    activeAutoSignSession = {
+      active: true,
+      sessionId: `erc7715_${Date.now().toString(36)}`,
+      mode: 'erc7715_wallet_permission',
+      ownerAddress: connectedEvmAddress,
+      chain: grantRequest.chain,
+      chainId: Number(grantRequest.chainId),
+      chains: [grantRequest.chain],
+      grantedAt: Date.now(),
+      expiresAt: expiresAtMs,
+      maxUsd,
+      lockedSolanaDestination: lockedSol,
+      allowedTargets,
+      permissionsContext,
+      delegationManager,
+      rawGrant: first || res || null,
+    };
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('turgalium:autosign-changed', { detail: { active: true, session: getActiveAutoSignSession() } })
+      );
+    }
+    return getActiveAutoSignSession();
+  } catch (err) {
+    if (isUserRejectedError(err)) throw err;
+    const code = err?.code ?? err?.cause?.code;
+    const msg = String(err?.message || '').toLowerCase();
+    if (
+      code === -32601 ||
+      code === 4200 ||
+      msg.includes('method not found') ||
+      msg.includes('does not exist') ||
+      msg.includes('not supported') ||
+      msg.includes('unsupported')
+    ) {
+      const wrapped = new Error(
+        'Connected wallet does not support ERC-7715 wallet_grantPermissions yet. Use EIP-5792 1-signature atomic batching or upgrade to MetaMask Smart Account / Coinbase Smart Wallet.'
+      );
+      wrapped.unsupportedErc7715 = true;
+      throw wrapped;
+    }
+    throw err;
+  }
+}
+
+export function isSolanaSignAllSupported() {
+  if (!activeSolanaSession || !connectedSolanaAddress) return false;
+  if (activeSolanaSession.kind === 'standard') {
+    const f = activeSolanaSession.wallet?.features;
+    return Boolean(typeof f?.['solana:signTransaction']?.signTransaction === 'function');
+  }
+  const provider =
+    activeSolanaSession?.provider ||
+    (typeof window !== 'undefined'
+      ? window.phantom?.solana || window.backpack?.solana || window.backpack || window.solflare || window.solana
+      : null);
+  return Boolean(
+    provider &&
+      (typeof provider.signAndSendAllTransactions === 'function' ||
+        typeof provider.signAllTransactions === 'function')
+  );
+}
+
+export function getWalletExecutionCapabilitySnapshot() {
+  const eip5792SupportedByChain = {};
+  const erc7715SupportedByChain = {};
+  for (const [idStr, info] of Object.entries(cachedBatchCapabilities.details || {})) {
+    if (info?.supported) eip5792SupportedByChain[idStr] = true;
+    if (info?.permissions) erc7715SupportedByChain[idStr] = true;
+  }
+  return {
+    evmConnected: Boolean(connectedEvmAddress && activeEvmProvider),
+    evmWalletName: connectedWalletName || undefined,
+    eip5792SupportedByChain,
+    erc7715SupportedByChain,
+    erc7715ActiveSession: getActiveAutoSignSession(),
+    solanaConnected: Boolean(connectedSolanaAddress && activeSolanaSession),
+    solanaWalletName: connectedSolanaWalletName || undefined,
+    solanaSignAllSupported: isSolanaSignAllSupported(),
+  };
 }
 
 function parseCapabilitiesResponse(raw, chainIds) {
   const details = {};
   const supportedChains = [];
+  const permissionChains = [];
   let anyPaymaster = false;
+  let anyPermissions = false;
 
   if (raw && typeof raw === 'object') {
     const wildcard = raw['0x0'] || raw['0x00'];
@@ -1062,12 +1248,23 @@ function parseCapabilitiesResponse(raw, chainIds) {
         atomicStatus === 'ready' ||
         entry?.atomicBatch?.supported === true;
       const paymaster = Boolean(entry?.paymasterService?.supported);
+      const permissions = Boolean(
+        entry?.permissions?.supported ||
+          entry?.sessionKeys?.supported ||
+          entry?.erc7715?.supported ||
+          entry?.permissions?.status === 'supported'
+      );
       if (supported) supportedChains.push(id);
       if (paymaster) anyPaymaster = true;
+      if (permissions) {
+        anyPermissions = true;
+        permissionChains.push(id);
+      }
       details[id] = {
         supported,
         status: atomicStatus || (supported ? 'supported' : 'unsupported'),
         paymaster,
+        permissions,
       };
     }
   }
@@ -1077,9 +1274,13 @@ function parseCapabilitiesResponse(raw, chainIds) {
     probed: true,
     anySupported,
     anyPaymaster,
+    anyPermissions,
     supportedChains,
+    permissionChains,
     details,
-    modeLabel: anySupported
+    modeLabel: anyPermissions
+      ? `ERC-7715 Auto-Sign + EIP-5792 Atomic (${supportedChains.length}/${chainIds.length} chains${anyPaymaster ? ' + Paymaster' : ''})`
+      : anySupported
       ? `EIP-5792 Atomic Batch Armed (${supportedChains.length}/${chainIds.length} chains · 1 Click / Chain${anyPaymaster ? ' + Paymaster' : ''})`
       : 'Legacy Sequential Fallback (wallet does not advertise EIP-5792)',
   };
@@ -1095,7 +1296,9 @@ export async function detectWalletBatchCapabilities(address = connectedEvmAddres
       probed: false,
       anySupported: false,
       anyPaymaster: false,
+      anyPermissions: false,
       supportedChains: [],
+      permissionChains: [],
       details: {},
       modeLabel: 'EIP-5792 Ready (connect MetaMask, Rabby, Coinbase, or Phantom)',
     };
@@ -1764,12 +1967,33 @@ export async function sendEip5792Batch({
     value: c.value || '0x0',
   }));
 
-  const capabilities = buildEip5792Capabilities({
+  const baseCapabilities = buildEip5792Capabilities({
     chainId,
     paymasterUrl,
     paymasterContext,
     batchCapabilities: cachedBatchCapabilities,
   });
+  const liveAutoSession = getActiveAutoSignSession();
+  const expectedSolTrim = String(expectedSolanaDestination || '').trim();
+  const sessionAllowSet =
+    liveAutoSession && Array.isArray(liveAutoSession.allowedTargets)
+      ? new Set(liveAutoSession.allowedTargets.map((a) => String(a).toLowerCase()))
+      : null;
+  const allTargetsAllowlisted =
+    Boolean(sessionAllowSet && sessionAllowSet.size > 0) &&
+    formattedCalls.every((c) => sessionAllowSet.has(String(c.to || '').toLowerCase()));
+  const canUseAutoSession =
+    Boolean(liveAutoSession && liveAutoSession.permissionsContext) &&
+    Number(liveAutoSession.chainId) === Number(chainId) &&
+    Boolean(expectedSolTrim) &&
+    liveAutoSession.lockedSolanaDestination === expectedSolTrim &&
+    allTargetsAllowlisted;
+  const capabilities = canUseAutoSession
+    ? {
+        ...(baseCapabilities || {}),
+        permissions: { context: liveAutoSession.permissionsContext },
+      }
+    : baseCapabilities;
 
   const isUnsupportedErr = (err) => {
     const code = err?.code ?? err?.cause?.code;
@@ -1818,8 +2042,9 @@ export async function sendEip5792Batch({
       batchId,
       version: '2.0.0',
       atomicRequired: mustBeAtomic,
-      paymasterSponsored: Boolean(capabilities),
+      paymasterSponsored: Boolean(capabilities?.paymasterService),
       paymasterUrl: capabilities?.paymasterService?.url || null,
+      autoSignedWithSession: Boolean(capabilities?.permissions),
     };
   } catch (err) {
     if (isUserRejectedError(err)) throw err;
@@ -1882,8 +2107,9 @@ export async function sendEip5792Batch({
         batchId,
         version: '1.0',
         atomicRequired: false,
-        paymasterSponsored: Boolean(capabilities),
+        paymasterSponsored: Boolean(capabilities?.paymasterService),
         paymasterUrl: capabilities?.paymasterService?.url || null,
+        autoSignedWithSession: Boolean(capabilities?.permissions),
       };
     } catch (errV1) {
       if (isUserRejectedError(errV1)) throw errV1;
@@ -1901,12 +2127,18 @@ export async function sendEip5792Batch({
  * Polls EIP-5792 `wallet_getCallsStatus` until the atomic batch confirms or fails,
  * returning all onchain `receipts[].transactionHash` entries.
  */
-export async function waitForEip5792Batch(batchId, onUpdate) {
+export async function waitForEip5792Batch(batchId, onUpdate, opts = {}) {
   if (!activeEvmProvider) throw new Error('Wallet disconnected.');
   let lastObservedTxHashes = [];
+  const schedule =
+    Array.isArray(opts?.pollScheduleMs) && opts.pollScheduleMs.length > 0
+      ? opts.pollScheduleMs
+      : [250, 350, 500, 750, 1000, 1400, 1800];
+  const maxAttempts = Number.isInteger(opts?.maxAttempts) && opts.maxAttempts > 0 ? opts.maxAttempts : 50;
 
-  for (let i = 0; i < 45; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
+  for (let i = 0; i < maxAttempts; i++) {
+    const delayMs = schedule[Math.min(i, schedule.length - 1)] ?? 1500;
+    await new Promise((r) => setTimeout(r, delayMs));
     if (!activeEvmProvider) {
       return { confirmed: false, failed: true, status: 'DISCONNECTED', txHashes: lastObservedTxHashes };
     }
@@ -3289,6 +3521,246 @@ export async function signAndSendSolanaVersionedTx(base64Tx, options = {}) {
   throw new Error(
     `${walletName} does not expose signAndSendTransaction. Connect Phantom, Backpack, or Solflare to sign.`
   );
+}
+
+function uint8ArrayToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+/**
+ * Collapses multiple Solana VersionedTransactions (e.g., Rent Reclaim + Dust Sweep + Yield Park
+ * or multi-CCTP claims) into ONE single wallet popup via `signAndSendAllTransactions` or
+ * `signAllTransactions` + `/api/solana/broadcast`, running full fail-closed deserialization and
+ * fee-payer/program/lamport validation on EVERY transaction before prompting.
+ * Falls back cleanly to sequential `signAndSendSolanaVersionedTx` if the wallet lacks batch-sign.
+ */
+export async function signAndSendAllSolanaVersionedTxs(items, options = {}) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('At least one Solana transaction is required for batch signing.');
+  }
+  if (items.length === 1) {
+    const single = items[0];
+    const res = await signAndSendSolanaVersionedTx(
+      typeof single === 'string' ? single : single.serializedTransactionBase64,
+      { ...options, ...(typeof single === 'object' && single ? single.options || {} : {}) }
+    );
+    return {
+      mode: res.mode,
+      batched: false,
+      walletName: res.walletName,
+      signatures: [res.signature],
+      results: [res],
+      popupsSaved: 0,
+    };
+  }
+
+  if (!activeSolanaSession || !connectedSolanaAddress) {
+    if (options.autoConnect === false) {
+      throw new Error('Connect your Solana wallet (Phantom, Backpack, or Solflare) before batch signing.');
+    }
+    await connectSolanaWallet({ walletId: options.walletId });
+  }
+
+  // Validate EVERY transaction fail-closed BEFORE requesting a single signature
+  const inspectedList = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const entry = items[idx];
+    const b64 = typeof entry === 'string' ? entry : entry?.serializedTransactionBase64;
+    const itemOpts = { ...options, ...(typeof entry === 'object' && entry ? entry.options || {} : {}) };
+    const txBytes = base64ToUint8Array(String(b64 || '').trim());
+    if (!txBytes || txBytes.length < 16) {
+      throw new Error(`Solana batch item #${idx + 1} has an invalid or empty VersionedTransaction payload.`);
+    }
+    if (
+      itemOpts.expectedFeePayer &&
+      connectedSolanaAddress &&
+      String(itemOpts.expectedFeePayer).trim() !== String(connectedSolanaAddress).trim()
+    ) {
+      throw new Error(`Pre-sign check failed on Solana batch item #${idx + 1}: fee payer mismatch.`);
+    }
+    const inspected = await deserializeAndInspectSolanaTx(txBytes, {
+      allowLegacyFallback: Boolean(itemOpts.allowLegacyFallback),
+    });
+    let expectedRecipientAta = itemOpts.expectedRecipientAta || null;
+    if (itemOpts.flow === 'cctp_claim' && !expectedRecipientAta) {
+      expectedRecipientAta = await resolveExpectedSolanaUsdcAtaBase58(
+        itemOpts.expectedSolanaDestination || connectedSolanaAddress
+      );
+    }
+    validateDeserializedSolanaTx(inspected, {
+      connectedAddress: connectedSolanaAddress,
+      expectedFeePayer: itemOpts.expectedFeePayer || null,
+      flow: itemOpts.flow || null,
+      allowedProgramIds: itemOpts.flow === 'relay_gas_refuel' ? null : itemOpts.allowedProgramIds || null,
+      expectedRecipientAta,
+      maxLamports: itemOpts.maxLamports ?? null,
+    });
+    inspectedList.push({ inspected, b64, itemOpts });
+  }
+
+  const walletName = connectedSolanaWalletName || 'Solana Wallet';
+
+  const broadcastSignedChunks = async (signedB64List) => {
+    const customBroadcast = typeof options.broadcastBatch === 'function' ? options.broadcastBatch : null;
+    const signatures = [];
+    for (let offset = 0; offset < signedB64List.length; offset += 8) {
+      const chunk = signedB64List.slice(offset, offset + 8);
+      const res = customBroadcast
+        ? await customBroadcast(chunk)
+        : await (async () => {
+            const resp = await fetch('/api/solana/broadcast', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ signedTransactionsBase64: chunk }),
+            });
+            const json = await resp.json().catch(() => ({}));
+            if (!resp.ok || !json?.ok) {
+              throw new Error(json?.error || `Solana batch broadcast failed (HTTP ${resp.status})`);
+            }
+            return json;
+          })();
+      const chunkSigs = Array.isArray(res?.signatures) ? res.signatures.filter(Boolean) : [];
+      if (chunkSigs.length !== chunk.length) {
+        throw new Error(
+          `Solana broadcast returned ${chunkSigs.length}/${chunk.length} signatures for chunk.`
+        );
+      }
+      signatures.push(...chunkSigs);
+    }
+    return signatures;
+  };
+
+  // Path 1: Wallet Standard multi-item `solana:signTransaction` checked FIRST when connected via Wallet Standard
+  // (prevents routing a Solflare/Backpack Wallet Standard session into an unrelated window.phantom provider).
+  if (activeSolanaSession?.kind === 'standard') {
+    const signFeature = activeSolanaSession.wallet?.features?.['solana:signTransaction'];
+    if (typeof signFeature?.signTransaction === 'function') {
+      const account = findMatchingSolanaStandardAccount(
+        activeSolanaSession.wallet.accounts,
+        connectedSolanaAddress,
+        walletName
+      );
+      const signedOutputs = await signFeature.signTransaction(
+        ...inspectedList.map((x) => ({
+          transaction: x.inspected.serialized,
+          account,
+          chain: 'solana:mainnet',
+        }))
+      );
+      const signedB64List = (Array.isArray(signedOutputs) ? signedOutputs : []).map((o) => {
+        const bytes = o?.signedTransaction;
+        if (!(bytes instanceof Uint8Array) || bytes.length < 64) {
+          throw new Error('Wallet Standard did not return valid signed Solana bytes.');
+        }
+        return uint8ArrayToBase64(bytes);
+      });
+      if (signedB64List.length !== inspectedList.length) {
+        throw new Error(
+          `${walletName} returned ${signedB64List.length}/${inspectedList.length} signed Solana transactions.`
+        );
+      }
+      const signatures = await broadcastSignedChunks(signedB64List);
+      return {
+        mode: 'wallet_standard_sign_all',
+        batched: true,
+        walletName,
+        signatures,
+        results: signatures.map((sig) => ({
+          signature: sig,
+          walletName,
+          mode: 'wallet_standard_sign_all',
+          explorerUrl: `https://solscan.io/tx/${encodeURIComponent(sig)}`,
+        })),
+        popupsSaved: inspectedList.length - 1,
+      };
+    }
+  } else {
+    const provider =
+      activeSolanaSession?.provider ||
+      (typeof window !== 'undefined'
+        ? window.phantom?.solana ||
+          window.backpack?.solana ||
+          window.backpack ||
+          window.solflare ||
+          window.solana
+        : null);
+
+    // Path 2: Phantom / Solflare / Backpack native 1-popup `signAndSendAllTransactions`
+    if (provider && typeof provider.signAndSendAllTransactions === 'function') {
+      const res = await provider.signAndSendAllTransactions(
+        inspectedList.map((x) => x.inspected.txObject),
+        { skipPreflight: false, preflightCommitment: 'confirmed' }
+      );
+      const rawSigs = Array.isArray(res?.signatures) ? res.signatures : Array.isArray(res) ? res : [];
+      const signatures = rawSigs.map((s) => extractSolanaSignature(s)).filter(Boolean);
+      if (signatures.length !== inspectedList.length) {
+        throw new Error(`${walletName} returned ${signatures.length}/${inspectedList.length} Solana signatures.`);
+      }
+      return {
+        mode: 'solana_sign_and_send_all',
+        batched: true,
+        walletName,
+        signatures,
+        results: signatures.map((sig) => ({
+          signature: sig,
+          walletName,
+          mode: 'solana_sign_and_send_all',
+          explorerUrl: `https://solscan.io/tx/${encodeURIComponent(sig)}`,
+        })),
+        popupsSaved: inspectedList.length - 1,
+      };
+    }
+
+    // Path 3: Injected `signAllTransactions` (1 popup) -> chunked broadcast via `/api/solana/broadcast`
+    if (provider && typeof provider.signAllTransactions === 'function') {
+      const signedTxs = await provider.signAllTransactions(inspectedList.map((x) => x.inspected.txObject));
+      if (!Array.isArray(signedTxs) || signedTxs.length !== inspectedList.length) {
+        throw new Error(`${walletName} returned unexpected signed transaction count.`);
+      }
+      const signedB64List = signedTxs.map((tx) => {
+        const bytes = typeof tx?.serialize === 'function' ? tx.serialize() : tx;
+        if (!(bytes instanceof Uint8Array) || bytes.length < 64) {
+          throw new Error('Signed Solana transaction could not be serialized.');
+        }
+        return uint8ArrayToBase64(bytes);
+      });
+      const signatures = await broadcastSignedChunks(signedB64List);
+      return {
+        mode: 'solana_sign_all_broadcast',
+        batched: true,
+        walletName,
+        signatures,
+        results: signatures.map((sig) => ({
+          signature: sig,
+          walletName,
+          mode: 'solana_sign_all_broadcast',
+          explorerUrl: `https://solscan.io/tx/${encodeURIComponent(sig)}`,
+        })),
+        popupsSaved: inspectedList.length - 1,
+      };
+    }
+  }
+
+  // Path 4: Safe sequential fallback
+  const results = [];
+  for (let i = 0; i < inspectedList.length; i++) {
+    const item = inspectedList[i];
+    options.onStep?.(i, inspectedList.length, item);
+    const res = await signAndSendSolanaVersionedTx(item.b64, item.itemOpts);
+    results.push(res);
+  }
+  return {
+    mode: 'solana_sequential_fallback',
+    batched: false,
+    walletName,
+    signatures: results.map((r) => r.signature),
+    results,
+    popupsSaved: 0,
+  };
 }
 
 /**

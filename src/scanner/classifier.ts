@@ -670,159 +670,41 @@ export async function scanLiveWallet(
   }
   const targetChainSet = new Set(targetChains.map((c) => c.id));
 
-  // 1. Parallel RPC scans across all target chains + native USD prices + token/DeFi discovery
-  // Phase 1 prices ONLY native coins (~18 keys instead of 150+); held registry tokens are priced in Phase 2.
+  // 1. Zero-barrier per-chain streaming pipeline:
+  //    Kick off native prices, Dune Sim multi-chain discovery (if configured), DeFi protocol discovery,
+  //    AND all 20 independent per-chain pipelines at t=0. Each chain begins Phase-2/Phase-3 enrichment
+  //    (registry pricing, Permit2, Aave safety, ERC-4626, Uni v3 NFTs, DexScreener, honeypot eth_call)
+  //    the instant its OWN RPC/discovery resolves — fast chains (150-250ms) never stall behind slow ones!
   const nativeLlamaKeys = [
     'coingecko:solana',
     ...targetChains.map((c) => c.nativeLlamaId),
   ];
 
-  const discoveryPromise = (async () => {
-    const batched = await discoverMultiChainSimTokens(
-      targetChains.map((c) => c.id),
-      cleanAddr,
-      24
-    );
-    if (batched) return batched;
-    const arr = await Promise.all(
-      targetChains.map(async (c) => [c.id, await discoverChainTokens(c.id, cleanAddr, 24)] as const)
-    );
-    return new Map(arr);
-  })();
+  const nativePricePromise = fetchLiveUsdPricesWithStatus(nativeLlamaKeys);
+  const simBatchedPromise = discoverMultiChainSimTokens(
+    targetChains.map((c) => c.id),
+    cleanAddr,
+    24
+  );
+  const defiProtocolsPromise = discoverDefiProtocolPositions(cleanAddr);
 
-  const [nativePriceStatus, discoveredByChain, discoveredProtocolPositions, ...chainOutputs] = await Promise.all([
-    fetchLiveUsdPricesWithStatus(nativeLlamaKeys),
-    discoveryPromise,
-    discoverDefiProtocolPositions(cleanAddr),
-    ...targetChains.map((c) =>
-      scanSingleEvmChain(
-        c,
-        cleanAddr,
-        TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [],
-        (UNISWAP_V3_NFT_MANAGERS[c.id] ?? []).map((m) => m.address)
-      )
-    ),
-  ]);
+  const prices = new Map<string, number>();
+  let priceHadError = false;
+  const nativePricesReady = nativePricePromise.then((status) => {
+    for (const [k, v] of status.prices.entries()) prices.set(k, v);
+    if (status.hadError) priceHadError = true;
+    return status;
+  });
 
-  const prices = new Map(nativePriceStatus.prices);
-  let priceHadError = nativePriceStatus.hadError;
-
-  // Phase 2: Fire held registry token pricing AND early Permit2 / Aave safety / ERC-4626 vault probes
-  // IN PARALLEL with per-chain enrichment (DexScreener, DeFi probing, Uni v3 NFTs, honeypot sims)
-  // instead of waiting for Phase 2 to finish before launching Wave-3 onchain probes!
-  const heldRegistryLlamaKeys = new Set<string>();
-  const earlyPermit2ByChain = new Map<EvmChainId, string[]>();
   const earlyPermit2CheckedByChain = new Map<EvmChainId, Set<string>>();
   const earlyAavePoolKeys = new Map<string, { chain: EvmChainId; poolAddress?: string }>();
-  const earlyErc4626ByChain = new Map<
-    EvmChainId,
-    Array<{ address: string; rawBalance: bigint; decimals: number; underlyingDecimals: number }>
-  >();
   const earlyErc4626CheckedKeys = new Set<string>();
+  const earlyPermit2Promises: Array<Promise<readonly [EvmChainId, Set<string>]>> = [];
+  const earlyAavePromises: Array<
+    Promise<readonly [string, Awaited<ReturnType<typeof checkAaveV3AccountSafety>>]>
+  > = [];
+  const earlyVaultPromises: Array<Promise<readonly [EvmChainId, Map<string, Erc4626VaultState>]>> = [];
 
-  for (const out of chainOutputs) {
-    if (!out.ok) continue;
-    const chainId = out.chain.id;
-    for (const tok of TOKEN_REGISTRY_BY_CHAIN.get(chainId) ?? []) {
-      const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
-      if (!rawBal || rawBal <= 0n) continue;
-      if (tok.llamaKey && !prices.has(tok.llamaKey)) {
-        heldRegistryLlamaKeys.add(tok.llamaKey);
-      }
-      if (tok.address !== 'native' && tok.kind !== 'dead_token') {
-        const lowerAddr = tok.address.toLowerCase();
-        let checked = earlyPermit2CheckedByChain.get(chainId);
-        if (!checked) {
-          checked = new Set<string>();
-          earlyPermit2CheckedByChain.set(chainId, checked);
-        }
-        if (!checked.has(lowerAddr)) {
-          checked.add(lowerAddr);
-          const list = earlyPermit2ByChain.get(chainId) ?? [];
-          list.push(tok.address);
-          earlyPermit2ByChain.set(chainId, list);
-        }
-      }
-      if (tok.kind === 'defi_position') {
-        const pid = identifyProtocolExtractorId({
-          chain: chainId,
-          address: tok.address,
-          symbol: tok.symbol,
-          protocol: tok.protocol,
-          protocolAddress: tok.protocolAddress,
-        });
-        if (pid === 'aave_v3' || pid === 'aave_v2') {
-          const isV2 = pid === 'aave_v2';
-          const poolAddress =
-            tok.protocolAddress || (isV2 ? AAVE_V2_LENDING_POOLS[chainId] : EVM_CHAINS[chainId].aaveV3Pool);
-          const key = `${chainId}:${(poolAddress ?? '').toLowerCase()}`;
-          if (!earlyAavePoolKeys.has(key)) {
-            earlyAavePoolKeys.set(key, { chain: chainId, poolAddress });
-          }
-        } else if (pid === 'erc4626') {
-          const vaultAddr = tok.protocolAddress || tok.address;
-          const vKey = `${chainId}:${vaultAddr.toLowerCase()}`;
-          if (!earlyErc4626CheckedKeys.has(vKey)) {
-            earlyErc4626CheckedKeys.add(vKey);
-            const list = earlyErc4626ByChain.get(chainId) ?? [];
-            list.push({
-              address: vaultAddr,
-              rawBalance: rawBal,
-              decimals: tok.decimals,
-              underlyingDecimals: resolveUnderlyingDecimals({
-                chain: chainId,
-                underlyingAddress: tok.underlyingAddress,
-                fallbackDecimals: tok.decimals,
-              }),
-            });
-            earlyErc4626ByChain.set(chainId, list);
-          }
-        }
-      }
-    }
-  }
-
-  const earlyPermit2Promise =
-    earlyPermit2ByChain.size > 0
-      ? Promise.all(
-          Array.from(earlyPermit2ByChain.entries()).map(async ([chain, tokenAddresses]) => [
-            chain,
-            await detectPermit2Allowances({ chain, owner: cleanAddr, tokenAddresses }),
-          ] as const)
-        )
-      : Promise.resolve([] as Array<readonly [EvmChainId, Set<string>]>);
-
-  const earlyAavePromise =
-    earlyAavePoolKeys.size > 0
-      ? Promise.all(
-          Array.from(earlyAavePoolKeys.entries()).map(async ([key, { chain, poolAddress }]) => [
-            key,
-            await checkAaveV3AccountSafety(chain, cleanAddr, poolAddress),
-          ] as const)
-        )
-      : Promise.resolve([] as Array<readonly [string, Awaited<ReturnType<typeof checkAaveV3AccountSafety>>]>);
-
-  const earlyVaultPromise =
-    earlyErc4626ByChain.size > 0
-      ? Promise.all(
-          Array.from(earlyErc4626ByChain.entries()).map(async ([chain, vaults]) => [
-            chain,
-            await probeErc4626VaultStates({ chain, owner: cleanAddr, vaults }),
-          ] as const)
-        )
-      : Promise.resolve([] as Array<readonly [EvmChainId, Map<string, Erc4626VaultState>]>);
-
-  const tokenPricePromise =
-    heldRegistryLlamaKeys.size > 0
-      ? fetchLiveUsdPricesWithStatus(Array.from(heldRegistryLlamaKeys)).then((tokenPriceStatus) => {
-          for (const [k, v] of tokenPriceStatus.prices.entries()) {
-            prices.set(k, v);
-          }
-          if (tokenPriceStatus.hadError) priceHadError = true;
-        })
-      : Promise.resolve();
-
-  const solPriceUsd = prices.get('coingecko:solana') ?? 70;
   const chainMeta = new Map<
     EvmChainId,
     {
@@ -835,27 +717,38 @@ export async function scanLiveWallet(
   >();
 
   let completedChains = 0;
-  const totalChains = chainOutputs.length;
+  const totalChains = targetChains.length;
 
-  // 2. Enrich ALL chains in parallel (DexScreener liquidity, DeFi probing, honeypot sims, Uni v3 NFTs)
+  // 2. Run ALL chains in independent overlapping pipelines (no global Phase-1 -> Phase-2 barrier)
   const perChainResults = await Promise.all(
-    chainOutputs.map(async (out) => {
-      const c = out.chain;
+    targetChains.map(async (c) => {
+      const chainTokens = TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [];
+      const rpcPromise = scanSingleEvmChain(
+        c,
+        cleanAddr,
+        chainTokens,
+        (UNISWAP_V3_NFT_MANAGERS[c.id] ?? []).map((m) => m.address)
+      );
+      const discPromise = simBatchedPromise
+        .then((batched) => (batched ? batched.get(c.id) ?? [] : discoverChainTokens(c.id, cleanAddr, 24)))
+        .catch(() => []);
+
+      const out = await rpcPromise;
       const chainAssets: RawAssetSeed[] = [];
       const chainWarnings: string[] = [];
-      const nativePrice = prices.get(c.nativeLlamaId) ?? 1680;
-      const gasPriceGwei = Number(out.gasPriceWei) / 1e9;
-      const nativeUi = formatUnits(out.nativeBalanceWei, 18);
-
-      chainMeta.set(c.id, {
-        rpcStatus: out.ok ? 'live' : 'preset',
-        blockNumber: out.blockNumber,
-        gasPriceGwei: Math.max(0.001, gasPriceGwei),
-        nativeBalance: nativeUi,
-        nativePriceUsd: nativePrice,
-      });
 
       if (!out.ok) {
+        await nativePricesReady;
+        const nativePrice = prices.get(c.nativeLlamaId) ?? 1680;
+        const gasPriceGwei = Number(out.gasPriceWei) / 1e9;
+        const nativeUi = formatUnits(out.nativeBalanceWei, 18);
+        chainMeta.set(c.id, {
+          rpcStatus: 'preset',
+          blockNumber: out.blockNumber,
+          gasPriceGwei: Math.max(0.001, gasPriceGwei),
+          nativeBalance: nativeUi,
+          nativePriceUsd: nativePrice,
+        });
         chainWarnings.push(`${c.name} RPC timed out (${out.error ?? 'unavailable'}).`);
         completedChains += 1;
         options?.onChainProgress?.({
@@ -869,35 +762,101 @@ export async function scanLiveWallet(
         return { chainAssets, chainWarnings };
       }
 
-      // Reserve each chain's configured native gas buffer so users aren't stranded on follow-up txs or low-unit-price chains
-      const gasReserve = c.gasReserveNative;
-      if (nativeUi > gasReserve) {
-        const reserveWei = BigInt(Math.round(gasReserve * 1e9)) * 1_000_000_000n;
-        const sweepableWei = out.nativeBalanceWei - reserveWei;
-        if (sweepableWei > 0n) {
-          chainAssets.push({
+      // Immediately identify held registry tokens on this chain and kick off all per-chain Wave-2/3 probes
+      const heldChainTokens: Array<{ tok: TokenDescriptor; rawBal: bigint }> = [];
+      const seenAddrs = new Set<string>();
+      const chainLlamaKeys: string[] = [];
+      const chainPermit2Addrs: string[] = [];
+      const chainErc4626Vaults: Array<{
+        address: string;
+        rawBalance: bigint;
+        decimals: number;
+        underlyingDecimals: number;
+      }> = [];
+
+      for (const tok of chainTokens) {
+        const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
+        if (!rawBal || rawBal <= 0n) continue;
+        const lowerAddr = tok.address.toLowerCase();
+        seenAddrs.add(lowerAddr);
+        heldChainTokens.push({ tok, rawBal });
+
+        if (tok.llamaKey && !prices.has(tok.llamaKey)) {
+          chainLlamaKeys.push(tok.llamaKey);
+        }
+        if (tok.address !== 'native' && tok.kind !== 'dead_token') {
+          let checked = earlyPermit2CheckedByChain.get(c.id);
+          if (!checked) {
+            checked = new Set<string>();
+            earlyPermit2CheckedByChain.set(c.id, checked);
+          }
+          if (!checked.has(lowerAddr)) {
+            checked.add(lowerAddr);
+            chainPermit2Addrs.push(tok.address);
+          }
+        }
+        if (tok.kind === 'defi_position') {
+          const pid = identifyProtocolExtractorId({
             chain: c.id,
-            address: 'native',
-            symbol: c.nativeSymbol,
-            name: `${c.name} Native ${c.nativeSymbol} (ex-gas reserve)`,
-            decimals: 18,
-            kind: 'native',
-            rawBalance: sweepableWei,
-            priceUsd: nativePrice,
-            liquidityUsd: 100_000_000,
+            address: tok.address,
+            symbol: tok.symbol,
+            protocol: tok.protocol,
+            protocolAddress: tok.protocolAddress,
           });
+          if (pid === 'aave_v3' || pid === 'aave_v2') {
+            const isV2 = pid === 'aave_v2';
+            const poolAddress =
+              tok.protocolAddress || (isV2 ? AAVE_V2_LENDING_POOLS[c.id] : EVM_CHAINS[c.id].aaveV3Pool);
+            const key = `${c.id}:${(poolAddress ?? '').toLowerCase()}`;
+            if (!earlyAavePoolKeys.has(key)) {
+              earlyAavePoolKeys.set(key, { chain: c.id, poolAddress });
+              earlyAavePromises.push(
+                checkAaveV3AccountSafety(c.id, cleanAddr, poolAddress).then((r) => [key, r] as const)
+              );
+            }
+          } else if (pid === 'erc4626') {
+            const vaultAddr = tok.protocolAddress || tok.address;
+            const vKey = `${c.id}:${vaultAddr.toLowerCase()}`;
+            if (!earlyErc4626CheckedKeys.has(vKey)) {
+              earlyErc4626CheckedKeys.add(vKey);
+              chainErc4626Vaults.push({
+                address: vaultAddr,
+                rawBalance: rawBal,
+                decimals: tok.decimals,
+                underlyingDecimals: resolveUnderlyingDecimals({
+                  chain: c.id,
+                  underlyingAddress: tok.underlyingAddress,
+                  fallbackDecimals: tok.decimals,
+                }),
+              });
+            }
+          }
         }
       }
 
-      const chainTokens = TOKEN_REGISTRY_BY_CHAIN.get(c.id) ?? [];
-      const heldChainTokens: Array<{ tok: TokenDescriptor; rawBal: bigint }> = [];
-      const seenAddrs = new Set<string>();
-      for (const tok of chainTokens) {
-        const rawBal = out.tokenBalances.get(tok.address.toLowerCase());
-        if (!rawBal || rawBal === 0n) continue;
-        seenAddrs.add(tok.address.toLowerCase());
-        heldChainTokens.push({ tok, rawBal });
+      // Fire per-chain Permit2, ERC-4626, registry pricing, and Uni v3 NFTs IMMEDIATELY (zero wait for other chains!)
+      if (chainPermit2Addrs.length > 0) {
+        earlyPermit2Promises.push(
+          detectPermit2Allowances({ chain: c.id, owner: cleanAddr, tokenAddresses: chainPermit2Addrs }).then(
+            (approved) => [c.id, approved] as const
+          )
+        );
       }
+      if (chainErc4626Vaults.length > 0) {
+        earlyVaultPromises.push(
+          probeErc4626VaultStates({ chain: c.id, owner: cleanAddr, vaults: chainErc4626Vaults }).then(
+            (map) => [c.id, map] as const
+          )
+        );
+      }
+
+      const chainTokenPricePromise =
+        chainLlamaKeys.length > 0
+          ? fetchLiveUsdPricesWithStatus(chainLlamaKeys).then((status) => {
+              for (const [k, v] of status.prices.entries()) prices.set(k, v);
+              if (status.hadError) priceHadError = true;
+            })
+          : Promise.resolve();
 
       // Skip Uniswap v3 / Aerodrome CL NFT RPC round-trip when Multicall3 already proved balanceOf === 0 across all managers
       const hasNftPositions =
@@ -907,8 +866,8 @@ export async function scanLiveWallet(
         ? discoverUniswapV3NftPositions(c.id, cleanAddr, 4).catch(() => [])
         : Promise.resolve([]);
 
-      // Kick off DexScreener + expanded DeFi probing immediately while Phase 2 registry prices resolve in parallel
-      const discoveredChainTokens = discoveredByChain.get(c.id) ?? [];
+      // Kick off DexScreener + expanded DeFi probing as soon as THIS chain's discovery finishes
+      const discoveredChainTokens = await discPromise;
       const novelTokens =
         discoveredChainTokens.length > 0
           ? discoveredChainTokens.filter((dt) => !seenAddrs.has(dt.address.toLowerCase()))
@@ -932,7 +891,39 @@ export async function scanLiveWallet(
             ])
           : null;
 
-      await tokenPricePromise;
+      await Promise.all([nativePricesReady, chainTokenPricePromise]);
+
+      const nativePrice = prices.get(c.nativeLlamaId) ?? 1680;
+      const gasPriceGwei = Number(out.gasPriceWei) / 1e9;
+      const nativeUi = formatUnits(out.nativeBalanceWei, 18);
+
+      chainMeta.set(c.id, {
+        rpcStatus: 'live',
+        blockNumber: out.blockNumber,
+        gasPriceGwei: Math.max(0.001, gasPriceGwei),
+        nativeBalance: nativeUi,
+        nativePriceUsd: nativePrice,
+      });
+
+      // Reserve each chain's configured native gas buffer so users aren't stranded on follow-up txs or low-unit-price chains
+      const gasReserve = c.gasReserveNative;
+      if (nativeUi > gasReserve) {
+        const reserveWei = BigInt(Math.round(gasReserve * 1e9)) * 1_000_000_000n;
+        const sweepableWei = out.nativeBalanceWei - reserveWei;
+        if (sweepableWei > 0n) {
+          chainAssets.push({
+            chain: c.id,
+            address: 'native',
+            symbol: c.nativeSymbol,
+            name: `${c.name} Native ${c.nativeSymbol} (ex-gas reserve)`,
+            decimals: 18,
+            kind: 'native',
+            rawBalance: sweepableWei,
+            priceUsd: nativePrice,
+            liquidityUsd: 100_000_000,
+          });
+        }
+      }
 
       for (const { tok, rawBal } of heldChainTokens) {
         const priceUsd = (tok.llamaKey ? prices.get(tok.llamaKey) : undefined) ?? 0;
@@ -1300,12 +1291,16 @@ export async function scanLiveWallet(
     })
   );
 
-  await tokenPricePromise;
+  const [, discoveredProtocolPositions] = await Promise.all([
+    nativePricesReady,
+    defiProtocolsPromise,
+  ]);
   if (priceHadError) {
     warnings.push(
       'DeFiLlama live price feed partially failed or timed out — using verified fallback prices and skipping unpriced assets safely.'
     );
   }
+  const solPriceUsd = prices.get('coingecko:solana') ?? 70;
 
   const rawAssets: RawAssetSeed[] = [];
   for (const res of perChainResults) {
@@ -1467,9 +1462,9 @@ export async function scanLiveWallet(
     extraAaveChecks,
     extraPermit2Checks,
   ] = await Promise.all([
-    earlyVaultPromise,
-    earlyAavePromise,
-    earlyPermit2Promise,
+    Promise.all(earlyVaultPromises),
+    Promise.all(earlyAavePromises),
+    Promise.all(earlyPermit2Promises),
     erc4626ByChain.size > 0
       ? Promise.all(
           Array.from(erc4626ByChain.entries()).map(async ([chain, seeds]) => {

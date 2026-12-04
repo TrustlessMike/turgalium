@@ -100,6 +100,12 @@ import {
 } from '../execution/prepare-batch.js';
 import { evaluatePreservationPlan } from '../execution/preservation-optimizer.js';
 import { pollBridgeStatusesBatch } from '../execution/bridge-status-batch.js';
+import {
+  buildErc7715SessionGrantRequest,
+  buildStepHookPlan,
+  type Erc7715SessionGrantInput,
+  type StepHookPlanInput,
+} from '../execution/step-hooks.js';
 import { planDustConversion } from '../scanner/dust.js';
 import { scanUnifiedWallets, type UnifiedWalletInput } from '../scanner/unify.js';
 import { evaluatePortfolioRoi } from '../scanner/roi.js';
@@ -1162,6 +1168,12 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
     staleTtlMs: 20_000,
     nowMs: opts.nowMs,
   });
+  const flashUnwindPlanSwr = new StaleWhileRevalidateCache<string, PreEncodedJson<unknown>>({
+    maxEntries: 64,
+    freshTtlMs: 10_000,
+    staleTtlMs: 25_000,
+    nowMs: opts.nowMs,
+  });
   interface HydrateCacheRecord {
     base: {
       timingMs: { total: number; scan: number; plan: number; solana: number };
@@ -1522,6 +1534,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
               solanaBalance: solanaBalanceSwr.stats(),
               prepareBatch: prepareBatchSwr.stats(),
               prepareChainBatch: prepareChainBatchSwr.stats(),
+              flashUnwindPlan: flashUnwindPlanSwr.stats(),
             },
           },
           pollers: {
@@ -1567,7 +1580,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         }
         return replyPreEncoded(200, encoded, {}, {
           checkEtag: true,
-          cacheControl: 'public, max-age=60, stale-while-revalidate=300',
+          cacheControl: 'public, max-age=60, s-maxage=60, stale-while-revalidate=300',
         });
       }
 
@@ -1583,7 +1596,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         }
         return replyPreEncoded(200, encoded, {}, {
           checkEtag: true,
-          cacheControl: 'public, max-age=60, stale-while-revalidate=300',
+          cacheControl: 'public, max-age=60, s-maxage=60, stale-while-revalidate=300',
         });
       }
 
@@ -2437,11 +2450,61 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
         });
       }
 
+      if (method === 'POST' && pathname === '/api/execution/step-hook-plan') {
+        const body = await readJsonBody<Partial<StepHookPlanInput>>(req);
+        if (!body || typeof body !== 'object' || (!Array.isArray(body.chains) && !Array.isArray(body.solanaActions))) {
+          return reply(400, { error: 'chains[] or solanaActions[] is required to build a step-hook plan.' });
+        }
+        const rawChains = Array.isArray(body.chains) ? body.chains.slice(0, 24) : [];
+        const rawSolActions = Array.isArray(body.solanaActions) ? body.solanaActions.slice(0, 12) : [];
+        if (
+          rawChains.some((c) => !c || typeof c !== 'object' || typeof (c as { chain?: unknown }).chain !== 'string') ||
+          rawSolActions.some(
+            (a) =>
+              !a ||
+              typeof a !== 'object' ||
+              typeof (a as { kind?: unknown }).kind !== 'string' ||
+              typeof (a as { label?: unknown }).label !== 'string'
+          )
+        ) {
+          return reply(400, { error: 'Each chains[] and solanaActions[] entry must be a valid object.' });
+        }
+        const plan = buildStepHookPlan({
+          chains: rawChains,
+          solanaActions: rawSolActions,
+          solanaDestination: typeof body.solanaDestination === 'string' ? body.solanaDestination : null,
+          capabilities: body.capabilities,
+          nowMs: opts.nowMs ? opts.nowMs() : Date.now(),
+        });
+        return reply(200, plan);
+      }
+
+      if (method === 'POST' && pathname === '/api/execution/erc7715-session-grant') {
+        const body = await readJsonBody<Partial<Erc7715SessionGrantInput>>(req);
+        try {
+          const grantReq = buildErc7715SessionGrantRequest({
+            chain: body.chain as EvmChainId,
+            userAddress: String(body.userAddress ?? ''),
+            solanaDestination: String(body.solanaDestination ?? ''),
+            maxUsd: Number(body.maxUsd ?? 0),
+            expirySeconds: body.expirySeconds,
+            allowedTargets: Array.isArray(body.allowedTargets) ? body.allowedTargets : [],
+            sessionPublicKey: typeof body.sessionPublicKey === 'string' ? body.sessionPublicKey : undefined,
+          });
+          return reply(200, grantReq);
+        } catch (err) {
+          return reply(400, {
+            error: err instanceof Error ? err.message : 'Invalid ERC-7715 session grant parameters.',
+          });
+        }
+      }
+
       if (
         method === 'POST' &&
         (pathname === '/api/defi/aave-flash-unwind-plan' ||
           pathname === '/api/defi/flash-unwind-plan')
       ) {
+        const reqStartedAt = performance.now();
         const body = await readJsonBody<{
           chain?: string;
           poolAddress?: string;
@@ -2451,6 +2514,7 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           recipient?: string;
           slippageBps?: number;
           swapAllCollaterals?: boolean;
+          refresh?: boolean;
         }>(req);
 
         const chainRaw = typeof body.chain === 'string' ? body.chain.trim().toLowerCase() : '';
@@ -2487,20 +2551,51 @@ export function createTurgaliumServer(opts: TurgaliumServerOptions = {}) {
           });
         }
 
-        const plan = await buildAaveFlashUnwindPlan({
-          chain: chainRaw,
-          poolAddress,
+        const recipientTrim = typeof body.recipient === 'string' ? body.recipient.trim() : '';
+        const slippageVal =
+          typeof body.slippageBps === 'number' && Number.isFinite(body.slippageBps)
+            ? body.slippageBps
+            : undefined;
+        const swapAll = body.swapAllCollaterals === true;
+        const flashKey = [
+          chainRaw,
           lendingFamily,
-          userAddress,
-          recipient: typeof body.recipient === 'string' ? body.recipient.trim() : undefined,
-          slippageBps:
-            typeof body.slippageBps === 'number' && Number.isFinite(body.slippageBps)
-              ? body.slippageBps
-              : undefined,
-          swapAllCollaterals: body.swapAllCollaterals === true,
-        });
+          poolAddress.toLowerCase(),
+          userAddress.toLowerCase(),
+          recipientTrim.toLowerCase(),
+          slippageVal ?? '',
+          swapAll ? '1' : '0',
+        ].join('|');
 
-        return reply(200, plan);
+        const swrRes = await flashUnwindPlanSwr.run(
+          flashKey,
+          async () => {
+            const plan = await buildAaveFlashUnwindPlan({
+              chain: chainRaw,
+              poolAddress,
+              lendingFamily,
+              userAddress,
+              recipient: recipientTrim || undefined,
+              slippageBps: slippageVal,
+              swapAllCollaterals: swapAll,
+            });
+            return new PreEncodedJson(plan);
+          },
+          {
+            refresh: body.refresh === true,
+            cachePredicate: (enc) => {
+              const p = enc.value as { supported?: boolean } | null | undefined;
+              return Boolean(p && p.supported === true);
+            },
+          }
+        );
+
+        const elapsedMs = Math.max(0.01, performance.now() - reqStartedAt);
+        return replyPreEncoded(
+          200,
+          swrRes.value,
+          buildSwrHeaders(swrRes.status, swrRes.ageMs, swrRes.freshTtlMs, elapsedMs)
+        );
       }
 
       if (method === 'POST' && pathname === '/api/defi/flash-unwind-sponsor-submit') {
