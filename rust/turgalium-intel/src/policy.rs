@@ -499,19 +499,15 @@ pub fn evaluate_and_rank(
         }
 
         // Reject non-finite supplied rates explicitly before conversion
-        for maybe_rate in [c.apr_pct, c.apy_pct, c.base_apr_pct, c.reward_apr_pct] {
-            if let Some(v) = maybe_rate {
-                if !v.is_finite() {
-                    rejected.push(RejectedStrategy {
-                        id: c.id.clone(),
-                        reason: "NON_FINITE_RATE".to_string(),
-                    });
-                    // Break inner and mark via goto-equivalent
-                    break;
-                }
-            }
-        }
-        if rejected.last().map(|r| r.id.as_str()) == Some(c.id.as_str()) {
+        let has_non_finite_rate = [c.apr_pct, c.apy_pct, c.base_apr_pct, c.reward_apr_pct]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite());
+        if has_non_finite_rate {
+            rejected.push(RejectedStrategy {
+                id: c.id.clone(),
+                reason: "NON_FINITE_RATE".to_string(),
+            });
             continue;
         }
 

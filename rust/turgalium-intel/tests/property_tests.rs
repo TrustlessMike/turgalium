@@ -359,3 +359,119 @@ fn malformed_json_inputs_never_panic() {
     assert_eq!(out.get("ranked").unwrap().as_array().unwrap().len(), 0);
     assert_eq!(out.get("rejected").unwrap().as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn regression_duplicate_id_after_rejected_candidate_is_not_dropped() {
+    let state = StrategyPolicyState::default_state();
+    let cond = MarketConditions {
+        sol_change_24h_pct: 1.0,
+        sol_realized_vol_pct: 40.0,
+        usdc_borrow_apr_pct: 6.0,
+        sol_borrow_apr_pct: 4.0,
+        jlp_apy_pct: 20.0,
+        avg_lending_utilization_pct: 60.0,
+        top_stable_apy_pct: 6.5,
+        top_sol_lst_apy_pct: 7.2,
+    };
+
+    let bad_dup = StrategyCandidate {
+        id: "dup_id".to_string(),
+        protocol: "Bad".to_string(),
+        symbol: "BAD".to_string(),
+        category: StrategyCategory::Other,
+        compounding_model: CompoundingModel::Daily,
+        apr_pct: None,
+        apy_pct: Some(500.0),
+        base_apr_pct: None,
+        reward_apr_pct: None,
+        rewards_auto_compounded: true,
+        venue_fee_bps: 0,
+        amortized_slippage_bps: 0,
+        tvl_usd: Some(1_000_000.0),
+        utilization_pct: None,
+        il_risk: false,
+        stablecoin: false,
+        volatility_30d_pct: None,
+        risk_tier: StrategyRiskTier::Elevated,
+        one_click_executable: false,
+        protocol_fee_bps: Some(0),
+    };
+    let good_dup = StrategyCandidate {
+        id: "dup_id".to_string(),
+        protocol: "Good".to_string(),
+        symbol: "GOOD".to_string(),
+        category: StrategyCategory::StableLending,
+        compounding_model: CompoundingModel::Daily,
+        apr_pct: Some(8.0),
+        apy_pct: None,
+        base_apr_pct: None,
+        reward_apr_pct: None,
+        rewards_auto_compounded: true,
+        venue_fee_bps: 0,
+        amortized_slippage_bps: 0,
+        tvl_usd: Some(50_000_000.0),
+        utilization_pct: Some(65.0),
+        il_risk: false,
+        stablecoin: true,
+        volatility_30d_pct: Some(2.0),
+        risk_tier: StrategyRiskTier::Low,
+        one_click_executable: true,
+        protocol_fee_bps: Some(0),
+    };
+
+    let out = evaluate_and_rank(&state, &cond, &[bad_dup, good_dup]);
+    assert_eq!(out.rejected.len(), 1);
+    assert_eq!(out.rejected[0].id, "dup_id");
+    assert_eq!(out.ranked.len(), 1);
+    assert_eq!(out.ranked[0].id, "dup_id");
+    assert_eq!(out.ranked[0].protocol, "Good");
+}
+
+#[test]
+fn regression_stringified_non_finite_rejected_across_all_json_handlers() {
+    // 1. convert_rates rejects stringified NaN/Infinity in reward_apr_pct / apr_pct / ltv
+    let conv_nan_reward = parse_json(&handle_convert_rates_json(
+        r#"{"compounding_model":"daily","apr_pct":10,"reward_apr_pct":"NaN"}"#,
+    ))
+    .unwrap();
+    assert_eq!(conv_nan_reward.get_bool("ok"), Some(false));
+
+    let conv_inf_ltv = parse_json(&handle_convert_rates_json(
+        r#"{"compounding_model":"daily","apr_pct":10,"collateral_apy_pct":10,"borrow_apy_pct":5,"ltv":"Infinity"}"#,
+    ))
+    .unwrap();
+    assert_eq!(conv_inf_ltv.get_bool("ok"), Some(false));
+
+    // 2. self_improve rejects observation with stringified NaN realized_vol_penalty
+    let imp_nan_vol = parse_json(&handle_self_improve_json(
+        r#"{"state":null,"observations":[{"strategy_id":"x","predicted_apy_pct":8.0,"realized_apy_pct":7.5,"realized_vol_penalty":"NaN","risk_event":false}]}"#,
+    ))
+    .unwrap();
+    assert_eq!(imp_nan_vol.get_bool("ok"), Some(true));
+    assert_eq!(imp_nan_vol.get_u64("accepted_observations"), Some(0));
+    assert_eq!(imp_nan_vol.get_u64("rejected_observations"), Some(1));
+    assert_eq!(imp_nan_vol.get("state").unwrap().get_u64("policy_epoch"), Some(0));
+
+    // 3. classify_regime detects stringified NaN as degraded input (matches Rust f64::NAN)
+    let clean_cond = MarketConditions {
+        sol_change_24h_pct: 0.0,
+        sol_realized_vol_pct: 50.0,
+        usdc_borrow_apr_pct: 7.0,
+        sol_borrow_apr_pct: 5.0,
+        jlp_apy_pct: 20.0,
+        avg_lending_utilization_pct: 65.0,
+        top_stable_apy_pct: 6.0,
+        top_sol_lst_apy_pct: 7.0,
+    };
+    let nan_cond = MarketConditions {
+        sol_change_24h_pct: f64::NAN,
+        ..clean_cond.clone()
+    };
+    let rust_nan_conf = classify_market_regime(&nan_cond).confidence_pct;
+    let json_nan = parse_json(&handle_classify_regime_json(
+        r#"{"sol_change_24h_pct":"NaN","sol_realized_vol_pct":50,"usdc_borrow_apr_pct":7,"sol_borrow_apr_pct":5,"jlp_apy_pct":20,"avg_lending_utilization_pct":65,"top_stable_apy_pct":6,"top_sol_lst_apy_pct":7}"#,
+    ))
+    .unwrap();
+    let json_nan_conf = json_nan.get("result").unwrap().get_f64("confidence_pct").unwrap();
+    assert!((json_nan_conf - rust_nan_conf).abs() < 1e-12);
+}

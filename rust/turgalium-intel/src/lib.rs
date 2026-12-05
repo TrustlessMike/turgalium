@@ -179,16 +179,39 @@ fn write_policy_state(w: &mut JsonWriter, s: &StrategyPolicyState) {
     w.raw("}");
 }
 
+/// Parse an optional numeric field, preserving stringified NaN/Infinity markers
+/// emitted by the TypeScript bridge (`encodeMaybeNonFinite`) as real non-finite `f64`s.
+fn parse_opt_f64_strict(obj: &JsonValue, key: &str) -> Option<f64> {
+    match obj.get(key) {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Number(n)) => Some(*n),
+        Some(JsonValue::String(s)) => {
+            let lower = s.trim().to_ascii_lowercase();
+            if lower == "nan" {
+                Some(f64::NAN)
+            } else if lower == "infinity" || lower == "+infinity" || lower == "inf" {
+                Some(f64::INFINITY)
+            } else if lower == "-infinity" || lower == "-inf" {
+                Some(f64::NEG_INFINITY)
+            } else {
+                Some(f64::NAN)
+            }
+        }
+        Some(_) => Some(f64::NAN),
+    }
+}
+
 fn parse_market_conditions(v: &JsonValue) -> Result<MarketConditions, String> {
     Ok(MarketConditions {
-        sol_change_24h_pct: v.get_f64("sol_change_24h_pct").unwrap_or(0.0),
-        sol_realized_vol_pct: v.get_f64("sol_realized_vol_pct").unwrap_or(50.0),
-        usdc_borrow_apr_pct: v.get_f64("usdc_borrow_apr_pct").unwrap_or(7.0),
-        sol_borrow_apr_pct: v.get_f64("sol_borrow_apr_pct").unwrap_or(5.0),
-        jlp_apy_pct: v.get_f64("jlp_apy_pct").unwrap_or(20.0),
-        avg_lending_utilization_pct: v.get_f64("avg_lending_utilization_pct").unwrap_or(65.0),
-        top_stable_apy_pct: v.get_f64("top_stable_apy_pct").unwrap_or(6.0),
-        top_sol_lst_apy_pct: v.get_f64("top_sol_lst_apy_pct").unwrap_or(7.0),
+        sol_change_24h_pct: parse_opt_f64_strict(v, "sol_change_24h_pct").unwrap_or(0.0),
+        sol_realized_vol_pct: parse_opt_f64_strict(v, "sol_realized_vol_pct").unwrap_or(50.0),
+        usdc_borrow_apr_pct: parse_opt_f64_strict(v, "usdc_borrow_apr_pct").unwrap_or(7.0),
+        sol_borrow_apr_pct: parse_opt_f64_strict(v, "sol_borrow_apr_pct").unwrap_or(5.0),
+        jlp_apy_pct: parse_opt_f64_strict(v, "jlp_apy_pct").unwrap_or(20.0),
+        avg_lending_utilization_pct: parse_opt_f64_strict(v, "avg_lending_utilization_pct")
+            .unwrap_or(65.0),
+        top_stable_apy_pct: parse_opt_f64_strict(v, "top_stable_apy_pct").unwrap_or(6.0),
+        top_sol_lst_apy_pct: parse_opt_f64_strict(v, "top_sol_lst_apy_pct").unwrap_or(7.0),
     })
 }
 
@@ -251,16 +274,16 @@ pub fn handle_convert_rates_json(input_json: &str) -> String {
 
     let req = RateConversionInput {
         compounding_model: model,
-        apr_pct: val.get_raw_f64("apr_pct"),
-        apy_pct: val.get_raw_f64("apy_pct"),
-        base_apr_pct: val.get_raw_f64("base_apr_pct"),
-        reward_apr_pct: val.get_raw_f64("reward_apr_pct"),
+        apr_pct: parse_opt_f64_strict(&val, "apr_pct"),
+        apy_pct: parse_opt_f64_strict(&val, "apy_pct"),
+        base_apr_pct: parse_opt_f64_strict(&val, "base_apr_pct"),
+        reward_apr_pct: parse_opt_f64_strict(&val, "reward_apr_pct"),
         rewards_auto_compounded: val.get_bool("rewards_auto_compounded").unwrap_or(true),
         venue_fee_bps: val.get_u16("venue_fee_bps").unwrap_or(0),
         amortized_slippage_bps: val.get_u16("amortized_slippage_bps").unwrap_or(0),
-        collateral_apy_pct: val.get_raw_f64("collateral_apy_pct"),
-        borrow_apy_pct: val.get_raw_f64("borrow_apy_pct"),
-        ltv: val.get_raw_f64("ltv"),
+        collateral_apy_pct: parse_opt_f64_strict(&val, "collateral_apy_pct"),
+        borrow_apy_pct: parse_opt_f64_strict(&val, "borrow_apy_pct"),
+        ltv: parse_opt_f64_strict(&val, "ltv"),
     };
 
     match convert_rates(&req) {
@@ -403,30 +426,10 @@ pub fn handle_eval_and_rank_json(input_json: &str) -> String {
             .and_then(|s| CompoundingModel::from_str_label(s).ok())
             .unwrap_or(CompoundingModel::Daily);
 
-        // Parse optional numeric rate, explicitly catching stringified NaN/Infinity sent from JSON
-        let parse_opt_rate = |key: &str| -> Option<f64> {
-            match item.get(key) {
-                None | Some(JsonValue::Null) => None,
-                Some(JsonValue::Number(n)) => Some(*n),
-                Some(JsonValue::String(s)) => {
-                    let lower = s.trim().to_ascii_lowercase();
-                    if lower == "nan" {
-                        Some(f64::NAN)
-                    } else if lower == "infinity" || lower == "+infinity" || lower == "inf" {
-                        Some(f64::INFINITY)
-                    } else if lower == "-infinity" || lower == "-inf" {
-                        Some(f64::NEG_INFINITY)
-                    } else {
-                        Some(f64::NAN)
-                    }
-                }
-                Some(_) => Some(f64::NAN),
-            }
-        };
-        let apr_pct = parse_opt_rate("apr_pct");
-        let apy_pct = parse_opt_rate("apy_pct");
-        let base_apr_pct = parse_opt_rate("base_apr_pct");
-        let reward_apr_pct = parse_opt_rate("reward_apr_pct");
+        let apr_pct = parse_opt_f64_strict(item, "apr_pct");
+        let apy_pct = parse_opt_f64_strict(item, "apy_pct");
+        let base_apr_pct = parse_opt_f64_strict(item, "base_apr_pct");
+        let reward_apr_pct = parse_opt_f64_strict(item, "reward_apr_pct");
 
         let protocol_fee_bps = match item.get("protocol_fee_bps") {
             None | Some(JsonValue::Null) => Some(0u16),
@@ -450,11 +453,11 @@ pub fn handle_eval_and_rank_json(input_json: &str) -> String {
             rewards_auto_compounded: item.get_bool("rewards_auto_compounded").unwrap_or(true),
             venue_fee_bps: item.get_u16("venue_fee_bps").unwrap_or(0),
             amortized_slippage_bps: item.get_u16("amortized_slippage_bps").unwrap_or(0),
-            tvl_usd: parse_opt_rate("tvl_usd"),
-            utilization_pct: parse_opt_rate("utilization_pct"),
+            tvl_usd: parse_opt_f64_strict(item, "tvl_usd"),
+            utilization_pct: parse_opt_f64_strict(item, "utilization_pct"),
             il_risk: item.get_bool("il_risk").unwrap_or(false),
             stablecoin: item.get_bool("stablecoin").unwrap_or(false),
-            volatility_30d_pct: parse_opt_rate("volatility_30d_pct"),
+            volatility_30d_pct: parse_opt_f64_strict(item, "volatility_30d_pct"),
             risk_tier: StrategyRiskTier::from_str_label(
                 item.get_str("risk_tier").unwrap_or("moderate"),
             ),
@@ -572,9 +575,9 @@ pub fn handle_self_improve_json(input_json: &str) -> String {
             .get_str("strategy_id")
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("obs_{}", idx));
-        let predicted = item.get_raw_f64("predicted_apy_pct").unwrap_or(f64::NAN);
-        let realized = item.get_raw_f64("realized_apy_pct").unwrap_or(f64::NAN);
-        let vol_pen = item.get_raw_f64("realized_vol_penalty").unwrap_or(0.0);
+        let predicted = parse_opt_f64_strict(item, "predicted_apy_pct").unwrap_or(f64::NAN);
+        let realized = parse_opt_f64_strict(item, "realized_apy_pct").unwrap_or(f64::NAN);
+        let vol_pen = parse_opt_f64_strict(item, "realized_vol_penalty").unwrap_or(0.0);
 
         observations.push(StrategyObservation {
             strategy_id,
