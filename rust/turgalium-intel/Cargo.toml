@@ -1,0 +1,20 @@
+[package]
+name = "turgalium-intel"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Turgalium pure-Rust DeFi intelligence engine (exact APR/APY kernel, market regime classifier, bounded online self-improving policy)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Intentionally zero external crates for deterministic offline builds,
+# zero supply-chain surface, and minimal standalone wasm32-unknown-unknown binary.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
