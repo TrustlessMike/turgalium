@@ -3,7 +3,7 @@ use solana_program::{
     account_info::{next_account_info, AccountInfo},
     clock::Clock,
     entrypoint::ProgramResult,
-    program::invoke_signed,
+    program::{invoke, invoke_signed},
     pubkey::Pubkey,
     rent::Rent,
     system_instruction,
@@ -99,7 +99,8 @@ pub fn process_instruction(
     }
 }
 
-fn ensure_pda_allocated<'a>(
+#[allow(deprecated)]
+pub(crate) fn ensure_pda_allocated<'a>(
     payer: &AccountInfo<'a>,
     target_pda: &AccountInfo<'a>,
     system_program_info: Option<&AccountInfo<'a>>,
@@ -125,20 +126,53 @@ fn ensure_pda_allocated<'a>(
 
     let rent = Rent::get().map_err(|_| IntelError::InvalidAccountData)?;
     let required_lamports = rent.minimum_balance(space);
-    let create_ix = system_instruction::create_account(
-        payer.key,
-        target_pda.key,
-        required_lamports,
-        space as u64,
-        program_id,
-    );
+    let existing_lamports = target_pda.lamports();
 
-    invoke_signed(
-        &create_ix,
-        &[payer.clone(), target_pda.clone(), sys_prog.clone()],
-        &[signer_seeds],
-    )
-    .map_err(|_| IntelError::InvalidSystemProgram)?;
+    if existing_lamports == 0 {
+        // Unfunded PDA fast path: single atomic SystemProgram::CreateAccount CPI.
+        let create_ix = system_instruction::create_account(
+            payer.key,
+            target_pda.key,
+            required_lamports,
+            space as u64,
+            program_id,
+        );
+        invoke_signed(
+            &create_ix,
+            &[payer.clone(), target_pda.clone(), sys_prog.clone()],
+            &[signer_seeds],
+        )
+        .map_err(|_| IntelError::InvalidSystemProgram)?;
+    } else {
+        // Dust-griefing / pre-funded PDA DoS immunity:
+        // If someone transferred lamports to the PDA prior to initialization, `create_account`
+        // would revert with AccountAlreadyInUse. Top up only the rent deficit, then allocate & assign.
+        let deficit = required_lamports.saturating_sub(existing_lamports);
+        if deficit > 0 {
+            let transfer_ix = system_instruction::transfer(payer.key, target_pda.key, deficit);
+            invoke(
+                &transfer_ix,
+                &[payer.clone(), target_pda.clone(), sys_prog.clone()],
+            )
+            .map_err(|_| IntelError::InvalidSystemProgram)?;
+        }
+
+        let alloc_ix = system_instruction::allocate(target_pda.key, space as u64);
+        invoke_signed(
+            &alloc_ix,
+            &[target_pda.clone(), sys_prog.clone()],
+            &[signer_seeds],
+        )
+        .map_err(|_| IntelError::InvalidSystemProgram)?;
+
+        let assign_ix = system_instruction::assign(target_pda.key, program_id);
+        invoke_signed(
+            &assign_ix,
+            &[target_pda.clone(), sys_prog.clone()],
+            &[signer_seeds],
+        )
+        .map_err(|_| IntelError::InvalidSystemProgram)?;
+    }
 
     Ok(())
 }

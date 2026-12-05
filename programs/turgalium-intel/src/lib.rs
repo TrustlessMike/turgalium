@@ -12,15 +12,18 @@ solana_program::entrypoint!(process_instruction);
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::sync::Once;
 
     use solana_program::{
         account_info::AccountInfo,
         clock::Clock,
+        entrypoint::ProgramResult,
+        instruction::Instruction,
         program_error::ProgramError,
         program_stubs::{set_syscall_stubs, SyscallStubs},
         pubkey::Pubkey,
+        rent::Rent,
     };
 
     use crate::error::IntelError;
@@ -29,14 +32,15 @@ mod tests {
         apr_to_apy_bps, compute_ema_mae_bps, verify_apr_apy_consistency, MAX_APY_BPS,
         MAX_WEIGHT_BPS, MAX_WEIGHT_SHIFT_BPS, MIN_WEIGHT_BPS, PROTOCOL_FEE_BPS,
     };
-    use crate::processor::process_instruction;
+    use crate::processor::{ensure_pda_allocated, process_instruction};
     use crate::state::{
         IntelEngineState, StrategyRecord, DEFAULT_WEIGHTS_BPS, INTEL_STATE_DISCRIMINATOR,
-        STATE_VERSION, STRATEGY_RECORD_DISCRIMINATOR,
+        INTEL_STATE_SEED, STATE_VERSION, STRATEGY_RECORD_DISCRIMINATOR,
     };
 
     thread_local! {
         static TEST_SLOT: Cell<u64> = const { Cell::new(100_000) };
+        static RECORDED_CPIS: RefCell<Vec<(Pubkey, Vec<u8>, usize)>> = const { RefCell::new(Vec::new()) };
     }
     static INIT_STUBS: Once = Once::new();
 
@@ -57,6 +61,30 @@ mod tests {
             }
             solana_program::entrypoint::SUCCESS
         }
+
+        fn sol_get_rent_sysvar(&self, var_addr: *mut u8) -> u64 {
+            let rent = Rent::default();
+            unsafe {
+                std::ptr::write_unaligned(var_addr as *mut Rent, rent);
+            }
+            solana_program::entrypoint::SUCCESS
+        }
+
+        fn sol_invoke_signed(
+            &self,
+            instruction: &Instruction,
+            _account_infos: &[AccountInfo],
+            signers_seeds: &[&[&[u8]]],
+        ) -> ProgramResult {
+            RECORDED_CPIS.with(|r| {
+                r.borrow_mut().push((
+                    instruction.program_id,
+                    instruction.data.clone(),
+                    signers_seeds.len(),
+                ));
+            });
+            Ok(())
+        }
     }
 
     fn setup_slot(slot: u64) {
@@ -64,6 +92,7 @@ mod tests {
             set_syscall_stubs(Box::new(MockClockSyscallStubs));
         });
         TEST_SLOT.with(|c| c.set(slot));
+        RECORDED_CPIS.with(|r| r.borrow_mut().clear());
     }
 
     fn program_id() -> Pubkey {
@@ -1240,5 +1269,222 @@ mod tests {
             "FHXE1KLPeW1nympGAEAf7WW23uN8hWGomNevC4jSxwpH"
         );
         assert_eq!(strat_bump, 254);
+    }
+
+    #[test]
+    fn test_pda_allocation_immune_to_dust_griefing() {
+        setup_slot(9_000);
+        let pid = program_id();
+        let authority = Pubkey::new_from_array(sample_hash(120));
+        let (state_pda, bump) = IntelEngineState::derive_pda(&authority, &pid);
+        #[allow(deprecated)]
+        let sys_id = solana_program::system_program::ID;
+        let required_rent = Rent::default().minimum_balance(IntelEngineState::LEN);
+        let seeds: [&[u8]; 3] = [INTEL_STATE_SEED, authority.as_ref(), &[bump]];
+
+        // Case 1: 0 lamports -> single CreateAccount CPI (bincode discriminant 0)
+        {
+            RECORDED_CPIS.with(|r| r.borrow_mut().clear());
+            let mut auth_lamports = 10_000_000;
+            let mut pda_lamports = 0;
+            let mut sys_lamports = 1;
+            let mut auth_data = vec![];
+            let mut pda_data = vec![];
+            let mut sys_data = vec![];
+
+            let payer = AccountInfo::new(
+                &authority,
+                true,
+                true,
+                &mut auth_lamports,
+                &mut auth_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let target = AccountInfo::new(
+                &state_pda,
+                false,
+                true,
+                &mut pda_lamports,
+                &mut pda_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let sys_prog = AccountInfo::new(
+                &sys_id,
+                false,
+                false,
+                &mut sys_lamports,
+                &mut sys_data,
+                &sys_id,
+                true,
+                0,
+            );
+
+            ensure_pda_allocated(
+                &payer,
+                &target,
+                Some(&sys_prog),
+                &pid,
+                IntelEngineState::LEN,
+                &seeds,
+            )
+            .unwrap();
+
+            RECORDED_CPIS.with(|r| {
+                let cpis = r.borrow();
+                assert_eq!(cpis.len(), 1, "0-lamport path must emit 1 CreateAccount CPI");
+                assert_eq!(cpis[0].0, sys_id);
+                assert_eq!(u32::from_le_bytes(cpis[0].1[0..4].try_into().unwrap()), 0);
+                assert_eq!(
+                    u64::from_le_bytes(cpis[0].1[4..12].try_into().unwrap()),
+                    required_rent
+                );
+                assert_eq!(cpis[0].2, 1, "CreateAccount must sign with PDA seeds");
+            });
+        }
+
+        // Case 2: 1-lamport dust-griefed PDA -> Transfer(rent - 1) + Allocate(LEN) + Assign(pid)
+        {
+            RECORDED_CPIS.with(|r| r.borrow_mut().clear());
+            let mut auth_lamports = 10_000_000;
+            let mut pda_lamports = 1; // front-run dust griefing!
+            let mut sys_lamports = 1;
+            let mut auth_data = vec![];
+            let mut pda_data = vec![];
+            let mut sys_data = vec![];
+
+            let payer = AccountInfo::new(
+                &authority,
+                true,
+                true,
+                &mut auth_lamports,
+                &mut auth_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let target = AccountInfo::new(
+                &state_pda,
+                false,
+                true,
+                &mut pda_lamports,
+                &mut pda_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let sys_prog = AccountInfo::new(
+                &sys_id,
+                false,
+                false,
+                &mut sys_lamports,
+                &mut sys_data,
+                &sys_id,
+                true,
+                0,
+            );
+
+            ensure_pda_allocated(
+                &payer,
+                &target,
+                Some(&sys_prog),
+                &pid,
+                IntelEngineState::LEN,
+                &seeds,
+            )
+            .unwrap();
+
+            RECORDED_CPIS.with(|r| {
+                let cpis = r.borrow();
+                assert_eq!(
+                    cpis.len(),
+                    3,
+                    "1-lamport dust path must emit Transfer + Allocate + Assign"
+                );
+                // 1) Transfer (tag = 2), deficit = required_rent - 1
+                assert_eq!(u32::from_le_bytes(cpis[0].1[0..4].try_into().unwrap()), 2);
+                assert_eq!(
+                    u64::from_le_bytes(cpis[0].1[4..12].try_into().unwrap()),
+                    required_rent - 1
+                );
+                // 2) Allocate (tag = 8), space = IntelEngineState::LEN, signed with PDA seeds
+                assert_eq!(u32::from_le_bytes(cpis[1].1[0..4].try_into().unwrap()), 8);
+                assert_eq!(
+                    u64::from_le_bytes(cpis[1].1[4..12].try_into().unwrap()),
+                    IntelEngineState::LEN as u64
+                );
+                assert_eq!(cpis[1].2, 1);
+                // 3) Assign (tag = 1), owner = pid, signed with PDA seeds
+                assert_eq!(u32::from_le_bytes(cpis[2].1[0..4].try_into().unwrap()), 1);
+                assert_eq!(&cpis[2].1[4..36], pid.as_ref());
+                assert_eq!(cpis[2].2, 1);
+            });
+        }
+
+        // Case 3: Pre-funded >= required_rent -> skips Transfer, emits only Allocate + Assign
+        {
+            RECORDED_CPIS.with(|r| r.borrow_mut().clear());
+            let mut auth_lamports = 10_000_000;
+            let mut pda_lamports = required_rent + 500;
+            let mut sys_lamports = 1;
+            let mut auth_data = vec![];
+            let mut pda_data = vec![];
+            let mut sys_data = vec![];
+
+            let payer = AccountInfo::new(
+                &authority,
+                true,
+                true,
+                &mut auth_lamports,
+                &mut auth_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let target = AccountInfo::new(
+                &state_pda,
+                false,
+                true,
+                &mut pda_lamports,
+                &mut pda_data,
+                &sys_id,
+                false,
+                0,
+            );
+            let sys_prog = AccountInfo::new(
+                &sys_id,
+                false,
+                false,
+                &mut sys_lamports,
+                &mut sys_data,
+                &sys_id,
+                true,
+                0,
+            );
+
+            ensure_pda_allocated(
+                &payer,
+                &target,
+                Some(&sys_prog),
+                &pid,
+                IntelEngineState::LEN,
+                &seeds,
+            )
+            .unwrap();
+
+            RECORDED_CPIS.with(|r| {
+                let cpis = r.borrow();
+                assert_eq!(
+                    cpis.len(),
+                    2,
+                    "pre-funded >= rent path must skip Transfer and emit Allocate + Assign"
+                );
+                assert_eq!(u32::from_le_bytes(cpis[0].1[0..4].try_into().unwrap()), 8);
+                assert_eq!(u32::from_le_bytes(cpis[1].1[0..4].try_into().unwrap()), 1);
+            });
+        }
     }
 }
