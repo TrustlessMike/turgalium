@@ -8,10 +8,14 @@ import {
   SOLANA_WSOL_MINT,
 } from './yield-park.js';
 import {
+  aprToApyPct,
+  apyToAprPct,
+  compoundingPeriodsPerYear,
   fetchSolanaPositionMonitor,
   JUPITER_PERPS_JLP_INFO_URL,
   KAMINO_JLP_MARKET_ADDRESS,
   SANCTUM_APY_INCEPTION_URL,
+  type SolanaCompoundingModel,
   type SolanaPositionItem,
 } from './position-monitor.js';
 
@@ -24,6 +28,24 @@ export const DEFAULT_OPPORTUNITIES_TIMEOUT_MS = 4_500;
 
 export type SolanaOpportunityBucket = 'sol' | 'stablecoin' | 'other';
 export type SolanaOpportunityRiskTier = 'low' | 'moderate' | 'elevated';
+export type SolanaInAppStrategyId =
+  | 'jupsol'
+  | 'jitosol'
+  | 'msol'
+  | 'inf'
+  | 'hylosol'
+  | 'jlp'
+  | 'jupiter_lend_usdc'
+  | 'kamino_usdc';
+
+const ONE_CLICK_SWAP_STRATEGIES = new Set<SolanaInAppStrategyId>([
+  'jupsol',
+  'jitosol',
+  'msol',
+  'inf',
+  'hylosol',
+  'jlp',
+]);
 
 export interface SolanaOpportunityItem {
   id: string;
@@ -32,16 +54,23 @@ export interface SolanaOpportunityItem {
   protocolSlug: string;
   symbol: string;
   poolMeta: string | null;
+  aprPct: number;
   apyPct: number;
+  baseAprPct: number;
+  rewardAprPct: number;
   apyBasePct: number;
   apyRewardPct: number;
+  compoundingModel: SolanaCompoundingModel;
+  compoundingPeriodsPerYear: number;
+  netEffectiveApyPct: number;
   tvlUsd: number | null;
   ilRisk: boolean;
   stablecoin: boolean;
   riskTier: SolanaOpportunityRiskTier;
   source: 'defillama' | 'jupiter_lend' | 'jupiter_perps' | 'kamino' | 'sanctum';
   appUrl: string | null;
-  inAppStrategyId: 'jupsol' | 'jupiter_lend_usdc' | 'kamino_usdc' | null;
+  inAppStrategyId: SolanaInAppStrategyId | null;
+  oneClickExecutable: boolean;
 }
 
 export interface SolanaBorrowOpportunityItem {
@@ -51,7 +80,12 @@ export interface SolanaBorrowOpportunityItem {
   assetSymbol: string;
   assetMint: string;
   borrowAprPct: number;
+  borrowApyPct: number;
+  supplyAprPct: number | null;
   supplyApyPct: number | null;
+  compoundingModel: SolanaCompoundingModel;
+  compoundingPeriodsPerYear: number;
+  utilizationPct: number | null;
   tvlUsd: number;
   appUrl: string | null;
 }
@@ -71,7 +105,7 @@ export interface SolanaPersonalizedOpportunity {
   positionUsd: number;
   estimatedAnnualBenefitUsd: number | null;
   appUrl: string | null;
-  inAppStrategyId: 'jupsol' | 'jupiter_lend_usdc' | 'kamino_usdc' | null;
+  inAppStrategyId: SolanaInAppStrategyId | null;
 }
 
 export interface SolanaOpportunitiesSummary {
@@ -79,7 +113,9 @@ export interface SolanaOpportunitiesSummary {
   bestStableApyPct: number | null;
   bestOtherApyPct: number | null;
   cheapestUsdcBorrowAprPct: number | null;
+  cheapestUsdcBorrowApyPct: number | null;
   cheapestSolBorrowAprPct: number | null;
+  cheapestSolBorrowApyPct: number | null;
   totalAnnualUpgradeUsd: number;
   insightsCount: number;
   totalPoolsAnalyzed: number;
@@ -169,7 +205,7 @@ const SANCTUM_BENCHMARK_LSTS: ReadonlyArray<{
   protocol: string;
   protocolSlug: string;
   appUrl: string;
-  inAppStrategyId: 'jupsol' | null;
+  inAppStrategyId: SolanaInAppStrategyId | null;
 }> = [
   {
     mint: SOLANA_JUPSOL_MINT,
@@ -185,7 +221,7 @@ const SANCTUM_BENCHMARK_LSTS: ReadonlyArray<{
     protocol: 'Sanctum Infinity',
     protocolSlug: 'sanctum-infinity',
     appUrl: 'https://app.sanctum.so/infinity',
-    inAppStrategyId: null,
+    inAppStrategyId: 'inf',
   },
   {
     mint: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
@@ -193,7 +229,7 @@ const SANCTUM_BENCHMARK_LSTS: ReadonlyArray<{
     protocol: 'Jito Staking',
     protocolSlug: 'jito-liquid-staking',
     appUrl: 'https://www.jito.network/staking/',
-    inAppStrategyId: null,
+    inAppStrategyId: 'jitosol',
   },
   {
     mint: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
@@ -201,7 +237,15 @@ const SANCTUM_BENCHMARK_LSTS: ReadonlyArray<{
     protocol: 'Marinade',
     protocolSlug: 'marinade-liquid-staking',
     appUrl: 'https://marinade.finance/app/',
-    inAppStrategyId: null,
+    inAppStrategyId: 'msol',
+  },
+  {
+    mint: 'hy1oXYgrBW6PVcJ4s6s2FKavRdwgWTXdfE69AxT7kPT',
+    symbol: 'hyloSOL',
+    protocol: 'Hylo',
+    protocolSlug: 'hylo-lsts',
+    appUrl: 'https://hylo.so/',
+    inAppStrategyId: 'hylosol',
   },
   {
     mint: 'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1',
@@ -212,6 +256,104 @@ const SANCTUM_BENCHMARK_LSTS: ReadonlyArray<{
     inAppStrategyId: null,
   },
 ];
+
+const LENDING_SLUGS = new Set([
+  'kamino-lend',
+  'jupiter-lend',
+  'save',
+  'marginfi',
+  'project-0',
+  'loopscale-lending',
+  'drift-trade',
+]);
+
+const LST_SLUGS = new Set([
+  'jupiter-staked-sol',
+  'jito-liquid-staking',
+  'marinade-liquid-staking',
+  'hylo-lsts',
+  'phantom-sol',
+  'backpack-sol',
+  'bonk-staked-sol',
+  'sanctum-infinity',
+  'sanctum',
+]);
+
+const SPOT_AMM_SLUGS = new Set([
+  'orca-dex',
+  'raydium-amm',
+  'meteora-dlmm',
+  'meteora-damm-v2',
+]);
+
+function inferDeFiLlamaCompoundingModel(
+  projectSlug: string,
+  bucket: SolanaOpportunityBucket,
+  symbol: string,
+  ilRisk: boolean
+): SolanaCompoundingModel {
+  if (LST_SLUGS.has(projectSlug) || (bucket === 'sol' && !ilRisk && !LENDING_SLUGS.has(projectSlug))) {
+    return 'epoch';
+  }
+  if (LENDING_SLUGS.has(projectSlug)) {
+    return 'continuous';
+  }
+  if (projectSlug === 'jupiter-perpetual-exchange' || symbol.toUpperCase() === 'JLP') {
+    return 'daily';
+  }
+  if (ilRisk && SPOT_AMM_SLUGS.has(projectSlug)) {
+    return 'simple';
+  }
+  return 'daily';
+}
+
+function resolveInAppStrategyId(
+  projectSlug: string,
+  symbol: string,
+  poolMeta: string | null
+): SolanaInAppStrategyId | null {
+  const sym = symbol.toUpperCase().trim();
+  if (projectSlug === 'jupiter-staked-sol' || sym === 'JUPSOL') return 'jupsol';
+  if (projectSlug === 'jito-liquid-staking' || sym === 'JITOSOL') return 'jitosol';
+  if (projectSlug === 'marinade-liquid-staking' || sym === 'MSOL') return 'msol';
+  if (projectSlug === 'sanctum-infinity' || sym === 'INF') return 'inf';
+  if (projectSlug === 'hylo-lsts' || sym === 'HYLOSOL') return 'hylosol';
+  if (projectSlug === 'jupiter-perpetual-exchange' || sym === 'JLP') return 'jlp';
+  if (projectSlug === 'jupiter-lend' && sym === 'USDC') return 'jupiter_lend_usdc';
+  if (projectSlug === 'kamino-lend' && sym === 'USDC' && (!poolMeta || /main market/i.test(poolMeta))) {
+    return 'kamino_usdc';
+  }
+  return null;
+}
+
+/**
+ * Computes net effective APY after conservative amortized 1-year entry/exit slippage cost,
+ * always preserving Turgalium's strict 0% protocol fee invariant (`PROTOCOL_FEE_BPS === 0`).
+ */
+export function computeNetEffectiveApyPct(
+  apyPct: number,
+  opts: {
+    ilRisk: boolean;
+    bucket: SolanaOpportunityBucket;
+    protocolSlug: string;
+    inAppStrategyId: SolanaInAppStrategyId | null;
+  }
+): number {
+  if (!Number.isFinite(apyPct) || apyPct <= 0) return 0;
+  // Amortized 1-year venue entry/exit slippage in bps (Turgalium fee is hardcoded 0 bps)
+  let amortizedSlippageBps = 0;
+  if (opts.ilRisk) {
+    amortizedSlippageBps = 40;
+  } else if (opts.inAppStrategyId === 'jlp' || opts.protocolSlug === 'jupiter-perpetual-exchange') {
+    amortizedSlippageBps = 25;
+  } else if (opts.inAppStrategyId && ONE_CLICK_SWAP_STRATEGIES.has(opts.inAppStrategyId)) {
+    amortizedSlippageBps = 10;
+  } else if (opts.bucket === 'sol' && !LENDING_SLUGS.has(opts.protocolSlug)) {
+    amortizedSlippageBps = 10;
+  }
+  const dragPct = (PROTOCOL_FEE_BPS + amortizedSlippageBps) / 100;
+  return round2(Math.max(0, apyPct - dragPct));
+}
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
@@ -449,14 +591,21 @@ async function fetchLiveMarketSnapshot(
         bucket = 'sol';
       }
 
-      const inAppStrategyId: SolanaOpportunityItem['inAppStrategyId'] =
-        projectSlug === 'jupiter-staked-sol' && symbol.toUpperCase() === 'JUPSOL'
-          ? 'jupsol'
-          : projectSlug === 'jupiter-lend' && symbol.toUpperCase() === 'USDC'
-          ? 'jupiter_lend_usdc'
-          : projectSlug === 'kamino-lend' && symbol.toUpperCase() === 'USDC' && !poolMeta
-          ? 'kamino_usdc'
-          : null;
+      const inAppStrategyId = resolveInAppStrategyId(projectSlug, symbol, poolMeta);
+      const compoundingModel = inferDeFiLlamaCompoundingModel(
+        projectSlug,
+        bucket,
+        symbol,
+        ilRisk
+      );
+      const apyPct = round2(apy);
+      const aprPct = apyToAprPct(apyPct, compoundingModel);
+      const baseAprPct =
+        apyReward > 0
+          ? apyToAprPct(apyBase, compoundingModel)
+          : aprPct;
+      const rewardAprPct =
+        apyReward > 0 ? round2(Math.max(0, aprPct - baseAprPct)) : 0;
 
       const item: SolanaOpportunityItem = {
         id: `llama:${sanitizeText(row.pool, `${projectSlug}:${symbol}`, 64)}`,
@@ -465,9 +614,20 @@ async function fetchLiveMarketSnapshot(
         protocolSlug: projectSlug,
         symbol,
         poolMeta,
-        apyPct: round2(apy),
+        aprPct,
+        apyPct,
+        baseAprPct,
+        rewardAprPct,
         apyBasePct: apyBase,
         apyRewardPct: apyReward,
+        compoundingModel,
+        compoundingPeriodsPerYear: compoundingPeriodsPerYear(compoundingModel),
+        netEffectiveApyPct: computeNetEffectiveApyPct(apyPct, {
+          ilRisk,
+          bucket,
+          protocolSlug: projectSlug,
+          inAppStrategyId,
+        }),
         tvlUsd: Math.round(tvl),
         ilRisk,
         stablecoin,
@@ -475,12 +635,13 @@ async function fetchLiveMarketSnapshot(
           stablecoin,
           ilRisk,
           bucket,
-          apyPct: apy,
+          apyPct,
           protocolSlug: projectSlug,
         }),
         source: 'defillama',
         appUrl,
         inAppStrategyId,
+        oneClickExecutable: Boolean(inAppStrategyId && ONE_CLICK_SWAP_STRATEGIES.has(inAppStrategyId)),
       };
 
       if (bucket === 'sol') solYields.push(item);
@@ -489,7 +650,7 @@ async function fetchLiveMarketSnapshot(
     }
   }
 
-  // 2. Jupiter Lend Earn Live Markets (direct API — instant live base + reward APY)
+  // 2. Jupiter Lend Earn Live Markets (direct API — `totalRate = supplyRate + rewardsRate` in continuous APR bps!)
   if (jupLendRes.ok && Array.isArray(jupLendRes.data)) {
     for (const entry of jupLendRes.data) {
       totalPoolsAnalyzed += 1;
@@ -508,12 +669,24 @@ async function fetchLiveMarketSnapshot(
       const totalRateBps = Number(entry?.totalRate ?? 0);
       const supplyBps = Number(entry?.supplyRate ?? totalRateBps);
       const rewardBps = Number(entry?.rewardsRate ?? 0);
-      const apyPct = Number.isFinite(totalRateBps) && totalRateBps > 0 ? round2(totalRateBps / 100) : 0;
+      const aprPct =
+        Number.isFinite(totalRateBps) && totalRateBps > 0 ? round2(totalRateBps / 100) : 0;
+      if (aprPct <= 0 || aprPct > 250) continue;
+      const apyPct = aprToApyPct(aprPct, 'continuous');
       if (apyPct <= 0 || apyPct > 250) continue;
+
+      const baseAprPct =
+        Number.isFinite(supplyBps) && supplyBps >= 0 ? round2(supplyBps / 100) : aprPct;
+      const rewardAprPct =
+        Number.isFinite(rewardBps) && rewardBps > 0 ? round2(rewardBps / 100) : 0;
+      const apyBasePct = aprToApyPct(baseAprPct, 'continuous');
+      const apyRewardPct = round2(Math.max(0, apyPct - apyBasePct));
 
       const isSol = /^(SOL|WSOL)$/i.test(assetSym);
       const isStable = /USD|EUR/i.test(assetSym);
       const bucket: SolanaOpportunityBucket = isSol ? 'sol' : isStable ? 'stablecoin' : 'other';
+      const inAppStrategyId: SolanaInAppStrategyId | null =
+        assetSym.toUpperCase() === 'USDC' ? 'jupiter_lend_usdc' : null;
 
       const item: SolanaOpportunityItem = {
         id: `jup-lend:${sanitizeText(entry?.address, assetSym, 48)}`,
@@ -522,16 +695,28 @@ async function fetchLiveMarketSnapshot(
         protocolSlug: 'jupiter-lend',
         symbol: isSol ? 'SOL' : assetSym,
         poolMeta: sanitizeText(entry?.symbol, `jl${assetSym}`, 20),
+        aprPct,
         apyPct,
-        apyBasePct: Number.isFinite(supplyBps) && supplyBps >= 0 ? round2(supplyBps / 100) : apyPct,
-        apyRewardPct: Number.isFinite(rewardBps) && rewardBps > 0 ? round2(rewardBps / 100) : 0,
+        baseAprPct,
+        rewardAprPct,
+        apyBasePct,
+        apyRewardPct,
+        compoundingModel: 'continuous',
+        compoundingPeriodsPerYear: 0,
+        netEffectiveApyPct: computeNetEffectiveApyPct(apyPct, {
+          ilRisk: false,
+          bucket,
+          protocolSlug: 'jupiter-lend',
+          inAppStrategyId,
+        }),
         tvlUsd,
         ilRisk: false,
         stablecoin: isStable,
         riskTier: isStable ? 'low' : 'moderate',
         source: 'jupiter_lend',
         appUrl: 'https://jup.ag/lend/earn',
-        inAppStrategyId: assetSym.toUpperCase() === 'USDC' ? 'jupiter_lend_usdc' : null,
+        inAppStrategyId,
+        oneClickExecutable: false,
       };
       if (bucket === 'sol') solYields.push(item);
       else if (bucket === 'stablecoin') stablecoinYields.push(item);
@@ -539,14 +724,36 @@ async function fetchLiveMarketSnapshot(
     }
   }
 
-  // 3. Jupiter Perps JLP (direct live APY & AUM — high-conviction Solana yield benchmark)
+  // 3. Jupiter Perps JLP (direct live APR & daily-compounded APY + AUM — 1-click executable via Jupiter Swap V0)
   if (jlpInfoRes.ok && jlpInfoRes.data && typeof jlpInfoRes.data === 'object') {
-    const rawApy = Number(jlpInfoRes.data.jlpApyPct ?? jlpInfoRes.data.jlpAprPct ?? 0);
+    const rawApr = Number(jlpInfoRes.data.jlpAprPct ?? NaN);
+    const rawAprBps = Number(jlpInfoRes.data.jlpAprBps ?? NaN);
+    const rawApy = Number(jlpInfoRes.data.jlpApyPct ?? NaN);
+    const rawApyBps = Number(jlpInfoRes.data.jlpApyBps ?? NaN);
+    let aprPct =
+      Number.isFinite(rawApr) && rawApr > 0 && rawApr <= 250
+        ? round2(rawApr)
+        : Number.isFinite(rawAprBps) && rawAprBps > 0 && rawAprBps <= 25_000
+        ? round2(rawAprBps / 100)
+        : null;
+    let apyPct =
+      Number.isFinite(rawApy) && rawApy > 0 && rawApy <= 250
+        ? round2(rawApy)
+        : Number.isFinite(rawApyBps) && rawApyBps > 0 && rawApyBps <= 25_000
+        ? round2(rawApyBps / 100)
+        : null;
+    if (apyPct !== null && aprPct === null) {
+      aprPct = apyToAprPct(apyPct, 'daily');
+    } else if (aprPct !== null && apyPct === null) {
+      apyPct = aprToApyPct(aprPct, 'daily');
+    }
+
     const aumUsd = Number(jlpInfoRes.data.aumUsdFormatted ?? 0);
     if (
-      Number.isFinite(rawApy) &&
-      rawApy > 0 &&
-      rawApy <= 250 &&
+      apyPct !== null &&
+      aprPct !== null &&
+      apyPct > 0 &&
+      apyPct <= 250 &&
       Number.isFinite(aumUsd) &&
       aumUsd >= minTvlUsd
     ) {
@@ -558,21 +765,33 @@ async function fetchLiveMarketSnapshot(
         protocolSlug: 'jupiter-perpetual-exchange',
         symbol: 'JLP',
         poolMeta: 'SOL/ETH/BTC/USDC Perps LP',
-        apyPct: round2(rawApy),
-        apyBasePct: round2(rawApy),
+        aprPct,
+        apyPct,
+        baseAprPct: aprPct,
+        rewardAprPct: 0,
+        apyBasePct: apyPct,
         apyRewardPct: 0,
+        compoundingModel: 'daily',
+        compoundingPeriodsPerYear: 365,
+        netEffectiveApyPct: computeNetEffectiveApyPct(apyPct, {
+          ilRisk: false,
+          bucket: 'other',
+          protocolSlug: 'jupiter-perpetual-exchange',
+          inAppStrategyId: 'jlp',
+        }),
         tvlUsd: Math.round(aumUsd),
         ilRisk: false,
         stablecoin: false,
         riskTier: 'moderate',
         source: 'jupiter_perps',
         appUrl: 'https://jup.ag/perps-earn',
-        inAppStrategyId: null,
+        inAppStrategyId: 'jlp',
+        oneClickExecutable: true,
       });
     }
   }
 
-  // 4. Sanctum Benchmark LSTs (honest unknown-TVL fallback ONLY at default minTvlUsd <= $1M; never fabricate TVL!)
+  // 4. Sanctum Benchmark LSTs (epoch-compounded n=146; honest unknown-TVL fallback ONLY at default minTvlUsd <= $1M; never fabricate TVL!)
   if (minTvlUsd <= 1_000_000 && sanctumRes.ok && sanctumRes.data?.apys && typeof sanctumRes.data.apys === 'object') {
     const apysObj = sanctumRes.data.apys;
     const seenSolSyms = new Set(solYields.map((x) => x.symbol.toUpperCase()));
@@ -581,6 +800,7 @@ async function fetchLiveMarketSnapshot(
       const raw = Number(apysObj[lst.mint]);
       if (!Number.isFinite(raw) || raw <= 0 || raw > 2) continue;
       const apyPct = round2(raw * 100);
+      const aprPct = apyToAprPct(apyPct, 'epoch');
       if (!seenSolSyms.has(lst.symbol.toUpperCase())) {
         totalPoolsAnalyzed += 1;
         solYields.push({
@@ -590,9 +810,20 @@ async function fetchLiveMarketSnapshot(
           protocolSlug: lst.protocolSlug,
           symbol: lst.symbol,
           poolMeta: 'Sanctum LST',
+          aprPct,
           apyPct,
+          baseAprPct: aprPct,
+          rewardAprPct: 0,
           apyBasePct: apyPct,
           apyRewardPct: 0,
+          compoundingModel: 'epoch',
+          compoundingPeriodsPerYear: 146,
+          netEffectiveApyPct: computeNetEffectiveApyPct(apyPct, {
+            ilRisk: false,
+            bucket: 'sol',
+            protocolSlug: lst.protocolSlug,
+            inAppStrategyId: lst.inAppStrategyId,
+          }),
           tvlUsd: null,
           ilRisk: false,
           stablecoin: false,
@@ -600,12 +831,15 @@ async function fetchLiveMarketSnapshot(
           source: 'sanctum',
           appUrl: lst.appUrl,
           inAppStrategyId: lst.inAppStrategyId,
+          oneClickExecutable: Boolean(
+            lst.inAppStrategyId && ONE_CLICK_SWAP_STRATEGIES.has(lst.inAppStrategyId)
+          ),
         });
       }
     }
   }
 
-  // 5. Kamino Main Market + Kamino JLP Market (live supply APYs + cheapest borrow APRs!)
+  // 5. Kamino Main Market + Kamino JLP Market (live continuously-compounded APYs -> exact APR = ln(1+APY))
   const ingestKaminoMarket = (
     rows: Array<Record<string, unknown>> | null,
     marketLabel: string,
@@ -619,6 +853,11 @@ async function fetchLiveMarketSnapshot(
       const rawTvl = Number(r?.totalSupplyUsd ?? 0);
       if (!symbol || !Number.isFinite(rawTvl) || rawTvl < 250_000) continue;
       const tvlUsd = Math.round(rawTvl);
+      const rawBorrowUsd = Number(r?.totalBorrowUsd ?? NaN);
+      const utilizationPct =
+        Number.isFinite(rawBorrowUsd) && rawBorrowUsd >= 0 && rawTvl > 0
+          ? round2(Math.min(100, (rawBorrowUsd / rawTvl) * 100))
+          : null;
 
       const supRaw = Number(r?.supplyApy ?? 0);
       const borRaw = Number(r?.borrowApy ?? 0);
@@ -626,13 +865,22 @@ async function fetchLiveMarketSnapshot(
         Number.isFinite(supRaw) && supRaw > 0 ? round2(supRaw <= 2 ? supRaw * 100 : supRaw) : null;
       const supplyApyPct =
         rawSupplyApyPct !== null && rawSupplyApyPct <= 250 ? rawSupplyApyPct : null;
-      const borrowAprPct =
+      const supplyAprPct =
+        supplyApyPct !== null ? apyToAprPct(supplyApyPct, 'continuous') : null;
+
+      // Kamino `/reserves/metrics` returns continuously compounded borrowApy -> invert with ln(1 + apy) for true APR
+      const rawBorrowApyPct =
         Number.isFinite(borRaw) && borRaw > 0 ? round2(borRaw <= 2 ? borRaw * 100 : borRaw) : null;
+      const borrowApyPct =
+        rawBorrowApyPct !== null && rawBorrowApyPct <= 250 ? rawBorrowApyPct : null;
+      const borrowAprPct =
+        borrowApyPct !== null ? apyToAprPct(borrowApyPct, 'continuous') : null;
 
       if (
         borrowAprPct !== null &&
+        borrowApyPct !== null &&
         borrowAprPct > 0 &&
-        borrowAprPct <= 200 &&
+        borrowApyPct <= 250 &&
         CORE_BORROW_ASSETS.has(symbol.toUpperCase())
       ) {
         borrowMarkets.push({
@@ -642,34 +890,59 @@ async function fetchLiveMarketSnapshot(
           assetSymbol: symbol.toUpperCase(),
           assetMint: mint,
           borrowAprPct,
+          borrowApyPct,
+          supplyAprPct,
           supplyApyPct,
+          compoundingModel: 'continuous',
+          compoundingPeriodsPerYear: 0,
+          utilizationPct,
           tvlUsd,
           appUrl: 'https://app.kamino.finance/lending',
         });
       }
 
-      if (supplyApyPct !== null && supplyApyPct > 0.2 && supplyApyPct <= 250 && tvlUsd >= minTvlUsd) {
+      if (
+        supplyApyPct !== null &&
+        supplyAprPct !== null &&
+        supplyApyPct > 0.2 &&
+        supplyApyPct <= 250 &&
+        tvlUsd >= minTvlUsd
+      ) {
         const isSol = /^(SOL|WSOL)$/i.test(symbol);
         const isStable = /^(USDC|USDT|PYUSD|USDS|USDG|EURC)$/i.test(symbol);
         if (isSol || isStable) {
+          const inAppStrategyId: SolanaInAppStrategyId | null =
+            marketId === 'main' && symbol.toUpperCase() === 'USDC' ? 'kamino_usdc' : null;
+          const bucket: SolanaOpportunityBucket = isSol ? 'sol' : 'stablecoin';
           const item: SolanaOpportunityItem = {
             id: `kamino-supply:${marketId}:${symbol.toUpperCase()}`,
-            bucket: isSol ? 'sol' : 'stablecoin',
+            bucket,
             protocol: 'Kamino Lend',
             protocolSlug: 'kamino-lend',
             symbol: symbol.toUpperCase(),
             poolMeta: marketLabel,
+            aprPct: supplyAprPct,
             apyPct: supplyApyPct,
+            baseAprPct: supplyAprPct,
+            rewardAprPct: 0,
             apyBasePct: supplyApyPct,
             apyRewardPct: 0,
+            compoundingModel: 'continuous',
+            compoundingPeriodsPerYear: 0,
+            netEffectiveApyPct: computeNetEffectiveApyPct(supplyApyPct, {
+              ilRisk: false,
+              bucket,
+              protocolSlug: 'kamino-lend',
+              inAppStrategyId,
+            }),
             tvlUsd,
             ilRisk: false,
             stablecoin: isStable,
             riskTier: isStable ? 'low' : 'moderate',
             source: 'kamino',
             appUrl: 'https://app.kamino.finance/lending',
-            inAppStrategyId:
-              marketId === 'main' && symbol.toUpperCase() === 'USDC' ? 'kamino_usdc' : null,
+            inAppStrategyId,
+            oneClickExecutable: false,
           };
           if (isSol) solYields.push(item);
           else stablecoinYields.push(item);
@@ -788,20 +1061,24 @@ export function buildPersonalizedSolanaInsights(
             (isJlpCollateral ? true : m.market !== 'JLP Market')
         );
         const bestBorrow = candidateMarkets[0] ?? null;
-        if (bestBorrow && pos.borrowApyPct - bestBorrow.borrowAprPct >= 0.4) {
-          const deltaPct = round2(pos.borrowApyPct - bestBorrow.borrowAprPct);
+        // Compare apples-to-apples compounded borrow APY for accurate annual savings
+        const currentBorrowApy = pos.borrowApyPct;
+        const currentBorrowApr = pos.borrowAprPct ?? apyToAprPct(currentBorrowApy, 'continuous');
+        const targetBorrowApy = bestBorrow ? bestBorrow.borrowApyPct : null;
+        if (bestBorrow && targetBorrowApy !== null && currentBorrowApy - targetBorrowApy >= 0.4) {
+          const deltaPct = round2(currentBorrowApy - targetBorrowApy);
           const annualSavings = round2((pos.debtUsd * deltaPct) / 100);
           insights.push({
             id: `refi:${pos.id}:${bestBorrow.id}`,
             kind: 'borrow_refinance',
             severity: 'opportunity',
             assetSymbol: borrowedAsset,
-            title: `Refinance ${pos.symbol} / ${borrowedAsset} debt (-${deltaPct.toFixed(2)}% APR)`,
-            detail: `Paying ${pos.borrowApyPct.toFixed(2)}% APR on ${pos.protocol} vs ${bestBorrow.borrowAprPct.toFixed(2)}% on ${bestBorrow.protocol} (${bestBorrow.market}) — saves ~$${annualSavings.toLocaleString('en-US', { maximumFractionDigits: 0 })}/yr on $${pos.debtUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} debt.`,
+            title: `Refinance ${pos.symbol} / ${borrowedAsset} debt (-${deltaPct.toFixed(2)}% APY)`,
+            detail: `Paying ${currentBorrowApr.toFixed(2)}% APR (${currentBorrowApy.toFixed(2)}% APY) on ${pos.protocol} vs ${bestBorrow.borrowAprPct.toFixed(2)}% APR (${targetBorrowApy.toFixed(2)}% APY) on ${bestBorrow.protocol} (${bestBorrow.market}) — saves ~$${annualSavings.toLocaleString('en-US', { maximumFractionDigits: 0 })}/yr on $${pos.debtUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} debt.`,
             currentProtocol: pos.protocol,
-            currentRatePct: pos.borrowApyPct,
+            currentRatePct: currentBorrowApy,
             targetProtocol: `${bestBorrow.protocol} (${bestBorrow.market})`,
-            targetRatePct: bestBorrow.borrowAprPct,
+            targetRatePct: targetBorrowApy,
             rateDeltaPct: deltaPct,
             positionUsd: round2(pos.debtUsd),
             estimatedAnnualBenefitUsd: annualSavings,
@@ -936,11 +1213,14 @@ export async function fetchSolanaOpportunities(
   const personalizedInsights =
     positions.length > 0 ? buildPersonalizedSolanaInsights(positions, market) : [];
 
-  const cheapestUsdcBorrow =
-    market.borrowMarkets.find((b) => b.assetSymbol === 'USDC')?.borrowAprPct ?? null;
-  const cheapestSolBorrow =
-    market.borrowMarkets.find((b) => b.assetSymbol === 'SOL' || b.assetSymbol === 'WSOL')
-      ?.borrowAprPct ?? null;
+  const cheapestUsdcBorrowMarket =
+    market.borrowMarkets.find((b) => b.assetSymbol === 'USDC') ?? null;
+  const cheapestSolBorrowMarket =
+    market.borrowMarkets.find((b) => b.assetSymbol === 'SOL' || b.assetSymbol === 'WSOL') ?? null;
+  const cheapestUsdcBorrow = cheapestUsdcBorrowMarket?.borrowAprPct ?? null;
+  const cheapestUsdcBorrowApy = cheapestUsdcBorrowMarket?.borrowApyPct ?? null;
+  const cheapestSolBorrow = cheapestSolBorrowMarket?.borrowAprPct ?? null;
+  const cheapestSolBorrowApy = cheapestSolBorrowMarket?.borrowApyPct ?? null;
   const totalAnnualUpgradeUsd = round2(
     personalizedInsights.reduce((s, item) => s + (item.estimatedAnnualBenefitUsd ?? 0), 0)
   );
@@ -958,7 +1238,9 @@ export async function fetchSolanaOpportunities(
       bestStableApyPct: market.stablecoinYields[0]?.apyPct ?? null,
       bestOtherApyPct: market.otherAssetYields[0]?.apyPct ?? null,
       cheapestUsdcBorrowAprPct: cheapestUsdcBorrow,
+      cheapestUsdcBorrowApyPct: cheapestUsdcBorrowApy,
       cheapestSolBorrowAprPct: cheapestSolBorrow,
+      cheapestSolBorrowApyPct: cheapestSolBorrowApy,
       totalAnnualUpgradeUsd,
       insightsCount: personalizedInsights.length,
       totalPoolsAnalyzed: market.totalPoolsAnalyzed,

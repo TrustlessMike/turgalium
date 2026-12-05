@@ -413,19 +413,21 @@ test('fetchSolanaPositionMonitor detects SOL, SPL + Token-2022, 8 LSTs, Jupiter 
     assert.ok(p.apyPct !== null && p.apyPct > 0);
   }
 
-  // Verify Jupiter Lend jlUSDC & jlWSOL
+  // Verify Jupiter Lend jlUSDC & jlWSOL (continuous APR bps -> compounded APY)
   const jlusdc = res.positions.find((p) => p.mint === SOLANA_JUPITER_LEND_JLUSDC_MINT);
   assert.ok(jlusdc);
   assert.equal(jlusdc.protocol, 'Jupiter Lend');
   assert.equal(jlusdc.category, 'lending');
   assert.equal(jlusdc.usdValue, 1050);
-  assert.equal(jlusdc.apyPct, 6.4);
+  assert.equal(jlusdc.aprPct, 6.4);
+  assert.equal(jlusdc.apyPct, 6.61); // (exp(0.064) - 1) * 100 = 6.61%
   assert.equal(jlusdc.apySource, 'jupiter_lend');
 
   const jlwsol = res.positions.find((p) => p.mint === JLWSOL_MINT);
   assert.ok(jlwsol);
   assert.equal(jlwsol.usdValue, 210);
-  assert.equal(jlwsol.apyPct, 4.2);
+  assert.equal(jlwsol.aprPct, 4.2);
+  assert.equal(jlwsol.apyPct, 4.29); // (exp(0.042) - 1) * 100 = 4.29%
 
   // Verify Kamino Main Market obligation (with LTV + HF + debt)
   const kaminoOb = res.positions.find((p) => p.id.startsWith('kamino:'));

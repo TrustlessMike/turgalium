@@ -69,6 +69,89 @@ export type SolanaPositionCategoryLabel =
 
 export type SolanaPositionPriceSource = 'jupiter' | 'defillama' | 'protocol' | 'unavailable';
 
+export type SolanaCompoundingModel = 'continuous' | 'daily' | 'epoch' | 'weekly' | 'simple';
+
+export function compoundingPeriodsPerYear(model: SolanaCompoundingModel): number {
+  switch (model) {
+    case 'continuous':
+      return 0;
+    case 'daily':
+      return 365;
+    case 'epoch':
+      return 146; // ~2.5-day Solana epochs
+    case 'weekly':
+      return 52;
+    case 'simple':
+      return 1;
+  }
+}
+
+export function aprToApyPct(aprPct: number, model: SolanaCompoundingModel): number {
+  if (!Number.isFinite(aprPct) || aprPct <= 0) return 0;
+  const r = aprPct / 100;
+  let apy: number;
+  switch (model) {
+    case 'continuous':
+      apy = Math.exp(r) - 1;
+      break;
+    case 'daily':
+      apy = Math.pow(1 + r / 365, 365) - 1;
+      break;
+    case 'epoch':
+      apy = Math.pow(1 + r / 146, 146) - 1;
+      break;
+    case 'weekly':
+      apy = Math.pow(1 + r / 52, 52) - 1;
+      break;
+    case 'simple':
+    default:
+      apy = r;
+      break;
+  }
+  return Math.round(apy * 100 * 100) / 100;
+}
+
+export function apyToAprPct(apyPct: number, model: SolanaCompoundingModel): number {
+  if (!Number.isFinite(apyPct) || apyPct <= 0) return 0;
+  const y = apyPct / 100;
+  let apr: number;
+  switch (model) {
+    case 'continuous':
+      apr = Math.log(1 + y);
+      break;
+    case 'daily':
+      apr = 365 * (Math.pow(1 + y, 1 / 365) - 1);
+      break;
+    case 'epoch':
+      apr = 146 * (Math.pow(1 + y, 1 / 146) - 1);
+      break;
+    case 'weekly':
+      apr = 52 * (Math.pow(1 + y, 1 / 52) - 1);
+      break;
+    case 'simple':
+    default:
+      apr = y;
+      break;
+  }
+  return Math.round(apr * 100 * 100) / 100;
+}
+
+export function computeLeveragedNetCarryPct(
+  collateralApyPct: number,
+  borrowApyPct: number,
+  ltvRatio: number
+): number {
+  if (
+    !Number.isFinite(collateralApyPct) ||
+    !Number.isFinite(borrowApyPct) ||
+    !Number.isFinite(ltvRatio) ||
+    ltvRatio < 0
+  ) {
+    return 0;
+  }
+  return Math.round((collateralApyPct - ltvRatio * borrowApyPct) * 100) / 100;
+}
+
 export type SolanaPositionApySource =
   | 'sanctum'
   | 'jito'
@@ -108,7 +191,14 @@ export interface SolanaPositionItem {
   usdValue: number | null;
   solExchangeRate: number | null;
   solValue: number | null;
+  aprPct?: number | null;
   apyPct: number | null;
+  supplyAprPct?: number | null;
+  supplyApyPct?: number | null;
+  baseAprPct?: number | null;
+  rewardAprPct?: number | null;
+  compoundingModel?: SolanaCompoundingModel | null;
+  compoundingPeriodsPerYear?: number | null;
   apySource: SolanaPositionApySource;
   projectedDailyYieldUsd: number | null;
   projectedMonthlyYieldUsd: number | null;
@@ -121,7 +211,9 @@ export interface SolanaPositionItem {
   healthFactor: number | null;
   ltvPct: number | null;
   debtUsd: number | null;
+  borrowAprPct?: number | null;
   borrowApyPct?: number | null;
+  netCarryApyPct?: number | null;
   borrowSummary?: string | null;
   netUsdValue?: number | null;
   emodeActive?: boolean;
@@ -195,6 +287,7 @@ export interface SolanaPositionMonitorSummary {
   dustTokenAccountsCount: number;
   totalPositionsCount: number;
   yieldingPositionsCount: number;
+  weightedAvgAprPct?: number | null;
   weightedAvgApyPct: number | null;
   projectedDailyYieldUsd: number;
   projectedMonthlyYieldUsd: number;
@@ -442,6 +535,18 @@ export const SOLANA_KNOWN_ASSETS: Readonly<Record<string, KnownSolanaAssetMeta>>
     riskTier: 'moderate',
     isProtected: true,
     appUrl: 'https://solana.lido.fi/',
+  },
+  hy1oXYgrBW6PVcJ4s6s2FKavRdwgWTXdfE69AxT7kPT: {
+    mint: 'hy1oXYgrBW6PVcJ4s6s2FKavRdwgWTXdfE69AxT7kPT',
+    symbol: 'hyloSOL',
+    name: 'Hylo Staked SOL',
+    protocol: 'Hylo',
+    protocolId: 'hylo',
+    logoKey: 'solana',
+    category: 'liquid_staking',
+    riskTier: 'moderate',
+    isProtected: true,
+    appUrl: 'https://hylo.so/',
   },
 
   // Jupiter Lend Earn Tokens (static fallback metadata; enriched live via JUPITER_LEND_EARN_TOKENS_URL)
@@ -1017,6 +1122,9 @@ interface JupiterLendTokenInfo {
   assetSymbol: string;
   assetPriceUsd: number | null;
   convertToAssetsRatio: number | null;
+  aprPct: number | null;
+  baseAprPct: number | null;
+  rewardAprPct: number | null;
   apyPct: number | null;
 }
 
@@ -1024,7 +1132,9 @@ interface KaminoReserveInfo {
   reserve: string;
   liquidityToken: string;
   liquidityTokenMint: string;
+  supplyAprPct: number | null;
   supplyApyPct: number | null;
+  borrowAprPct: number | null;
   borrowApyPct: number | null;
   maxLtv: number | null;
   totalSupplyUsd: number;
@@ -1122,7 +1232,10 @@ const meteoraVaultsMetaCache = new BoundedTtlCache<string, Map<string, MeteoraVa
   ttlMs: 60_000,
 });
 
-const jlpApyCache = new BoundedTtlCache<string, { apyPct: number; priceUsd: number | null }>({
+const jlpApyCache = new BoundedTtlCache<
+  string,
+  { aprPct: number | null; apyPct: number; priceUsd: number | null }
+>({
   maxEntries: 2,
   ttlMs: 60_000,
 });
@@ -1449,18 +1562,41 @@ async function fetchJupiterLendTokensMap(
         convertToAssetsRatio = convRaw / Math.pow(10, decimals);
       }
 
-      // Jupiter Lend reports `totalRate` in bps (e.g. "371" -> 3.71%)
-      let apyPct: number | null = null;
-      const totalRateRaw = item?.totalRate ?? item?.supplyRate ?? item?.apy;
-      const numRate = Number(totalRateRaw);
-      if (Number.isFinite(numRate) && numRate > 0) {
-        // Explicit bps handling when raw is integer string or >= 20 (since 0.2% = 20 bps, 15% = 1500 bps)
+      // Jupiter Lend reports `totalRate = supplyRate + rewardsRate` in continuous APR bps (e.g. "327" -> 3.27% APR -> 3.32% APY)
+      const parseJupLendRatePct = (raw: unknown): number | null => {
+        if (raw === null || raw === undefined || raw === '') return null;
+        const num = Number(raw);
+        if (!Number.isFinite(num) || num < 0) return null;
+        if (num === 0) return 0;
         const pct =
-          typeof totalRateRaw === 'string' && /^\d+$/.test(totalRateRaw.trim())
-            ? numRate / 100
-            : normalizeRateToPct(numRate);
-        if (pct !== null && pct > 0 && pct <= 200) {
-          apyPct = round2(pct);
+          typeof raw === 'string' && /^\d+$/.test(raw.trim())
+            ? num / 100
+            : normalizeRateToPct(num, 250);
+        return pct !== null && pct >= 0 && pct <= 250 ? round2(pct) : null;
+      };
+
+      let aprPct: number | null = null;
+      let baseAprPct: number | null = null;
+      let rewardAprPct: number | null = null;
+      let apyPct: number | null = null;
+
+      if (item?.totalRate !== undefined || item?.supplyRate !== undefined) {
+        const totApr = parseJupLendRatePct(item?.totalRate ?? item?.supplyRate);
+        if (totApr !== null && totApr > 0) {
+          aprPct = totApr;
+          const supApr = parseJupLendRatePct(item?.supplyRate);
+          const rewApr = parseJupLendRatePct(item?.rewardsRate);
+          baseAprPct = supApr !== null ? supApr : totApr;
+          rewardAprPct = rewApr !== null ? rewApr : 0;
+          apyPct = aprToApyPct(aprPct, 'continuous');
+        }
+      } else if (item?.apy !== undefined) {
+        const directApy = parseJupLendRatePct(item?.apy);
+        if (directApy !== null && directApy > 0) {
+          apyPct = directApy;
+          aprPct = apyToAprPct(directApy, 'continuous');
+          baseAprPct = aprPct;
+          rewardAprPct = 0;
         }
       }
 
@@ -1473,6 +1609,9 @@ async function fetchJupiterLendTokensMap(
         assetSymbol,
         assetPriceUsd,
         convertToAssetsRatio,
+        aprPct,
+        baseAprPct,
+        rewardAprPct,
         apyPct,
       });
     }
@@ -1519,8 +1658,11 @@ async function fetchKaminoReservesMap(
       const liquidityToken = sanitizeLabel(r?.liquidityToken ?? r?.symbol, 'TOKEN', 20);
       const liquidityTokenMint =
         typeof r?.liquidityTokenMint === 'string' ? r.liquidityTokenMint.trim() : '';
-      const supplyApyPct = normalizeDecimalApyToPct(r?.supplyApy ?? r?.apy);
-      const borrowApyPct = normalizeDecimalApyToPct(r?.borrowApy);
+      // Kamino `/reserves/metrics` reports continuously compounded APYs (verified vs borrowCurve in /metrics/history)
+      const supplyApyPct = normalizeDecimalApyToPct(r?.supplyApy ?? r?.apy, 250);
+      const supplyAprPct = supplyApyPct !== null ? apyToAprPct(supplyApyPct, 'continuous') : null;
+      const borrowApyPct = normalizeDecimalApyToPct(r?.borrowApy, 250);
+      const borrowAprPct = borrowApyPct !== null ? apyToAprPct(borrowApyPct, 'continuous') : null;
       const rawMaxLtv = Number(r?.maxLtv ?? NaN);
       const maxLtv = Number.isFinite(rawMaxLtv) && rawMaxLtv > 0 ? rawMaxLtv : null;
       const rawTvl = Number(r?.totalSupplyUsd ?? 0);
@@ -1528,7 +1670,9 @@ async function fetchKaminoReservesMap(
         reserve,
         liquidityToken,
         liquidityTokenMint,
+        supplyAprPct,
         supplyApyPct,
+        borrowAprPct,
         borrowApyPct,
         maxLtv,
         totalSupplyUsd: Number.isFinite(rawTvl) && rawTvl > 0 ? rawTvl : 0,
@@ -1950,7 +2094,7 @@ async function fetchJupiterPerpsJlpApy(
   fetchFn: typeof fetch,
   timeoutMs: number,
   skipCache: boolean
-): Promise<{ apyPct: number | null; priceUsd: number | null }> {
+): Promise<{ aprPct: number | null; apyPct: number | null; priceUsd: number | null }> {
   if (!skipCache) {
     const cached = jlpApyCache.get('default');
     if (cached) return cached;
@@ -1962,22 +2106,43 @@ async function fetchJupiterPerpsJlpApy(
     Math.min(timeoutMs, 2_200)
   );
   if (!res.ok || !res.data || typeof res.data !== 'object') {
-    return { apyPct: null, priceUsd: null };
+    return { aprPct: null, apyPct: null, priceUsd: null };
   }
-  const rawApy = Number(res.data.jlpApyPct ?? res.data.jlpAprPct ?? NaN);
-  const rawApyBps = Number(res.data.jlpApyBps ?? res.data.jlpAprBps ?? NaN);
-  const apyPct =
+  const rawApr = Number(res.data.jlpAprPct ?? NaN);
+  const rawAprBps = Number(res.data.jlpAprBps ?? NaN);
+  const rawApy = Number(res.data.jlpApyPct ?? NaN);
+  const rawApyBps = Number(res.data.jlpApyBps ?? NaN);
+
+  let aprPct =
+    Number.isFinite(rawApr) && rawApr > 0 && rawApr <= 250
+      ? round2(rawApr)
+      : Number.isFinite(rawAprBps) && rawAprBps > 0 && rawAprBps <= 25_000
+      ? round2(rawAprBps / 100)
+      : null;
+  let apyPct =
     Number.isFinite(rawApy) && rawApy > 0 && rawApy <= 250
       ? round2(rawApy)
       : Number.isFinite(rawApyBps) && rawApyBps > 0 && rawApyBps <= 25_000
       ? round2(rawApyBps / 100)
       : null;
+
+  // Jupiter Perps compounds fees daily (verified: aprToApy(jlpAprPct, 'daily') === jlpApyPct)
+  if (apyPct !== null && aprPct === null) {
+    aprPct = apyToAprPct(apyPct, 'daily');
+  } else if (aprPct !== null && apyPct === null) {
+    apyPct = aprToApyPct(aprPct, 'daily');
+  }
+  if (apyPct !== null && apyPct > 250) {
+    apyPct = null;
+    aprPct = null;
+  }
+
   const rawPrice = Number(res.data.jlpPriceUsdFormatted ?? NaN);
   const priceUsd = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : null;
   if (apyPct !== null && !skipCache) {
-    jlpApyCache.set('default', { apyPct, priceUsd });
+    jlpApyCache.set('default', { aprPct, apyPct, priceUsd });
   }
-  return { apyPct, priceUsd };
+  return { aprPct, apyPct, priceUsd };
 }
 
 async function fetchJupiterTokenMetaBatch(
@@ -2579,6 +2744,7 @@ async function computeFreshSolanaPositionMonitor(
         dustTokenAccountsCount: 0,
         totalPositionsCount: 0,
         yieldingPositionsCount: 0,
+        weightedAvgAprPct: null,
         weightedAvgApyPct: null,
         projectedDailyYieldUsd: 0,
         projectedMonthlyYieldUsd: 0,
@@ -2771,7 +2937,7 @@ async function computeFreshSolanaPositionMonitor(
       : Promise.resolve({ map: new Map<string, MeteoraVaultLiveInfo>(), degraded: false }),
     hasJlpExposure
       ? fetchJupiterPerpsJlpApy(fetchFn, timeoutMs, skipMetaCache)
-      : Promise.resolve({ apyPct: null, priceUsd: null }),
+      : Promise.resolve({ aprPct: null, apyPct: null, priceUsd: null }),
   ]);
 
   if (priceRes.jupiterDegraded) degradedSources.add('jupiter_price');
@@ -2853,7 +3019,14 @@ async function computeFreshSolanaPositionMonitor(
       usdValue,
       solExchangeRate: 1,
       solValue: solBalance,
+      aprPct: null,
       apyPct: null,
+      supplyAprPct: null,
+      supplyApyPct: null,
+      baseAprPct: null,
+      rewardAprPct: null,
+      compoundingModel: null,
+      compoundingPeriodsPerYear: null,
       apySource: 'unavailable',
       projectedDailyYieldUsd: null,
       projectedMonthlyYieldUsd: null,
@@ -2911,10 +3084,16 @@ async function computeFreshSolanaPositionMonitor(
     let priceSource: SolanaPositionPriceSource = directPrice ? directPrice.source : 'unavailable';
     let solExchangeRate: number | null = null;
     let solValue: number | null = null;
+    let aprPct: number | null = null;
     let apyPct: number | null = null;
+    let supplyAprPct: number | null = null;
+    let supplyApyPct: number | null = null;
+    let baseAprPct: number | null = null;
+    let rewardAprPct: number | null = null;
+    let compoundingModel: SolanaCompoundingModel | null = null;
     let apySource: SolanaPositionApySource = 'unavailable';
 
-    // A) Liquid Staking Tokens (LSTs)
+    // A) Liquid Staking Tokens (LSTs — compound per ~2.5-day Solana epoch, n = 146)
     if (category === 'liquid_staking') {
       const sanctumRate = sanctumRes.solValues.get(acc.mint) ?? null;
       if (sanctumRate !== null) {
@@ -2940,9 +3119,15 @@ async function computeFreshSolanaPositionMonitor(
           apySource = fb.source;
         }
       }
+      if (apyPct !== null) {
+        compoundingModel = 'epoch';
+        aprPct = apyToAprPct(apyPct, 'epoch');
+        baseAprPct = aprPct;
+        rewardAprPct = 0;
+      }
     }
 
-    // B) Jupiter Lend Earn receipt tokens (jlUSDC, jlWSOL, jlUSDT, jlJupUSD, ...)
+    // B) Jupiter Lend Earn receipt tokens (jlUSDC, jlWSOL, jlUSDT, jlJupUSD — continuous APR -> APY)
     if (jupLend) {
       symbol = jupLend.symbol;
       name = jupLend.name;
@@ -2965,12 +3150,18 @@ async function computeFreshSolanaPositionMonitor(
       }
 
       if (jupLend.apyPct !== null) {
+        compoundingModel = 'continuous';
         apyPct = jupLend.apyPct;
+        aprPct = jupLend.aprPct ?? apyToAprPct(jupLend.apyPct, 'continuous');
+        supplyAprPct = aprPct;
+        supplyApyPct = apyPct;
+        baseAprPct = jupLend.baseAprPct ?? aprPct;
+        rewardAprPct = jupLend.rewardAprPct ?? 0;
         apySource = 'jupiter_lend';
       }
     }
 
-    // C) Save (Solend) cTokens
+    // C) Save (Solend) cTokens (continuous slot-level compounding)
     if (saveLive) {
       const underlyingPrice = priceRes.prices.get(saveLive.liquidityMint)?.priceUsd ?? null;
       if (saveLive.cTokenExchangeRate !== null && underlyingPrice !== null) {
@@ -2978,12 +3169,18 @@ async function computeFreshSolanaPositionMonitor(
         priceSource = 'protocol';
       }
       if (saveLive.supplyApyPct !== null) {
+        compoundingModel = 'continuous';
         apyPct = saveLive.supplyApyPct;
+        aprPct = apyToAprPct(apyPct, 'continuous');
+        supplyAprPct = aprPct;
+        supplyApyPct = apyPct;
+        baseAprPct = aprPct;
+        rewardAprPct = 0;
         apySource = 'save';
       }
     }
 
-    // D) Kamino kVault Share Tokens
+    // D) Kamino kVault Share Tokens (continuous compounding)
     if (kaminoVault) {
       const kvMetrics = kaminoVaultMetricsByMint.get(acc.mint);
       const underlyingKnown = SOLANA_KNOWN_ASSETS[kaminoVault.tokenMint];
@@ -3004,12 +3201,18 @@ async function computeFreshSolanaPositionMonitor(
         priceSource = 'protocol';
       }
       if (kvMetrics?.apyPct !== null && kvMetrics?.apyPct !== undefined) {
+        compoundingModel = 'continuous';
         apyPct = kvMetrics.apyPct;
+        aprPct = apyToAprPct(apyPct, 'continuous');
+        supplyAprPct = aprPct;
+        supplyApyPct = apyPct;
+        baseAprPct = aprPct;
+        rewardAprPct = 0;
         apySource = 'kamino';
       }
     }
 
-    // E) Meteora Dynamic Vault LP tokens
+    // E) Meteora Dynamic Vault LP tokens (continuous auto-compounding)
     if (meteoraLive) {
       const underlyingPrice =
         meteoraLive.usdRate ?? priceRes.prices.get(meteoraLive.tokenAddress)?.priceUsd ?? null;
@@ -3018,14 +3221,22 @@ async function computeFreshSolanaPositionMonitor(
         priceSource = 'protocol';
       }
       if (meteoraLive.apyPct !== null) {
+        compoundingModel = 'continuous';
         apyPct = meteoraLive.apyPct;
+        aprPct = apyToAprPct(apyPct, 'continuous');
+        baseAprPct = aprPct;
+        rewardAprPct = 0;
         apySource = 'meteora';
       }
     }
 
-    // F) Jupiter Perps JLP live APY enrichment
+    // F) Jupiter Perps JLP live APR + APY enrichment (daily compounding, n = 365)
     if (acc.mint === SOLANA_JLP_MINT && apyPct === null && jlpInfoRes.apyPct !== null) {
+      compoundingModel = 'daily';
       apyPct = jlpInfoRes.apyPct;
+      aprPct = jlpInfoRes.aprPct ?? apyToAprPct(jlpInfoRes.apyPct, 'daily');
+      baseAprPct = aprPct;
+      rewardAprPct = 0;
       apySource = 'jupiter_perps';
       if (priceUsd === null && jlpInfoRes.priceUsd !== null) {
         priceUsd = jlpInfoRes.priceUsd;
@@ -3100,7 +3311,14 @@ async function computeFreshSolanaPositionMonitor(
       usdValue,
       solExchangeRate,
       solValue,
+      aprPct,
       apyPct,
+      supplyAprPct,
+      supplyApyPct,
+      baseAprPct,
+      rewardAprPct,
+      compoundingModel,
+      compoundingPeriodsPerYear: compoundingModel ? compoundingPeriodsPerYear(compoundingModel) : null,
       apySource,
       projectedDailyYieldUsd: daily,
       projectedMonthlyYieldUsd: monthly,
@@ -3118,13 +3336,14 @@ async function computeFreshSolanaPositionMonitor(
     });
   }
 
-  // 3. Kamino Main Market live lending obligations (deposits + debt/LTV/health)
+  // 3. Kamino Main Market live lending obligations (deposits + debt/LTV/health, continuous APY <-> APR)
   let totalDebtUsd = 0;
   let annualBorrowCostUsd = 0;
   for (const ob of kaminoObligationsRes.obligations) {
     totalDebtUsd += ob.totalBorrowUsd;
     const kaminoBorrowParts: string[] = [];
-    let kaminoBorrowNum = 0;
+    let kaminoBorrowApyNum = 0;
+    let kaminoBorrowAprNum = 0;
     let kaminoBorrowDen = 0;
     for (const b of ob.borrows) {
       const bReserve = kaminoReservesRes.map.get(b.reserveAddress);
@@ -3134,16 +3353,27 @@ async function computeFreshSolanaPositionMonitor(
         (b.mint ? SOLANA_KNOWN_ASSETS[b.mint]?.symbol : null) ??
         shortMint(b.mint ?? b.reserveAddress);
       const bApy = bReserve?.borrowApyPct ?? null;
+      const bApr = bReserve?.borrowAprPct ?? (bApy !== null ? apyToAprPct(bApy, 'continuous') : null);
       if (b.usdValue !== null && b.usdValue > 0 && bApy !== null && bApy > 0) {
-        kaminoBorrowNum += b.usdValue * bApy;
+        kaminoBorrowApyNum += b.usdValue * bApy;
+        kaminoBorrowAprNum += b.usdValue * (bApr ?? bApy);
         kaminoBorrowDen += b.usdValue;
+        // Compounded APY accurately reflects annualized borrow cost
         annualBorrowCostUsd += (b.usdValue * bApy) / 100;
       }
       const amtStr = b.amountUi > 0 ? `${round2(b.amountUi).toLocaleString('en-US')} ${bSym}` : bSym;
-      kaminoBorrowParts.push(bApy !== null ? `${amtStr} @ ${bApy.toFixed(2)}%` : amtStr);
+      kaminoBorrowParts.push(
+        bApr !== null && bApy !== null
+          ? `${amtStr} @ ${bApr.toFixed(2)}% APR (${bApy.toFixed(2)}% APY)`
+          : bApy !== null
+          ? `${amtStr} @ ${bApy.toFixed(2)}% APY`
+          : amtStr
+      );
     }
     const kaminoBorrowApyPct =
-      kaminoBorrowDen > 0 ? round2(kaminoBorrowNum / kaminoBorrowDen) : null;
+      kaminoBorrowDen > 0 ? round2(kaminoBorrowApyNum / kaminoBorrowDen) : null;
+    const kaminoBorrowAprPct =
+      kaminoBorrowDen > 0 ? round2(kaminoBorrowAprNum / kaminoBorrowDen) : null;
     const kaminoBorrowSummary =
       kaminoBorrowParts.length > 0 ? `${kaminoBorrowParts.join(' + ')} borrowed` : null;
 
@@ -3169,7 +3399,12 @@ async function computeFreshSolanaPositionMonitor(
       const known = SOLANA_KNOWN_ASSETS[mint];
       const symbol = dep.symbol ?? reserveMeta?.liquidityToken ?? known?.symbol ?? shortMint(mint);
       const usdValue = dep.usdValue;
-      const apyPct = reserveMeta?.supplyApyPct ?? null;
+      const supplyApyPct = reserveMeta?.supplyApyPct ?? null;
+      const supplyAprPct =
+        reserveMeta?.supplyAprPct ??
+        (supplyApyPct !== null ? apyToAprPct(supplyApyPct, 'continuous') : null);
+      const apyPct = supplyApyPct;
+      const aprPct = supplyAprPct;
       const priceUsd =
         priceRes.prices.get(mint)?.priceUsd ??
         (usdValue !== null && dep.amountUi > 0 ? usdValue / dep.amountUi : null);
@@ -3181,6 +3416,10 @@ async function computeFreshSolanaPositionMonitor(
           : 0;
       const { daily, monthly, annual } = computeYieldProjections(usdValue, apyPct);
       const attachDebt = idx === 0 && ob.totalBorrowUsd > 0;
+      const netCarryApyPct =
+        attachDebt && apyPct !== null && kaminoBorrowApyPct !== null && ob.ltvPct !== null
+          ? computeLeveragedNetCarryPct(apyPct, kaminoBorrowApyPct, ob.ltvPct / 100)
+          : null;
 
       positions.push({
         id: `kamino:${ob.obligationAddress.slice(0, 8)}:${dep.reserveAddress.slice(0, 8)}`,
@@ -3205,7 +3444,14 @@ async function computeFreshSolanaPositionMonitor(
           usdValue !== null && solPriceUsd !== null && solPriceUsd > 0
             ? round6(usdValue / solPriceUsd)
             : null,
+        aprPct,
         apyPct,
+        supplyAprPct,
+        supplyApyPct,
+        baseAprPct: supplyAprPct,
+        rewardAprPct: supplyAprPct !== null ? 0 : null,
+        compoundingModel: apyPct !== null || attachDebt ? 'continuous' : null,
+        compoundingPeriodsPerYear: apyPct !== null || attachDebt ? 0 : null,
         apySource: apyPct !== null ? 'kamino' : 'unavailable',
         projectedDailyYieldUsd: daily,
         projectedMonthlyYieldUsd: monthly,
@@ -3219,7 +3465,9 @@ async function computeFreshSolanaPositionMonitor(
         ltvPct: ob.ltvPct,
         // Attach obligation total debt on first deposit row so callers see debt context without double-counting
         debtUsd: attachDebt ? ob.totalBorrowUsd : null,
+        borrowAprPct: attachDebt ? kaminoBorrowAprPct : null,
         borrowApyPct: attachDebt ? kaminoBorrowApyPct : null,
+        netCarryApyPct,
         borrowSummary: attachDebt ? kaminoBorrowSummary : null,
         netUsdValue: attachDebt ? round2(ob.totalDepositUsd - ob.totalBorrowUsd) : usdValue,
         emodeActive: false,
@@ -3234,7 +3482,7 @@ async function computeFreshSolanaPositionMonitor(
     }
   }
 
-  // 4. Marginfi / Project 0 live on-chain lending & leveraged accounts (with exact E-Mode HF + live borrow APR)
+  // 4. Marginfi / Project 0 live on-chain lending & leveraged accounts (BankCache rates are continuous APR -> compounded APY)
   if (marginfiAccountsRes.accounts.length > 0 && marginfiBanksRes.map.size > 0) {
     const livePriceMap = new Map<string, number>();
     for (const [mint, entry] of priceRes.prices.entries()) {
@@ -3253,22 +3501,41 @@ async function computeFreshSolanaPositionMonitor(
 
       totalDebtUsd += evaluated.totalBorrowUsd;
       const borrowParts: string[] = [];
+      let mfiBorrowApyNum = 0;
+      let mfiBorrowDen = 0;
       for (const b of evaluated.borrows) {
         const bKnown = SOLANA_KNOWN_ASSETS[b.mint];
         const bMeta = jupTokenMetaMap.get(b.mint);
         const bSym = bKnown?.symbol ?? bMeta?.symbol ?? shortMint(b.mint);
-        if (b.usdValue !== null && b.usdValue > 0 && b.borrowAprPct !== null && b.borrowAprPct > 0) {
-          annualBorrowCostUsd += (b.usdValue * b.borrowAprPct) / 100;
+        const legBorrowAprPct = b.borrowAprPct;
+        const legBorrowApyPct =
+          legBorrowAprPct !== null && legBorrowAprPct > 0
+            ? aprToApyPct(legBorrowAprPct, 'continuous')
+            : legBorrowAprPct === 0
+            ? 0
+            : null;
+        if (b.usdValue !== null && b.usdValue > 0 && legBorrowApyPct !== null && legBorrowApyPct > 0) {
+          // Use compounded borrow APY for accurate annualized borrow cost & net carry
+          annualBorrowCostUsd += (b.usdValue * legBorrowApyPct) / 100;
+          mfiBorrowApyNum += b.usdValue * legBorrowApyPct;
+          mfiBorrowDen += b.usdValue;
         }
         const amtStr = `${round2(b.amountUi).toLocaleString('en-US')} ${bSym}`;
         borrowParts.push(
-          b.borrowAprPct !== null && b.borrowAprPct > 0
-            ? `${amtStr} @ ${b.borrowAprPct.toFixed(2)}% APR`
+          legBorrowAprPct !== null && legBorrowAprPct > 0 && legBorrowApyPct !== null
+            ? `${amtStr} @ ${legBorrowAprPct.toFixed(2)}% APR (${legBorrowApyPct.toFixed(2)}% APY)`
             : amtStr
         );
       }
       const borrowSummary =
         borrowParts.length > 0 ? `${borrowParts.join(' + ')} borrowed` : null;
+      const marginfiBorrowAprPct = evaluated.weightedBorrowAprPct;
+      const marginfiBorrowApyPct =
+        mfiBorrowDen > 0
+          ? round2(mfiBorrowApyNum / mfiBorrowDen)
+          : marginfiBorrowAprPct !== null && marginfiBorrowAprPct > 0
+          ? aprToApyPct(marginfiBorrowAprPct, 'continuous')
+          : null;
 
       const riskTier: 'low' | 'moderate' | 'elevated' =
         evaluated.healthStatus === 'at_risk'
@@ -3284,26 +3551,53 @@ async function computeFreshSolanaPositionMonitor(
         const symbol = known?.symbol ?? tokenMeta?.symbol ?? shortMint(dep.mint);
         const usdValue = dep.usdValue;
 
-        // Combine protocol supply APR with native underlying yield (e.g., JitoSOL staking or JLP Perps APY)
-        const supplyApr = dep.supplyAprPct ?? 0;
+        // Marginfi BankCache lending rate is continuous APR -> compound continuously for exact supplyApyPct
+        const supplyAprPct = dep.supplyAprPct;
+        const supplyApyPct =
+          supplyAprPct !== null && supplyAprPct > 0
+            ? aprToApyPct(supplyAprPct, 'continuous')
+            : supplyAprPct === 0
+            ? 0
+            : null;
+        const supplyAprVal = supplyAprPct ?? 0;
+        const supplyApyVal = supplyApyPct ?? 0;
+
         let underlyingApy = 0;
-        let apySource: SolanaPositionApySource = supplyApr > 0 ? 'marginfi' : 'unavailable';
+        let underlyingApr = 0;
+        let compModel: SolanaCompoundingModel = 'continuous';
+        let apySource: SolanaPositionApySource = supplyAprVal > 0 ? 'marginfi' : 'unavailable';
         if (dep.mint === SOLANA_JLP_MINT && jlpInfoRes.apyPct !== null) {
           underlyingApy = jlpInfoRes.apyPct;
+          underlyingApr = jlpInfoRes.aprPct ?? apyToAprPct(jlpInfoRes.apyPct, 'daily');
+          compModel = 'daily';
           apySource = 'jupiter_perps';
         } else if (LST_MINTS.has(dep.mint)) {
           const sApy = sanctumRes.apys.get(dep.mint) ?? lstFallbackApys.get(dep.mint)?.apyPct ?? null;
           if (sApy !== null) {
             underlyingApy = sApy;
+            underlyingApr = apyToAprPct(sApy, 'epoch');
+            compModel = 'epoch';
             apySource = sanctumRes.apys.has(dep.mint)
               ? 'sanctum'
               : (lstFallbackApys.get(dep.mint)?.source ?? 'sanctum');
           }
         }
-        const combinedApy =
-          supplyApr + underlyingApy > 0 ? round2(supplyApr + underlyingApy) : null;
+        const combinedApyRaw =
+          supplyApyVal > 0 || underlyingApy > 0
+            ? ((1 + supplyApyVal / 100) * (1 + underlyingApy / 100) - 1) * 100
+            : 0;
+        const combinedApy = combinedApyRaw > 0 ? round2(combinedApyRaw) : null;
+        const combinedApr =
+          supplyAprVal + underlyingApr > 0 ? round2(supplyAprVal + underlyingApr) : null;
         const { daily, monthly, annual } = computeYieldProjections(usdValue, combinedApy);
         const attachDebt = idx === 0 && evaluated.totalBorrowUsd > 0;
+        const netCarryApyPct =
+          attachDebt &&
+          combinedApy !== null &&
+          marginfiBorrowApyPct !== null &&
+          evaluated.ltvPct !== null
+            ? computeLeveragedNetCarryPct(combinedApy, marginfiBorrowApyPct, evaluated.ltvPct / 100)
+            : null;
 
         positions.push({
           id: `marginfi:${evaluated.accountAddress.slice(0, 8)}:${dep.bankAddress.slice(0, 8)}`,
@@ -3332,7 +3626,15 @@ async function computeFreshSolanaPositionMonitor(
             usdValue !== null && solPriceUsd !== null && solPriceUsd > 0
               ? round6(usdValue / solPriceUsd)
               : null,
+          aprPct: combinedApr,
           apyPct: combinedApy,
+          supplyAprPct,
+          supplyApyPct,
+          baseAprPct: combinedApr,
+          rewardAprPct: combinedApr !== null ? 0 : null,
+          compoundingModel: combinedApy !== null || attachDebt ? compModel : null,
+          compoundingPeriodsPerYear:
+            combinedApy !== null || attachDebt ? compoundingPeriodsPerYear(compModel) : null,
           apySource,
           projectedDailyYieldUsd: daily,
           projectedMonthlyYieldUsd: monthly,
@@ -3345,7 +3647,9 @@ async function computeFreshSolanaPositionMonitor(
           healthFactor: evaluated.healthFactor,
           ltvPct: evaluated.ltvPct,
           debtUsd: attachDebt ? evaluated.totalBorrowUsd : null,
-          borrowApyPct: attachDebt ? evaluated.weightedBorrowAprPct : null,
+          borrowAprPct: attachDebt ? marginfiBorrowAprPct : null,
+          borrowApyPct: attachDebt ? marginfiBorrowApyPct : null,
+          netCarryApyPct,
           borrowSummary: attachDebt ? borrowSummary : null,
           netUsdValue: attachDebt ? evaluated.netEquityUsd : usdValue,
           emodeActive: evaluated.emodeActive,
@@ -3382,6 +3686,8 @@ async function computeFreshSolanaPositionMonitor(
   let yieldingPositionsCount = 0;
   let weightedApyNumerator = 0;
   let weightedApyDenominator = 0;
+  let weightedAprNumerator = 0;
+  let weightedAprDenominator = 0;
   let projectedAnnualYieldUsd = 0;
 
   for (const p of positions) {
@@ -3403,6 +3709,10 @@ async function computeFreshSolanaPositionMonitor(
       weightedApyDenominator += p.usdValue;
       projectedAnnualYieldUsd += (p.usdValue * p.apyPct) / 100;
     }
+    if (p.usdValue !== null && p.usdValue >= 0.01 && p.aprPct !== null && p.aprPct !== undefined && p.aprPct > 0) {
+      weightedAprNumerator += p.usdValue * p.aprPct;
+      weightedAprDenominator += p.usdValue;
+    }
   }
 
   liquidUsd = round2(liquidUsd);
@@ -3414,6 +3724,8 @@ async function computeFreshSolanaPositionMonitor(
   const totalUsd = round2(liquidUsd + stakedYieldUsd + defiUsd + dustUsd);
   const weightedAvgApyPct =
     weightedApyDenominator > 0 ? round2(weightedApyNumerator / weightedApyDenominator) : null;
+  const weightedAvgAprPct =
+    weightedAprDenominator > 0 ? round2(weightedAprNumerator / weightedAprDenominator) : null;
   projectedAnnualYieldUsd = round2(projectedAnnualYieldUsd);
   const netAnnualYieldUsd = round2(projectedAnnualYieldUsd - annualBorrowCostUsd);
   const projectedMonthlyYieldUsd = round2(projectedAnnualYieldUsd / 12);
@@ -3507,6 +3819,7 @@ async function computeFreshSolanaPositionMonitor(
       dustTokenAccountsCount: dustRentAccounts.length,
       totalPositionsCount: positions.length,
       yieldingPositionsCount,
+      weightedAvgAprPct,
       weightedAvgApyPct,
       projectedDailyYieldUsd,
       projectedMonthlyYieldUsd,
