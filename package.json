@@ -44,7 +44,7 @@
     "start": "node dist/src/server/index.js",
     "mcp": "node dist/src/mcp/server.js",
     "build:vendor": "node scripts/build-vendor.mjs",
-    "build": "tsc -p tsconfig.build.json && npm run build:vendor",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-rust-intel.mjs --copy-only && npm run build:vendor",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "test:e2e": "python3 tests/e2e-playwright.py"
