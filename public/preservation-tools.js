@@ -49,6 +49,38 @@ const YIELD_VAULT_ALLOWED_HOSTS = [
   'marinade.finance',
   'app.marinade.finance',
 ];
+const OPPORTUNITY_ALLOWED_HOSTS = [
+  'jup.ag',
+  'app.kamino.finance',
+  'kamino.finance',
+  'marinade.finance',
+  'app.marinade.finance',
+  'www.jito.network',
+  'jito.network',
+  'app.sanctum.so',
+  'sanctum.so',
+  'hylo.so',
+  'phantom.com',
+  'backpack.exchange',
+  'app.loopscale.com',
+  'save.finance',
+  'www.orca.so',
+  'orca.so',
+  'raydium.io',
+  'app.meteora.ag',
+  'app.0.xyz',
+  'app.marginfi.com',
+  'app.kyros.fi',
+  'app.drift.trade',
+  'www.neutral.trade',
+  'app.vectis.finance',
+  'stake.solblaze.org',
+  'ore.supply',
+  'app.fragmetric.xyz',
+  'thevault.finance',
+  'app.ethena.fi',
+  'solana.lido.fi',
+];
 const EVM_EXPLORER_ALLOWED_HOSTS = [
   'etherscan.io',
   'basescan.org',
@@ -121,7 +153,7 @@ const state = {
   latestScanReport: null,
   balanceDetail: null,
 
-  // Live Solana Position Monitor
+  // Live Solana Position Monitor + Best Rates / Opportunities
   monitorAddress: '',
   monitorData: null,
   monitorLoading: false,
@@ -132,6 +164,14 @@ const state = {
   monitorSeq: 0,
   monitorPollTimer: null,
   monitorAgeTimer: null,
+  monitorActiveTab: 'positions', // 'positions' | 'rates'
+  monitorShowAllPositions: false,
+  oppData: null,
+  oppLoading: false,
+  oppError: null,
+  oppSeq: 0,
+  oppAddress: '',
+  oppFilter: 'sol', // 'sol' | 'stablecoin' | 'other' | 'borrow'
 };
 
 function isValidEvmAddr(addr) {
@@ -1994,12 +2034,21 @@ function normalizePositionMonitorData(raw, fallbackAddress) {
       totalUsd: Number.isFinite(Number(summary.totalUsd)) ? Number(summary.totalUsd) : 0,
       liquidUsd: Number.isFinite(Number(summary.liquidUsd)) ? Number(summary.liquidUsd) : 0,
       stakedYieldUsd: Number.isFinite(Number(summary.stakedYieldUsd)) ? Number(summary.stakedYieldUsd) : 0,
+      grossDefiUsd: Number.isFinite(Number(summary.grossDefiUsd))
+        ? Number(summary.grossDefiUsd)
+        : (Number(summary.defiUsd) || 0) + (Number(summary.totalDebtUsd) || 0),
       defiUsd: Number.isFinite(Number(summary.defiUsd)) ? Number(summary.defiUsd) : 0,
       yieldingUsd: Number.isFinite(Number(summary.yieldingUsd))
         ? Number(summary.yieldingUsd)
         : (Number(summary.stakedYieldUsd) || 0) + (Number(summary.defiUsd) || 0),
       dustUsd: Number.isFinite(Number(summary.dustUsd)) ? Number(summary.dustUsd) : 0,
       totalDebtUsd: Number.isFinite(Number(summary.totalDebtUsd)) ? Number(summary.totalDebtUsd) : 0,
+      annualBorrowCostUsd: Number.isFinite(Number(summary.annualBorrowCostUsd))
+        ? Number(summary.annualBorrowCostUsd)
+        : 0,
+      netAnnualYieldUsd: Number.isFinite(Number(summary.netAnnualYieldUsd))
+        ? Number(summary.netAnnualYieldUsd)
+        : Number(summary.projectedAnnualYieldUsd) || 0,
       solBalance: Number.isFinite(Number(summary.solBalance)) ? Number(summary.solBalance) : 0,
       usdcBalance: Number.isFinite(Number(summary.usdcBalance)) ? Number(summary.usdcBalance) : 0,
       solPriceUsd:
@@ -2194,14 +2243,94 @@ function ensureSolanaMonitorTimers() {
 
 function clearSolanaMonitorState() {
   state.monitorSeq += 1;
+  state.oppSeq += 1;
   state.monitorAddress = '';
   state.monitorData = null;
   state.monitorLoading = false;
   state.monitorRefreshing = false;
   state.monitorError = null;
   state.monitorLastFetchedAt = 0;
+  state.monitorShowAllPositions = false;
+  state.oppData = null;
+  state.oppLoading = false;
+  state.oppError = null;
+  state.oppAddress = '';
   stopSolanaMonitorTimers();
   renderSolanaPositionMonitor();
+}
+
+async function fetchSolanaOpportunitiesData({ address, refresh = false, silent = false } = {}) {
+  const cleanAddr = String(address || state.monitorAddress || resolveMonitorSolanaAddress() || '').trim();
+  const validAddr = cleanAddr && isValidSolanaBase58(cleanAddr) ? cleanAddr : '';
+  if (!refresh && state.oppLoading && state.oppAddress === validAddr) {
+    return state.oppData;
+  }
+  const seq = ++state.oppSeq;
+  state.oppAddress = validAddr;
+  state.oppLoading = true;
+  if (!silent) state.oppError = null;
+  renderSolanaPositionMonitor();
+
+  try {
+    const qs = new URLSearchParams();
+    if (validAddr) qs.set('address', validAddr);
+    if (refresh) qs.set('refresh', '1');
+    const url = `/api/solana/opportunities${qs.toString() ? `?${qs.toString()}` : ''}`;
+    const data = await apiJson(url, { method: 'GET' });
+    if (seq !== state.oppSeq) return null;
+    state.oppData = data;
+    state.oppError = null;
+    return data;
+  } catch (err) {
+    if (seq !== state.oppSeq) return null;
+    if (!silent) {
+      state.oppError = err instanceof Error ? err.message : 'Unable to load live Solana rates.';
+    }
+    return null;
+  } finally {
+    if (seq === state.oppSeq) {
+      state.oppLoading = false;
+      renderSolanaPositionMonitor();
+    }
+  }
+}
+
+function fmtCompactUsd(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '$0';
+  const abs = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+function fmtCompactTvl(tvl) {
+  if (tvl === null || tvl === undefined) return '—';
+  const n = Number(tvl);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `$${(n / 1e3).toFixed(0)}K`;
+  return `$${n.toFixed(0)}`;
+}
+
+async function handleOpportunityInAppPark(strategyId) {
+  if (!strategyId) return;
+  const chosen =
+    state.strategies.find((s) => s.id === strategyId) ||
+    state.strategies.find((s) => s.id === 'jupsol') ||
+    state.strategies[0];
+  if (chosen) {
+    state.selectedStrategyId = chosen.id;
+    const sel = document.getElementById('yieldStrategySelect');
+    if (sel) sel.value = chosen.id;
+  }
+  renderYieldParkCard();
+  await runYieldParkRequest({ buildTransaction: false });
+  document.getElementById('yieldParkCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  showToast(`Loaded ${chosen?.name || strategyId} quote below.`);
 }
 
 async function fetchSolanaPositionMonitor({ address, refresh = false, silent = false } = {}) {
@@ -2247,6 +2376,15 @@ async function fetchSolanaPositionMonitor({ address, refresh = false, silent = f
     state.monitorData = normalized;
     state.monitorLastFetchedAt = normalized?.fetchedMs || Date.now();
     state.monitorError = null;
+    // Prefetch personalized Solana best-rate opportunities quietly in background once positions resolve
+    if (
+      !state.oppLoading &&
+      (!state.oppData || state.oppAddress !== cleanAddr || Boolean(refresh))
+    ) {
+      fetchSolanaOpportunitiesData({ address: cleanAddr, refresh: Boolean(refresh), silent: true }).catch(
+        () => {}
+      );
+    }
     return normalized;
   } catch (err) {
     if (seq !== state.monitorSeq) return null;
@@ -2419,6 +2557,7 @@ function renderSolanaPositionMonitor() {
     const now = Date.now();
     if (now < monitorManualRefreshLockUntil) return;
     monitorManualRefreshLockUntil = now + 800;
+    // fetchSolanaPositionMonitor automatically triggers an opportunities refresh on completion, avoiding duplicate fetches
     fetchSolanaPositionMonitor({ address: activeAddr, refresh: true, silent: false }).catch(() => {});
   });
   headRight.appendChild(refreshBtn);
@@ -2442,9 +2581,75 @@ function renderSolanaPositionMonitor() {
       const mini = el('div', 'sol-mon-collapsed-summary mono');
       const apyTxt =
         summary.weightedAvgApyPct !== null ? `${summary.weightedAvgApyPct.toFixed(2)}% APY` : '— APY';
-      mini.textContent = `${fmtUsd(summary.totalUsd)} total · ${fmtUsd(summary.yieldingUsd)} yielding · ${apyTxt} · ${summary.totalPositionsCount} positions`;
+      const debtPart =
+        summary.totalDebtUsd > 0 ? ` · Debt ${fmtUsd(summary.totalDebtUsd)}` : '';
+      mini.textContent = `${fmtUsd(summary.totalUsd)} net${debtPart} · ${fmtUsd(summary.yieldingUsd)} yielding · ${apyTxt}`;
       frag.appendChild(mini);
     }
+    host.replaceChildren(frag);
+    return;
+  }
+
+  // Primary View Switcher: Live Positions | Best Solana Rates
+  const tabBar = el('div', 'sol-mon-tabs');
+  tabBar.setAttribute('role', 'tablist');
+  tabBar.setAttribute('aria-label', 'Solana Monitor Views');
+
+  const posTabBtn = el(
+    'button',
+    `sol-mon-tab-btn${state.monitorActiveTab === 'positions' ? ' is-active' : ''}`
+  );
+  posTabBtn.type = 'button';
+  posTabBtn.id = 'solMonitorTabPositions';
+  posTabBtn.setAttribute('role', 'tab');
+  posTabBtn.setAttribute('aria-selected', String(state.monitorActiveTab === 'positions'));
+  posTabBtn.textContent = 'Live Positions';
+  posTabBtn.addEventListener('click', () => {
+    if (state.monitorActiveTab === 'positions') return;
+    state.monitorActiveTab = 'positions';
+    renderSolanaPositionMonitor();
+  });
+  tabBar.appendChild(posTabBtn);
+
+  const ratesTabBtn = el(
+    'button',
+    `sol-mon-tab-btn${state.monitorActiveTab === 'rates' ? ' is-active' : ''}`
+  );
+  ratesTabBtn.type = 'button';
+  ratesTabBtn.id = 'solMonitorTabRates';
+  ratesTabBtn.setAttribute('role', 'tab');
+  ratesTabBtn.setAttribute('aria-selected', String(state.monitorActiveTab === 'rates'));
+  ratesTabBtn.appendChild(el('span', '', 'Best Solana Rates'));
+  const oppSummary = state.oppData?.summary || null;
+  if (oppSummary && Number(oppSummary.totalAnnualUpgradeUsd) >= 10) {
+    ratesTabBtn.appendChild(
+      el(
+        'span',
+        'sol-mon-tab-pill is-emerald mono',
+        `+$${Math.round(Number(oppSummary.totalAnnualUpgradeUsd)).toLocaleString('en-US')}/yr`
+      )
+    );
+  } else if (oppSummary && oppSummary.bestSolApyPct !== null && Number.isFinite(Number(oppSummary.bestSolApyPct))) {
+    ratesTabBtn.appendChild(
+      el('span', 'sol-mon-tab-pill mono', `${Number(oppSummary.bestSolApyPct).toFixed(1)}% SOL`)
+    );
+  }
+  ratesTabBtn.addEventListener('click', () => {
+    state.monitorActiveTab = 'rates';
+    if (!state.oppData || state.oppAddress !== activeAddr) {
+      fetchSolanaOpportunitiesData({ address: activeAddr, refresh: false, silent: false }).catch(
+        () => {}
+      );
+    } else {
+      renderSolanaPositionMonitor();
+    }
+  });
+  tabBar.appendChild(ratesTabBtn);
+  frag.appendChild(tabBar);
+
+  // If user selected "Best Solana Rates", render the live rate comparison & personalized insights view
+  if (state.monitorActiveTab === 'rates') {
+    frag.appendChild(renderSolanaOpportunitiesPanel(activeAddr));
     host.replaceChildren(frag);
     return;
   }
@@ -2515,12 +2720,13 @@ function renderSolanaPositionMonitor() {
     frag.appendChild(degBar);
   }
 
-  // Portfolio KPI Strip
+  // Portfolio KPI Strip (Reconciled Net Worth = Liquid + Staked + (Gross DeFi - Debt) + Dust)
   const kpiStrip = el('div', 'sol-mon-kpi-strip');
   kpiStrip.id = 'solMonitorKpiStrip';
 
+  const hasDebt = Number(summary.totalDebtUsd) > 0.01;
   const kTotal = el('div', 'sol-mon-kpi');
-  kTotal.appendChild(el('span', 'sol-mon-kpi-label', 'Total Solana Value'));
+  kTotal.appendChild(el('span', 'sol-mon-kpi-label', hasDebt ? 'Solana Net Worth' : 'Total Solana Value'));
   const totalValEl = el('strong', 'sol-mon-kpi-val tabular-nums', fmtUsd(summary.totalUsd));
   totalValEl.id = 'solMonitorTotalUsd';
   kTotal.appendChild(totalValEl);
@@ -2528,13 +2734,15 @@ function renderSolanaPositionMonitor() {
     el(
       'span',
       'sol-mon-kpi-sub tabular-nums',
-      `${summary.totalPositionsCount} ${summary.totalPositionsCount === 1 ? 'position' : 'positions'} · 0% fee`
+      hasDebt
+        ? `${fmtCompactUsd(summary.grossDefiUsd)} collat · -${fmtCompactUsd(summary.totalDebtUsd)} debt`
+        : `${summary.totalPositionsCount} ${summary.totalPositionsCount === 1 ? 'position' : 'positions'} · 0% fee`
     )
   );
   kpiStrip.appendChild(kTotal);
 
   const kYielding = el('div', 'sol-mon-kpi');
-  kYielding.appendChild(el('span', 'sol-mon-kpi-label', 'Yielding Balance'));
+  kYielding.appendChild(el('span', 'sol-mon-kpi-label', hasDebt ? 'Net DeFi & Staked' : 'Yielding Balance'));
   const yieldingValEl = el('strong', 'sol-mon-kpi-val tabular-nums', fmtUsd(summary.yieldingUsd));
   yieldingValEl.id = 'solMonitorYieldingUsd';
   kYielding.appendChild(yieldingValEl);
@@ -2573,12 +2781,26 @@ function renderSolanaPositionMonitor() {
   kpiStrip.appendChild(kApy);
 
   const kProj = el('div', 'sol-mon-kpi');
-  kProj.appendChild(el('span', 'sol-mon-kpi-label', 'Projected Yield'));
+  const hasBorrowCost = hasDebt && Number(summary.annualBorrowCostUsd) > 0;
+  kProj.appendChild(el('span', 'sol-mon-kpi-label', hasBorrowCost ? 'Net Carry / Yr' : 'Projected Yield'));
   const hasProj = hasApy && (summary.projectedAnnualYieldUsd > 0 || summary.projectedDailyYieldUsd > 0);
+  const netCarry = Number(summary.netAnnualYieldUsd);
   const projValEl = el(
     'strong',
-    `sol-mon-kpi-val tabular-nums${hasProj ? ' is-emerald' : ''}`,
-    hasProj ? `${fmtUsd(summary.projectedDailyYieldUsd)}/d` : '—'
+    `sol-mon-kpi-val tabular-nums${
+      hasBorrowCost
+        ? netCarry >= 0
+          ? ' is-emerald'
+          : ' is-warn'
+        : hasProj
+        ? ' is-emerald'
+        : ''
+    }`,
+    hasBorrowCost
+      ? `${netCarry >= 0 ? '+' : '-'}${fmtUsd(Math.abs(netCarry))}`
+      : hasProj
+      ? `${fmtUsd(summary.projectedDailyYieldUsd)}/d`
+      : '—'
   );
   projValEl.id = 'solMonitorProjectedYield';
   kProj.appendChild(projValEl);
@@ -2586,7 +2808,11 @@ function renderSolanaPositionMonitor() {
     el(
       'span',
       'sol-mon-kpi-sub tabular-nums',
-      hasProj ? `${fmtUsd(summary.projectedAnnualYieldUsd)} / yr` : 'Reclaimable: ' + `${fmtSol(summary.reclaimableRentSol)} SOL`
+      hasBorrowCost
+        ? `+${fmtCompactUsd(summary.projectedAnnualYieldUsd)} yield − ${fmtCompactUsd(summary.annualBorrowCostUsd)} borrow`
+        : hasProj
+        ? `${fmtUsd(summary.projectedAnnualYieldUsd)} / yr`
+        : 'Reclaimable: ' + `${fmtSol(summary.reclaimableRentSol)} SOL`
     )
   );
   kpiStrip.appendChild(kProj);
@@ -2646,8 +2872,17 @@ function renderSolanaPositionMonitor() {
     frag.appendChild(incBar);
   }
 
-  // Live Position Rows
-  const positions = Array.isArray(data.positions) ? data.positions : [];
+  // Live Position Rows (hide zero-value unpriced NFT/dust noise when priced positions exist unless expanded)
+  const allPositions = Array.isArray(data.positions) ? data.positions : [];
+  const meaningfulPositions = allPositions.filter(
+    (p) => (p.usdValue !== null && p.usdValue >= 0.01) || p.isDust || p.programKind === 'native' || p.programKind === 'protocol'
+  );
+  const hiddenNoiseCount = Math.max(0, allPositions.length - meaningfulPositions.length);
+  const positions =
+    !state.monitorShowAllPositions && meaningfulPositions.length > 0
+      ? meaningfulPositions
+      : allPositions;
+
   if (!positions.length) {
     frag.appendChild(
       el(
@@ -2660,7 +2895,7 @@ function renderSolanaPositionMonitor() {
     const list = el('div', 'sol-mon-list');
     list.id = 'solMonitorPositionList';
 
-    for (const pos of positions.slice(0, 12)) {
+    for (const pos of positions.slice(0, state.monitorShowAllPositions ? 32 : 12)) {
       const row = el('div', 'sol-mon-row');
       row.dataset.solPosId = String(pos.id || pos.mint || '');
       if (pos.mint) row.dataset.solPosMint = String(pos.mint);
@@ -2696,6 +2931,9 @@ function renderSolanaPositionMonitor() {
           formatMonitorCategoryLabel(pos)
         )
       );
+      if (pos.emodeActive) {
+        symLine.appendChild(el('span', 'sol-mon-cat-badge is-emode', 'E-Mode'));
+      }
       if (pos.healthFactor !== null && pos.healthFactor !== undefined && Number.isFinite(Number(pos.healthFactor))) {
         const hfCls =
           pos.healthStatus === 'at_risk'
@@ -2707,13 +2945,29 @@ function renderSolanaPositionMonitor() {
           el('span', `sol-mon-hf-pill ${hfCls} mono`, `HF ${Number(pos.healthFactor).toFixed(2)}`)
         );
       }
+      if (pos.ltvPct !== null && pos.ltvPct !== undefined && Number(pos.ltvPct) > 0) {
+        symLine.appendChild(
+          el('span', 'sol-mon-cat-badge mono', `${Number(pos.ltvPct).toFixed(1)}% LTV`)
+        );
+      }
       nameCol.appendChild(symLine);
 
-      const protoSub = el(
-        'div',
-        'sol-mon-proto-sub',
-        String(pos.protocol || pos.name || 'Solana')
-      );
+      const shortProto = String(pos.protocol || pos.name || 'Solana').replace(/\s*\(Project 0\)/, '');
+      const protoParts = [shortProto];
+      if (pos.debtUsd !== null && Number(pos.debtUsd) > 0) {
+        const aprPart =
+          pos.borrowApyPct !== null && pos.borrowApyPct !== undefined && Number(pos.borrowApyPct) > 0
+            ? ` @ ${Number(pos.borrowApyPct).toFixed(2)}%`
+            : '';
+        protoParts.push(`-${fmtCompactUsd(pos.debtUsd)} debt${aprPart}`);
+        if (pos.netUsdValue !== null && pos.netUsdValue !== undefined) {
+          protoParts.push(`Net ${fmtCompactUsd(pos.netUsdValue)}`);
+        }
+      }
+      const protoSub = el('div', 'sol-mon-proto-sub', protoParts.join(' · '));
+      protoSub.title = pos.borrowSummary
+        ? `${pos.protocol || 'Solana'} · ${pos.borrowSummary}${pos.netUsdValue !== null && pos.netUsdValue !== undefined ? ` · Net ${fmtUsd(pos.netUsdValue)}` : ''}`
+        : protoParts.join(' · ');
       nameCol.appendChild(protoSub);
       idCol.appendChild(nameCol);
       row.appendChild(idCol);
@@ -2745,7 +2999,7 @@ function renderSolanaPositionMonitor() {
 
       const action = pos.suggestedAction;
       if (action && action.type === 'view_protocol') {
-        const safeUrl = safeHttpsUrl(action.appUrl || pos.appUrl);
+        const safeUrl = safeHttpsUrl(action.appUrl || pos.appUrl, OPPORTUNITY_ALLOWED_HOSTS);
         if (safeUrl) {
           const link = el('a', 'btn-row-exec sol-mon-action-btn');
           link.href = safeUrl;
@@ -2790,14 +3044,311 @@ function renderSolanaPositionMonitor() {
     frag.appendChild(list);
   }
 
-  // Quiet provenance footer
+  // Quiet provenance footer + optional zero-value toggle
   const foot = el('div', 'sol-mon-foot mono');
   const slotPart = data.slot ? `Slot ${data.slot.toLocaleString()}` : data.isLiveOnChain ? 'Live RPC' : 'Offline';
   const cachePart = data.cacheHit ? 'SWR cache' : 'Fresh on-chain';
-  foot.textContent = `${slotPart} · ${cachePart} · Auto-refresh 30s`;
+  foot.appendChild(el('span', '', `${slotPart} · ${cachePart} · Auto-refresh 30s`));
+  if (hiddenNoiseCount > 0) {
+    const toggleAllBtn = el(
+      'button',
+      'sol-mon-link-btn mono',
+      state.monitorShowAllPositions
+        ? 'Hide zero/unpriced tokens'
+        : `Show +${hiddenNoiseCount} zero/unpriced`
+    );
+    toggleAllBtn.type = 'button';
+    toggleAllBtn.addEventListener('click', () => {
+      state.monitorShowAllPositions = !state.monitorShowAllPositions;
+      renderSolanaPositionMonitor();
+    });
+    foot.appendChild(toggleAllBtn);
+  }
   frag.appendChild(foot);
 
   host.replaceChildren(frag);
+}
+
+function renderSolanaOpportunitiesPanel(activeAddr) {
+  const wrap = el('div', 'sol-opp-wrap');
+  wrap.id = 'solOppSection';
+
+  if (state.oppLoading && !state.oppData) {
+    const skel = el('div', 'sol-mon-empty', 'Scanning live Solana yield, staking, LP, and borrow markets…');
+    wrap.appendChild(skel);
+    return wrap;
+  }
+
+  if (state.oppError && !state.oppData) {
+    const errBar = el('div', 'sol-mon-degraded is-error');
+    errBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    errBar.appendChild(el('span', '', state.oppError));
+    const retry = el('button', 'btn-row-exec', 'Retry');
+    retry.type = 'button';
+    retry.addEventListener('click', () => {
+      fetchSolanaOpportunitiesData({ address: activeAddr, refresh: true, silent: false }).catch(() => {});
+    });
+    errBar.appendChild(retry);
+    wrap.appendChild(errBar);
+    return wrap;
+  }
+
+  const opp = state.oppData;
+  if (!opp) {
+    const empty = el('div', 'sol-mon-empty', 'Click Refresh to scan live Solana rates across SOL, stablecoins, LP pools, and borrow markets.');
+    wrap.appendChild(empty);
+    return wrap;
+  }
+
+  const oppDegraded = Array.isArray(opp.degradedSources) ? opp.degradedSources : [];
+  if (oppDegraded.length > 0) {
+    const degBar = el('div', 'sol-mon-degraded');
+    degBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    degBar.appendChild(
+      el(
+        'span',
+        'sol-mon-degraded-text',
+        `Partial live rates: ${oppDegraded.join(', ')} temporarily unavailable. Missing fields display —.`
+      )
+    );
+    wrap.appendChild(degBar);
+  }
+
+  const s = opp.summary || {};
+
+  // Top 4 Live Rate KPI Tiles
+  const kpis = el('div', 'sol-mon-kpi-strip');
+  const addKpi = (label, val, sub, cls = '') => {
+    const tile = el('div', 'sol-mon-kpi');
+    tile.appendChild(el('span', 'sol-mon-kpi-label', label));
+    tile.appendChild(el('strong', `sol-mon-kpi-val tabular-nums${cls ? ` ${cls}` : ''}`, val));
+    tile.appendChild(el('span', 'sol-mon-kpi-sub tabular-nums', sub));
+    kpis.appendChild(tile);
+  };
+  addKpi(
+    'Best SOL / LST',
+    s.bestSolApyPct !== null && s.bestSolApyPct !== undefined ? `${Number(s.bestSolApyPct).toFixed(2)}%` : '—',
+    'No-IL staking',
+    'is-emerald'
+  );
+  addKpi(
+    'Top Stablecoin',
+    s.bestStableApyPct !== null && s.bestStableApyPct !== undefined ? `${Number(s.bestStableApyPct).toFixed(2)}%` : '—',
+    'No-IL USD yield',
+    'is-emerald'
+  );
+  addKpi(
+    'Cheapest USDC Borrow',
+    s.cheapestUsdcBorrowAprPct !== null && s.cheapestUsdcBorrowAprPct !== undefined
+      ? `${Number(s.cheapestUsdcBorrowAprPct).toFixed(2)}%`
+      : '—',
+    'Live Kamino APR'
+  );
+  addKpi(
+    'Cheapest SOL Borrow',
+    s.cheapestSolBorrowAprPct !== null && s.cheapestSolBorrowAprPct !== undefined
+      ? `${Number(s.cheapestSolBorrowAprPct).toFixed(2)}%`
+      : '—',
+    Number(s.totalAnnualUpgradeUsd) > 0
+      ? `Save ~$${Math.round(Number(s.totalAnnualUpgradeUsd)).toLocaleString('en-US')}/yr`
+      : `${Number(s.totalPoolsAnalyzed || 0).toLocaleString('en-US')} pools live`
+  );
+  wrap.appendChild(kpis);
+
+  // Personalized Wallet Insights (Risk Alerts + Refinance Savings + Idle Upgrades)
+  const insights = Array.isArray(opp.personalizedInsights) ? opp.personalizedInsights : [];
+  if (insights.length > 0) {
+    const insHost = el('div', 'sol-opp-insights');
+    insHost.id = 'solOppInsightsList';
+    for (const item of insights.slice(0, 5)) {
+      const card = el(
+        'div',
+        `sol-opp-insight-card ${item.severity === 'warning' ? 'is-warn' : 'is-opportunity'}`
+      );
+      const left = el('div', 'sol-opp-insight-body');
+      left.appendChild(el('strong', 'sol-opp-insight-title', String(item.title || 'Opportunity')));
+      left.appendChild(el('span', 'sol-opp-insight-detail', String(item.detail || '')));
+      card.appendChild(left);
+
+      if (item.inAppStrategyId) {
+        const btn = el('button', 'btn-row-exec sol-mon-action-btn', 'Park Now');
+        btn.type = 'button';
+        btn.addEventListener('click', () => {
+          handleOpportunityInAppPark(item.inAppStrategyId);
+        });
+        card.appendChild(btn);
+      } else {
+        const safeUrl = safeHttpsUrl(item.appUrl, OPPORTUNITY_ALLOWED_HOSTS);
+        if (safeUrl) {
+          const link = el('a', 'btn-row-exec sol-mon-action-btn');
+          link.href = safeUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.appendChild(el('span', '', item.kind === 'risk_alert' ? 'Manage' : 'Open'));
+          link.appendChild(createLucideSvgNode('external-link', 11));
+          card.appendChild(link);
+        }
+      }
+      insHost.appendChild(card);
+    }
+    wrap.appendChild(insHost);
+  }
+
+  // Category Filter Bar
+  const filterBar = el('div', 'sol-opp-filter-bar');
+  filterBar.id = 'solOppFilterBar';
+  const filters = [
+    { id: 'sol', label: `SOL & LSTs (${(opp.solYields || []).length})` },
+    { id: 'stablecoin', label: `Stablecoins (${(opp.stablecoinYields || []).length})` },
+    { id: 'other', label: `DeFi & LP (${(opp.otherAssetYields || []).length})` },
+    { id: 'borrow', label: `Borrow Rates (${(opp.borrowMarkets || []).length})` },
+  ];
+  for (const f of filters) {
+    const btn = el(
+      'button',
+      `sol-opp-filter-btn${state.oppFilter === f.id ? ' is-active' : ''}`,
+      f.label
+    );
+    btn.type = 'button';
+    btn.dataset.oppFilter = f.id;
+    btn.addEventListener('click', () => {
+      state.oppFilter = f.id;
+      renderSolanaPositionMonitor();
+    });
+    filterBar.appendChild(btn);
+  }
+  wrap.appendChild(filterBar);
+
+  // Market List
+  const list = el('div', 'sol-mon-list');
+  list.id = 'solOppList';
+
+  if (state.oppFilter === 'borrow') {
+    const borrows = Array.isArray(opp.borrowMarkets) ? opp.borrowMarkets : [];
+    if (!borrows.length) {
+      list.appendChild(el('div', 'sol-mon-empty', 'No live borrow market rates available right now.'));
+    } else {
+      for (const b of borrows.slice(0, 12)) {
+        const row = el('div', 'sol-mon-row');
+        const idCol = el('div', 'sol-mon-row-id');
+        const nameCol = el('div', 'sol-mon-name-col');
+        const symLine = el('div', 'sol-mon-sym-line');
+        symLine.appendChild(el('strong', 'sol-mon-sym', String(b.assetSymbol || 'TOKEN')));
+        symLine.appendChild(el('span', 'sol-mon-cat-badge is-lending', String(b.market || 'Market')));
+        nameCol.appendChild(symLine);
+        nameCol.appendChild(el('div', 'sol-mon-proto-sub', String(b.protocol || 'Solana Lend')));
+        idCol.appendChild(nameCol);
+        row.appendChild(idCol);
+
+        const valCol = el('div', 'sol-mon-val-col tabular-nums');
+        valCol.appendChild(el('strong', 'sol-mon-usd', fmtCompactTvl(b.tvlUsd)));
+        valCol.appendChild(
+          el(
+            'span',
+            'sol-mon-bal mono',
+            b.supplyApyPct !== null && b.supplyApyPct !== undefined
+              ? `Supply ${Number(b.supplyApyPct).toFixed(2)}%`
+              : 'Reserve TVL'
+          )
+        );
+        row.appendChild(valCol);
+
+        const rightCol = el('div', 'sol-mon-right-col');
+        rightCol.appendChild(
+          el('span', 'sol-mon-apy-pill is-live mono', `${Number(b.borrowAprPct).toFixed(2)}% APR`)
+        );
+        const safeUrl = safeHttpsUrl(b.appUrl, OPPORTUNITY_ALLOWED_HOSTS);
+        if (safeUrl) {
+          const link = el('a', 'btn-row-exec sol-mon-action-btn');
+          link.href = safeUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.appendChild(el('span', '', 'Open'));
+          link.appendChild(createLucideSvgNode('external-link', 11));
+          rightCol.appendChild(link);
+        }
+        row.appendChild(rightCol);
+        list.appendChild(row);
+      }
+    }
+  } else {
+    const rows =
+      state.oppFilter === 'sol'
+        ? opp.solYields || []
+        : state.oppFilter === 'stablecoin'
+        ? opp.stablecoinYields || []
+        : opp.otherAssetYields || [];
+    if (!rows.length) {
+      list.appendChild(el('div', 'sol-mon-empty', 'No live pools matched this filter right now.'));
+    } else {
+      for (const item of rows.slice(0, 12)) {
+        const row = el('div', 'sol-mon-row');
+        const idCol = el('div', 'sol-mon-row-id');
+        const nameCol = el('div', 'sol-mon-name-col');
+        const symLine = el('div', 'sol-mon-sym-line');
+        symLine.appendChild(el('strong', 'sol-mon-sym', String(item.symbol || 'Pool')));
+        const riskCls =
+          item.riskTier === 'low' ? 'is-lending' : item.riskTier === 'elevated' ? 'is-warn-tag' : 'is-lst';
+        const riskLabel = item.ilRisk
+          ? 'IL Risk'
+          : item.riskTier === 'low'
+          ? 'Low Risk · No IL'
+          : 'No IL';
+        symLine.appendChild(el('span', `sol-mon-cat-badge ${riskCls}`, riskLabel));
+        nameCol.appendChild(symLine);
+        const subText = item.poolMeta
+          ? `${item.protocol} · ${item.poolMeta}`
+          : String(item.protocol || 'Solana');
+        const subEl = el('div', 'sol-mon-proto-sub', subText);
+        subEl.title = subText;
+        nameCol.appendChild(subEl);
+        idCol.appendChild(nameCol);
+        row.appendChild(idCol);
+
+        const valCol = el('div', 'sol-mon-val-col tabular-nums');
+        const tvlStr = fmtCompactTvl(item.tvlUsd);
+        valCol.appendChild(el('strong', 'sol-mon-usd', tvlStr === '—' ? 'TVL —' : `${tvlStr} TVL`));
+        const splitSub =
+          Number(item.apyRewardPct) > 0
+            ? `Base ${Number(item.apyBasePct).toFixed(1)}% + Rew ${Number(item.apyRewardPct).toFixed(1)}%`
+            : 'Organic base APY';
+        valCol.appendChild(el('span', 'sol-mon-bal mono', splitSub));
+        row.appendChild(valCol);
+
+        const rightCol = el('div', 'sol-mon-right-col');
+        rightCol.appendChild(
+          el('span', 'sol-mon-apy-pill is-live mono', `${Number(item.apyPct).toFixed(2)}% APY`)
+        );
+        if (item.inAppStrategyId) {
+          const btn = el('button', 'btn-row-exec sol-mon-action-btn', 'Park');
+          btn.type = 'button';
+          btn.addEventListener('click', () => {
+            handleOpportunityInAppPark(item.inAppStrategyId);
+          });
+          rightCol.appendChild(btn);
+        } else {
+          const safeUrl = safeHttpsUrl(item.appUrl, OPPORTUNITY_ALLOWED_HOSTS);
+          if (safeUrl) {
+            const link = el('a', 'btn-row-exec sol-mon-action-btn');
+            link.href = safeUrl;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.appendChild(el('span', '', 'Open'));
+            link.appendChild(createLucideSvgNode('external-link', 11));
+            rightCol.appendChild(link);
+          }
+        }
+        row.appendChild(rightCol);
+        list.appendChild(row);
+      }
+    }
+  }
+  wrap.appendChild(list);
+
+  const foot = el('div', 'sol-mon-foot mono');
+  foot.textContent = `Live feeds: DeFiLlama + Kamino + Jupiter Lend/Perps + Sanctum · 0% Turgalium fee · Non-custodial`;
+  wrap.appendChild(foot);
+  return wrap;
 }
 
 // =========================================================================
@@ -3103,10 +3654,12 @@ window.__turgaliumPreservationTools = {
     selectedApprovalChain: state.selectedApprovalChain,
     monitorAddress: state.monitorAddress,
     monitorData: state.monitorData,
+    oppData: state.oppData,
   }),
   runSolanaRentScan,
   runSolanaSplDustScan,
   runYieldParkRequest,
   runApprovalScan,
   fetchSolanaPositionMonitor,
+  fetchSolanaOpportunitiesData,
 };

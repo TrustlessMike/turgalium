@@ -1309,14 +1309,23 @@ export async function scanLiveWallet(
   }
 
   // Merge protocol-indexed DeFi positions (lending, locked/veNFT, staking, margin deposits, vaults)
-  // while deduplicating against any onchain-probed receipt tokens (Aave, Compound, ERC-4626, Yearn v2, Uni LP)
+  // while deduplicating per (chain, pool/token, underlying) so multi-collateral lending pools
+  // (e.g., HyperLend / Aave v3 with WHYPE + wstHYPE + kHYPE in one pool) NEVER drop sibling collateral legs.
   if (discoveredProtocolPositions.length > 0) {
     const onchainDefiAssets = rawAssets.filter((a) => a.kind === 'defi_position');
-    const existingDefiByPool = new Map<string, RawAssetSeed>();
+    const existingDefiByAddress = new Map<string, RawAssetSeed>();
+    const existingDefiByPool = new Map<string, RawAssetSeed[]>();
+    const existingDefiByPoolUnderlying = new Map<string, RawAssetSeed>();
     for (const a of onchainDefiAssets) {
-      existingDefiByPool.set(`${a.chain}:${a.address.toLowerCase()}`, a);
+      existingDefiByAddress.set(`${a.chain}:${a.address.toLowerCase()}`, a);
       if (a.protocolAddress) {
-        existingDefiByPool.set(`${a.chain}:${a.protocolAddress.toLowerCase()}`, a);
+        const pKey = `${a.chain}:${a.protocolAddress.toLowerCase()}`;
+        const list = existingDefiByPool.get(pKey) ?? [];
+        list.push(a);
+        existingDefiByPool.set(pKey, list);
+        if (a.underlyingAddress) {
+          existingDefiByPoolUnderlying.set(`${pKey}:${a.underlyingAddress.toLowerCase()}`, a);
+        }
       }
     }
 
@@ -1337,41 +1346,31 @@ export async function scanLiveWallet(
     for (const pos of discoveredProtocolPositions) {
       if (!targetChainSet.has(pos.chain)) continue;
       const poolKey = `${pos.chain}:${pos.poolAddress.toLowerCase()}`;
-      const existing = existingDefiByPool.get(poolKey);
-      if (existing) {
-        // Enrich onchain-detected position (e.g. Yearn v2 yvOP/yvUSDT) with protocol logo & URL, don't duplicate
-        if (!existing.protocolUrl && pos.protocolSiteUrl) existing.protocolUrl = pos.protocolSiteUrl;
-        if (!existing.protocolLogoUrl && pos.protocolLogoUrl) existing.protocolLogoUrl = pos.protocolLogoUrl;
+
+      // Enrich any onchain-detected positions in the same pool with protocol URL/logo & debt summary
+      const directAddrMatch = existingDefiByAddress.get(poolKey);
+      if (directAddrMatch) {
+        if (!directAddrMatch.protocolUrl && pos.protocolSiteUrl) directAddrMatch.protocolUrl = pos.protocolSiteUrl;
+        if (!directAddrMatch.protocolLogoUrl && pos.protocolLogoUrl) directAddrMatch.protocolLogoUrl = pos.protocolLogoUrl;
         continue;
       }
 
-      // Also skip if an onchain Aave/Compound/Lido position on the same chain already covers this protocol + underlying
+      const poolMatches = existingDefiByPool.get(poolKey) ?? [];
+      for (const existing of poolMatches) {
+        if (!existing.protocolUrl && pos.protocolSiteUrl) existing.protocolUrl = pos.protocolSiteUrl;
+        if (!existing.protocolLogoUrl && pos.protocolLogoUrl) existing.protocolLogoUrl = pos.protocolLogoUrl;
+      }
+
       const primaryList = pos.supplyTokens.length ? pos.supplyTokens : pos.rewardTokens;
-      const sorted = [...primaryList].sort((a, b) => b.amount * b.priceUsd - a.amount * a.priceUsd);
-      const primary = sorted[0];
-      if (!primary) continue;
+      const safeUsd = (t: { amount: number; priceUsd: number }) => {
+        const v = t.amount * t.priceUsd;
+        return Number.isFinite(v) ? v : -1;
+      };
+      const sorted = [...primaryList].sort((a, b) => safeUsd(b) - safeUsd(a));
+      if (sorted.length === 0) continue;
 
-      const protoLow = pos.protocolName.toLowerCase();
-      const duplicateNative = onchainDefiAssets.some(
-        (a) =>
-          a.chain === pos.chain &&
-          a.underlyingAddress &&
-          primary.address !== 'native' &&
-          a.underlyingAddress.toLowerCase() === primary.address.toLowerCase() &&
-          (a.protocol ?? '').toLowerCase().includes(protoLow.split(' ')[0])
-      );
-      if (duplicateNative) continue;
-
-      const decimals = Math.min(18, Math.max(0, primary.decimals));
-      const rawBalance = toSafeRawBalance(primary.amount, decimals);
-      const effectivePriceUsd =
-        primary.priceUsd > 0
-          ? primary.priceUsd
-          : primary.amount > 0 && pos.assetUsdValue > 0
-          ? pos.assetUsdValue / primary.amount
-          : 0;
-      if (effectivePriceUsd <= 0) continue;
-
+      const protoLow = (pos.protocolName ?? '').toLowerCase().trim();
+      const protoPrefix = protoLow.split(' ')[0] ?? '';
       const debtSummary =
         pos.borrowTokens.length > 0
           ? pos.borrowTokens
@@ -1382,6 +1381,49 @@ export async function scanLiveWallet(
               .join(' + ') + ' borrowed'
           : undefined;
 
+      // Propagate indexed debt metadata onto non-Aave onchain poolMatches if they lack onchain debt probing
+      if (poolMatches.length > 0 && pos.debtUsdValue > 0) {
+        const firstMatch = poolMatches[0];
+        const pid = identifyProtocolExtractorId(firstMatch);
+        if (pid !== 'aave_v3' && pid !== 'aave_v2' && firstMatch.defiDebtUsd === undefined) {
+          firstMatch.defiDebtUsd = pos.debtUsdValue;
+          if (debtSummary && !firstMatch.defiDebtSummary) firstMatch.defiDebtSummary = debtSummary;
+          if (
+            typeof pos.healthRate === 'number' &&
+            Number.isFinite(pos.healthRate) &&
+            pos.healthRate > 0 &&
+            pos.healthRate < 1_000_000 &&
+            firstMatch.defiHealthFactor === undefined
+          ) {
+            firstMatch.defiHealthFactor = pos.healthRate;
+          }
+        }
+      }
+
+      // Single-asset pool with an onchain match whose underlying is already covered -> skip.
+      // Multi-collateral pool -> emit ONLY uncovered collateral legs so no collateral is dropped and none duplicated.
+      const uncoveredLegs = sorted.filter((leg) => {
+        const legAddrLow = leg.address.toLowerCase();
+        if (leg.address !== 'native') {
+          if (existingDefiByAddress.has(`${pos.chain}:${legAddrLow}`)) return false;
+          if (existingDefiByPoolUnderlying.has(`${poolKey}:${legAddrLow}`)) return false;
+          const dupNative = onchainDefiAssets.some(
+            (a) =>
+              a.chain === pos.chain &&
+              a.underlyingAddress &&
+              a.underlyingAddress.toLowerCase() === legAddrLow &&
+              ((a.protocolAddress && a.protocolAddress.toLowerCase() === pos.poolAddress.toLowerCase()) ||
+                (Boolean(protoPrefix) && (a.protocol ?? '').toLowerCase().includes(protoPrefix)))
+          );
+          if (dupNative) return false;
+        } else if (poolMatches.length > 0) {
+          return false;
+        }
+        return true;
+      });
+
+      if (uncoveredLegs.length === 0) continue;
+
       const isRewardsOnly = pos.supplyTokens.length === 0 && pos.rewardTokens.length > 0;
       const isProxyOwned = Boolean(pos.adapterId && /proxy/i.test(pos.adapterId));
       const resolvedPositionType = isRewardsOnly
@@ -1389,34 +1431,69 @@ export async function scanLiveWallet(
         : isProxyOwned
         ? `Proxy ${pos.positionType}`
         : pos.positionType;
+      const isMultiCollateral =
+        pos.supplyTokens.length > 1 &&
+        (/lend|borrow|supply|collateral|deposit|margin/i.test(pos.positionType) || poolMatches.length > 0);
+      const legsToEmit = isMultiCollateral ? uncoveredLegs : [uncoveredLegs[0]];
 
-      rawAssets.push({
-        chain: pos.chain,
-        address: pos.poolAddress,
-        symbol: primary.symbol,
-        name: pos.description
-          ? `${pos.protocolName} · ${pos.description}`
-          : `${pos.protocolName} ${resolvedPositionType} (${primary.symbol})`,
-        decimals,
-        kind: 'defi_position',
-        protocol: pos.protocolName,
-        protocolAddress: pos.poolAddress,
-        protocolUrl: pos.protocolSiteUrl,
-        protocolLogoUrl: pos.protocolLogoUrl,
-        underlyingSymbol: primary.symbol,
-        underlyingAddress: primary.address !== 'native' ? primary.address : undefined,
-        underlyingDecimals: decimals,
-        rawBalance,
-        priceUsd: effectivePriceUsd,
-        liquidityUsd: 1_000_000,
-        dexLiquidityVerified: true,
-        defiPositionType: resolvedPositionType,
-        defiDebtUsd: pos.debtUsdValue > 0 ? pos.debtUsdValue : undefined,
-        defiHealthFactor: pos.healthRate,
-        defiUnlockAt: pos.unlockAt,
-        defiNetUsd: pos.netUsdValue,
-        defiDebtSummary: debtSummary,
-      });
+      let debtAttached = poolMatches.length > 0;
+      for (let legIdx = 0; legIdx < legsToEmit.length; legIdx += 1) {
+        const leg = legsToEmit[legIdx];
+        const decimals = Math.min(18, Math.max(0, leg.decimals));
+        const rawBalance = toSafeRawBalance(leg.amount, decimals);
+        const effectivePriceUsd =
+          leg.priceUsd > 0
+            ? leg.priceUsd
+            : leg.amount > 0 && pos.assetUsdValue > 0 && legsToEmit.length === 1
+            ? pos.assetUsdValue / leg.amount
+            : 0;
+        if (!Number.isFinite(effectivePriceUsd) || effectivePriceUsd <= 0) continue;
+
+        const attachDebt = !debtAttached;
+        if (attachDebt) debtAttached = true;
+        const legUsd = leg.amount * effectivePriceUsd;
+        const legAddress =
+          attachDebt
+            ? pos.poolAddress
+            : leg.address !== 'native'
+            ? leg.address
+            : pos.poolAddress;
+
+        const safeHealthFactor =
+          typeof pos.healthRate === 'number' &&
+          Number.isFinite(pos.healthRate) &&
+          pos.healthRate > 0 &&
+          pos.healthRate < 1_000_000
+            ? pos.healthRate
+            : undefined;
+        rawAssets.push({
+          chain: pos.chain,
+          address: legAddress,
+          symbol: leg.symbol,
+          name: pos.description
+            ? `${pos.protocolName} · ${pos.description} (${leg.symbol})`
+            : `${pos.protocolName} ${resolvedPositionType} (${leg.symbol})`,
+          decimals,
+          kind: 'defi_position',
+          protocol: pos.protocolName,
+          protocolAddress: pos.poolAddress,
+          protocolUrl: pos.protocolSiteUrl,
+          protocolLogoUrl: pos.protocolLogoUrl,
+          underlyingSymbol: leg.symbol,
+          underlyingAddress: leg.address !== 'native' ? leg.address : undefined,
+          underlyingDecimals: decimals,
+          rawBalance,
+          priceUsd: effectivePriceUsd,
+          liquidityUsd: 1_000_000,
+          dexLiquidityVerified: true,
+          defiPositionType: resolvedPositionType,
+          defiDebtUsd: attachDebt && pos.debtUsdValue > 0 ? pos.debtUsdValue : undefined,
+          defiHealthFactor: safeHealthFactor,
+          defiUnlockAt: pos.unlockAt,
+          defiNetUsd: attachDebt ? pos.netUsdValue : legUsd,
+          defiDebtSummary: attachDebt ? debtSummary : undefined,
+        });
+      }
     }
   }
 

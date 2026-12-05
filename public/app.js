@@ -788,7 +788,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=6')
+  preservationToolsPromise = import('./preservation-tools.js?v=7')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(

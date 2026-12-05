@@ -16,6 +16,14 @@ import {
   SOLANA_USDC_MINT,
   SOLANA_WSOL_MINT,
 } from './yield-park.js';
+import {
+  decodeMarginfiAccountData,
+  decodeMarginfiBankData,
+  evaluateMarginfiAccount,
+  MARGINFI_PROGRAM_ID,
+  type DecodedMarginfiAccount,
+  type DecodedMarginfiBank,
+} from './marginfi.js';
 
 export const SOLANA_POSITION_MONITOR_VERSION = 'turgalium-solana-position-monitor-v1';
 
@@ -26,6 +34,8 @@ export const DEFAULT_POSITION_MONITOR_DUST_MAX_USD = 50;
 
 export const JUPITER_PRICE_V3_LITE_URL = 'https://lite-api.jup.ag/price/v3';
 export const JUPITER_PRICE_V3_PRO_URL = 'https://api.jup.ag/price/v3';
+export const JUPITER_TOKENS_V2_SEARCH_URL = 'https://lite-api.jup.ag/tokens/v2/search';
+export const JUPITER_PERPS_JLP_INFO_URL = 'https://perps-api.jup.ag/v1/jlp-info';
 export const DEFILLAMA_COINS_CURRENT_URL = 'https://coins.llama.fi/prices/current';
 export const SANCTUM_SOL_VALUE_URL = 'https://extra-api.sanctum.so/v1/sol-value/current';
 export const SANCTUM_APY_INCEPTION_URL = 'https://extra-api.sanctum.so/v1/apy/inception';
@@ -33,9 +43,12 @@ export const JITO_STAKE_POOL_STATS_URL = 'https://kobe.mainnet.jito.network/api/
 export const MARINADE_APY_30D_URL = 'https://api.marinade.finance/msol/apy/30d';
 export const SOLBLAZE_APY_URL = 'https://stake.solblaze.org/api/v1/apy';
 export const KAMINO_MAIN_MARKET_ADDRESS = '7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF';
+export const KAMINO_JLP_MARKET_ADDRESS = 'DxXdAyU3kCjnyggvHmY5nAwg5cRbbmdyX3npfDMjjMek';
 export const KAMINO_KVAULTS_URL = 'https://api.kamino.finance/kvaults/vaults';
 export const SAVE_RESERVES_API_URL = 'https://api.save.finance/v1/reserves/';
 export const METEORA_VAULTS_INFO_URL = 'https://merv2-api.meteora.ag/vault_info';
+
+const SOLANA_JLP_MINT = '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4';
 
 const SPL_TOKEN_PROGRAM_BASE58 = SOLANA_TOKEN_PROGRAM_ID.toBase58();
 const TOKEN_2022_PROGRAM_BASE58 = SOLANA_TOKEN_2022_PROGRAM_ID.toBase58();
@@ -62,7 +75,9 @@ export type SolanaPositionApySource =
   | 'marinade'
   | 'solblaze'
   | 'jupiter_lend'
+  | 'jupiter_perps'
   | 'kamino'
+  | 'marginfi'
   | 'save'
   | 'meteora'
   | 'unavailable';
@@ -106,6 +121,11 @@ export interface SolanaPositionItem {
   healthFactor: number | null;
   ltvPct: number | null;
   debtUsd: number | null;
+  borrowApyPct?: number | null;
+  borrowSummary?: string | null;
+  netUsdValue?: number | null;
+  emodeActive?: boolean;
+  accountAddress?: string | null;
   appUrl: string | null;
   suggestedAction: SolanaPositionSuggestedAction | null;
 }
@@ -157,10 +177,13 @@ export interface SolanaPositionMonitorSummary {
   totalUsd: number;
   liquidUsd: number;
   stakedYieldUsd: number;
+  grossDefiUsd?: number;
   defiUsd: number;
   yieldingUsd: number;
   dustUsd: number;
   totalDebtUsd: number;
+  annualBorrowCostUsd?: number;
+  netAnnualYieldUsd?: number;
   solBalance: number;
   usdcBalance: number;
   hasUsdcAta: boolean;
@@ -256,6 +279,7 @@ interface KnownSolanaAssetMeta {
   appUrl: string | null;
   saveReserveId?: string;
   underlyingMint?: string;
+  sanctumSupported?: boolean;
 }
 
 const CATEGORY_LABELS: Readonly<Record<SolanaPositionCategory, SolanaPositionCategoryLabel>> =
@@ -387,13 +411,13 @@ export const SOLANA_KNOWN_ASSETS: Readonly<Record<string, KnownSolanaAssetMeta>>
     mint: 'LSTxxxnJzKDFSLr4dUkPcmCf5VyryEqzPLz5j4bpxFp',
     symbol: 'LST',
     name: 'Marginfi Staked SOL',
-    protocol: 'Marginfi',
+    protocol: 'Marginfi (Project 0)',
     protocolId: 'marginfi',
     logoKey: 'sanctum',
     category: 'liquid_staking',
     riskTier: 'moderate',
     isProtected: true,
-    appUrl: 'https://app.marginfi.com/stake',
+    appUrl: 'https://app.0.xyz/',
   },
   BonK1YhkXEGLZzwtcvRTip3gAL9nCeQD7ppZBLXhtTs: {
     mint: 'BonK1YhkXEGLZzwtcvRTip3gAL9nCeQD7ppZBLXhtTs',
@@ -856,11 +880,85 @@ export const SOLANA_KNOWN_ASSETS: Readonly<Record<string, KnownSolanaAssetMeta>>
     isProtected: true,
     appUrl: null,
   },
+  storenSbvkfzircixnaosc5CbzNZVrHJ6S3EKrS1yqR: {
+    mint: 'storenSbvkfzircixnaosc5CbzNZVrHJ6S3EKrS1yqR',
+    symbol: 'stORE',
+    name: 'Staked ORE',
+    protocol: 'ORE',
+    protocolId: 'ore',
+    logoKey: 'solana',
+    category: 'liquid_staking',
+    riskTier: 'moderate',
+    isProtected: true,
+    appUrl: 'https://ore.supply/',
+    sanctumSupported: false,
+  },
+  oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp: {
+    mint: 'oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp',
+    symbol: 'ORE',
+    name: 'ORE',
+    protocol: 'ORE',
+    protocolId: 'ore',
+    logoKey: 'solana',
+    category: 'token',
+    riskTier: 'moderate',
+    isProtected: false,
+    appUrl: 'https://ore.supply/',
+  },
+  CorvuSSoLxPKLoXWXSfn8pFSMhCRHhe7Uwqe874cmwvg: {
+    mint: 'CorvuSSoLxPKLoXWXSfn8pFSMhCRHhe7Uwqe874cmwvg',
+    symbol: 'corvusSOL',
+    name: 'Corvus SOL',
+    protocol: 'Corvus',
+    protocolId: 'corvus',
+    logoKey: 'solana',
+    category: 'liquid_staking',
+    riskTier: 'moderate',
+    isProtected: true,
+    appUrl: 'https://app.0.xyz/',
+    sanctumSupported: false,
+  },
+  A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS: {
+    mint: 'A7bdiYdS5GjqGFtxf17ppRHtDKPkkRqbKtR27dxvQXaS',
+    symbol: 'ZEC',
+    name: 'Zcash (Wormhole)',
+    protocol: 'Wormhole',
+    protocolId: 'solana',
+    logoKey: 'solana',
+    category: 'token',
+    riskTier: 'moderate',
+    isProtected: true,
+    appUrl: null,
+  },
+  CLoUDKc4Ane7HeQcPpE3YHnznRxhMimJ4MyaUqyHFzAu: {
+    mint: 'CLoUDKc4Ane7HeQcPpE3YHnznRxhMimJ4MyaUqyHFzAu',
+    symbol: 'CLOUD',
+    name: 'Sanctum CLOUD',
+    protocol: 'Sanctum',
+    protocolId: 'sanctum',
+    logoKey: 'sanctum',
+    category: 'token',
+    riskTier: 'moderate',
+    isProtected: false,
+    appUrl: 'https://app.sanctum.so/',
+  },
+  FRAGV56ChY2z2EuWmVquTtgDBdyKPBLEBpXx4U9SKTaF: {
+    mint: 'FRAGV56ChY2z2EuWmVquTtgDBdyKPBLEBpXx4U9SKTaF',
+    symbol: 'FVT',
+    name: 'Fragmetric Vote Token',
+    protocol: 'Fragmetric',
+    protocolId: 'fragmetric',
+    logoKey: 'solana',
+    category: 'token',
+    riskTier: 'moderate',
+    isProtected: false,
+    appUrl: 'https://app.fragmetric.xyz/',
+  },
 });
 
 const LST_MINTS = new Set<string>(
   Object.values(SOLANA_KNOWN_ASSETS)
-    .filter((a) => a.category === 'liquid_staking')
+    .filter((a) => a.category === 'liquid_staking' && a.sanctumSupported !== false)
     .map((a) => a.mint)
 );
 
@@ -1024,6 +1122,21 @@ const meteoraVaultsMetaCache = new BoundedTtlCache<string, Map<string, MeteoraVa
   ttlMs: 60_000,
 });
 
+const jlpApyCache = new BoundedTtlCache<string, { apyPct: number; priceUsd: number | null }>({
+  maxEntries: 2,
+  ttlMs: 60_000,
+});
+
+const jupiterTokenMetaCache = new BoundedTtlCache<string, { symbol: string; name: string }>({
+  maxEntries: 256,
+  ttlMs: 300_000,
+});
+
+const marginfiBankCache = new BoundedTtlCache<string, DecodedMarginfiBank>({
+  maxEntries: 128,
+  ttlMs: 30_000,
+});
+
 export function clearSolanaPositionMonitorCaches(): void {
   positionSnapshotCache.clear();
   positionInFlight.clear();
@@ -1034,6 +1147,9 @@ export function clearSolanaPositionMonitorCaches(): void {
   sanctumLstMetaCache.clear();
   saveReservesMetaCache.clear();
   meteoraVaultsMetaCache.clear();
+  jlpApyCache.clear();
+  jupiterTokenMetaCache.clear();
+  marginfiBankCache.clear();
 }
 
 function round2(v: number): number {
@@ -1703,10 +1819,10 @@ async function fetchKaminoUserObligations(
   ownerAddress: string,
   timeoutMs: number
 ): Promise<{ obligations: ParsedKaminoObligation[]; degraded: boolean }> {
-  const url = `https://api.kamino.finance/kamino-market/${KAMINO_MAIN_MARKET_ADDRESS}/users/${encodeURIComponent(ownerAddress)}/obligations`;
+  const mainUrl = `https://api.kamino.finance/kamino-market/${KAMINO_MAIN_MARKET_ADDRESS}/users/${encodeURIComponent(ownerAddress)}/obligations`;
   const res = await fetchJsonSafe<unknown>(
     fetchFn,
-    url,
+    mainUrl,
     { method: 'GET', headers: { Accept: 'application/json' } },
     Math.min(timeoutMs, 2_500)
   );
@@ -1714,6 +1830,196 @@ async function fetchKaminoUserObligations(
     return { obligations: [], degraded: true };
   }
   return { obligations: parseKaminoObligationsResponse(res.data), degraded: false };
+}
+
+interface RawProgramAccountEntry {
+  pubkey?: string;
+  account?: {
+    data?: [string, string] | string;
+  };
+}
+
+async function fetchMarginfiUserAccounts(
+  fetchFn: typeof fetch,
+  rpcUrls: string[],
+  ownerAddress: string,
+  timeoutMs: number
+): Promise<{ accounts: DecodedMarginfiAccount[]; degraded: boolean }> {
+  const res = await solanaRpcCallWithFailover<
+    RawProgramAccountEntry[] | { value?: RawProgramAccountEntry[] }
+  >(
+    fetchFn,
+    rpcUrls,
+    'getProgramAccounts',
+    [
+      MARGINFI_PROGRAM_ID,
+      {
+        encoding: 'base64',
+        commitment: 'confirmed',
+        filters: [{ memcmp: { offset: 40, bytes: ownerAddress } }],
+      },
+    ],
+    Math.min(timeoutMs, 3_200)
+  );
+  if (!res.ok) {
+    return { accounts: [], degraded: true };
+  }
+  const rawList = Array.isArray(res.result)
+    ? res.result
+    : Array.isArray(res.result?.value)
+    ? res.result.value
+    : [];
+  const accounts: DecodedMarginfiAccount[] = [];
+  for (const item of rawList) {
+    const pubkey = typeof item?.pubkey === 'string' ? item.pubkey.trim() : '';
+    const rawData = item?.account?.data;
+    const b64 = Array.isArray(rawData)
+      ? typeof rawData[0] === 'string'
+        ? rawData[0]
+        : ''
+      : typeof rawData === 'string'
+      ? rawData
+      : '';
+    if (!pubkey || !b64) continue;
+    const decoded = decodeMarginfiAccountData(pubkey, Buffer.from(b64, 'base64'));
+    if (decoded && decoded.authority === ownerAddress && decoded.balances.length > 0) {
+      accounts.push(decoded);
+    }
+  }
+  return { accounts, degraded: false };
+}
+
+async function fetchMarginfiBanks(
+  fetchFn: typeof fetch,
+  rpcUrls: string[],
+  bankAddresses: string[],
+  timeoutMs: number,
+  skipCache: boolean
+): Promise<{ map: Map<string, DecodedMarginfiBank>; degraded: boolean }> {
+  const map = new Map<string, DecodedMarginfiBank>();
+  const unique = Array.from(new Set(bankAddresses.filter(Boolean)));
+  if (unique.length === 0) return { map, degraded: false };
+
+  const missing: string[] = [];
+  for (const pk of unique) {
+    if (!skipCache) {
+      const cached = marginfiBankCache.get(pk);
+      if (cached) {
+        map.set(pk, cached);
+        continue;
+      }
+    }
+    missing.push(pk);
+  }
+  if (missing.length === 0) return { map, degraded: false };
+
+  const res = await solanaRpcCallWithFailover<{
+    value?: Array<{ data?: [string, string] | string } | null>;
+  }>(
+    fetchFn,
+    rpcUrls,
+    'getMultipleAccounts',
+    [missing.slice(0, 64), { encoding: 'base64', commitment: 'confirmed' }],
+    Math.min(timeoutMs, 3_000)
+  );
+  if (!res.ok || !Array.isArray(res.result?.value)) {
+    return { map, degraded: true };
+  }
+  for (let i = 0; i < missing.length && i < res.result.value.length; i += 1) {
+    const entry = res.result.value[i];
+    const pk = missing[i];
+    const rawData = entry?.data;
+    const b64 = Array.isArray(rawData)
+      ? typeof rawData[0] === 'string'
+        ? rawData[0]
+        : ''
+      : typeof rawData === 'string'
+      ? rawData
+      : '';
+    if (!b64) continue;
+    const bank = decodeMarginfiBankData(pk, Buffer.from(b64, 'base64'));
+    if (bank) {
+      map.set(pk, bank);
+      if (!skipCache) marginfiBankCache.set(pk, bank);
+    }
+  }
+  return { map, degraded: map.size < unique.length };
+}
+
+async function fetchJupiterPerpsJlpApy(
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+  skipCache: boolean
+): Promise<{ apyPct: number | null; priceUsd: number | null }> {
+  if (!skipCache) {
+    const cached = jlpApyCache.get('default');
+    if (cached) return cached;
+  }
+  const res = await fetchJsonSafe<Record<string, unknown>>(
+    fetchFn,
+    JUPITER_PERPS_JLP_INFO_URL,
+    { method: 'GET', headers: { Accept: 'application/json' } },
+    Math.min(timeoutMs, 2_200)
+  );
+  if (!res.ok || !res.data || typeof res.data !== 'object') {
+    return { apyPct: null, priceUsd: null };
+  }
+  const rawApy = Number(res.data.jlpApyPct ?? res.data.jlpAprPct ?? NaN);
+  const rawApyBps = Number(res.data.jlpApyBps ?? res.data.jlpAprBps ?? NaN);
+  const apyPct =
+    Number.isFinite(rawApy) && rawApy > 0 && rawApy <= 250
+      ? round2(rawApy)
+      : Number.isFinite(rawApyBps) && rawApyBps > 0 && rawApyBps <= 25_000
+      ? round2(rawApyBps / 100)
+      : null;
+  const rawPrice = Number(res.data.jlpPriceUsdFormatted ?? NaN);
+  const priceUsd = Number.isFinite(rawPrice) && rawPrice > 0 ? rawPrice : null;
+  if (apyPct !== null && !skipCache) {
+    jlpApyCache.set('default', { apyPct, priceUsd });
+  }
+  return { apyPct, priceUsd };
+}
+
+async function fetchJupiterTokenMetaBatch(
+  fetchFn: typeof fetch,
+  mints: string[],
+  timeoutMs: number,
+  skipCache: boolean
+): Promise<Map<string, { symbol: string; name: string }>> {
+  const out = new Map<string, { symbol: string; name: string }>();
+  const toQuery: string[] = [];
+  for (const m of mints.slice(0, 12)) {
+    if (!skipCache) {
+      const cached = jupiterTokenMetaCache.get(m);
+      if (cached) {
+        out.set(m, cached);
+        continue;
+      }
+    }
+    toQuery.push(m);
+  }
+  if (toQuery.length === 0) return out;
+  const url = `${JUPITER_TOKENS_V2_SEARCH_URL}?query=${encodeURIComponent(toQuery.join(','))}`;
+  const res = await fetchJsonSafe<Array<Record<string, unknown>>>(
+    fetchFn,
+    url,
+    { method: 'GET', headers: { Accept: 'application/json' } },
+    Math.min(timeoutMs, 2_000)
+  );
+  if (!res.ok || !Array.isArray(res.data)) return out;
+  const wanted = new Set(toQuery);
+  for (const entry of res.data) {
+    const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+    if (!id || !wanted.has(id)) continue;
+    const symbol = sanitizeLabel(entry?.symbol, '', 16);
+    const name = sanitizeLabel(entry?.name, symbol, 40);
+    if (symbol) {
+      const meta = { symbol, name: name || symbol };
+      out.set(id, meta);
+      if (!skipCache) jupiterTokenMetaCache.set(id, meta);
+    }
+  }
+  return out;
 }
 
 async function fetchSanctumLstData(
@@ -2172,7 +2478,7 @@ async function computeFreshSolanaPositionMonitor(
     opts.recentTxHashes
   );
 
-  // Phase 1: Parallel on-chain Solana RPC (SOL + SPL Token + Token-2022 + optional sig statuses)
+  // Phase 1: Parallel on-chain Solana RPC (SOL + SPL Token + Token-2022 + Marginfi accounts + optional sig statuses)
   //          + Kamino user obligations + Jupiter Lend earn token metadata
   const [
     balanceRes,
@@ -2181,6 +2487,7 @@ async function computeFreshSolanaPositionMonitor(
     sigStatusRes,
     kaminoObligationsRes,
     jupLendMetaRes,
+    marginfiAccountsRes,
   ] = await Promise.all([
     solanaRpcCallWithFailover<{ context?: { slot?: number }; value?: number }>(
       fetchFn,
@@ -2225,10 +2532,12 @@ async function computeFreshSolanaPositionMonitor(
       : Promise.resolve(null),
     fetchKaminoUserObligations(fetchFn, ownerClean, timeoutMs),
     fetchJupiterLendTokensMap(fetchFn, timeoutMs, skipMetaCache),
+    fetchMarginfiUserAccounts(fetchFn, rpcUrls, ownerClean, timeoutMs),
   ]);
 
   if (kaminoObligationsRes.degraded) degradedSources.add('kamino_lending');
   if (jupLendMetaRes.degraded) degradedSources.add('jupiter_lend');
+  if (marginfiAccountsRes.degraded) degradedSources.add('marginfi_lending');
 
   // If BOTH balance AND SPL Token RPC failed completely -> honest degraded snapshot (never fake!)
   if (!balanceRes.ok && !splTokenRes.ok) {
@@ -2252,10 +2561,13 @@ async function computeFreshSolanaPositionMonitor(
         totalUsd: 0,
         liquidUsd: 0,
         stakedYieldUsd: 0,
+        grossDefiUsd: 0,
         defiUsd: 0,
         yieldingUsd: 0,
         dustUsd: 0,
         totalDebtUsd: 0,
+        annualBorrowCostUsd: 0,
+        netAnnualYieldUsd: 0,
         solBalance: 0,
         usdcBalance: 0,
         hasUsdcAta: false,
@@ -2384,9 +2696,27 @@ async function computeFreshSolanaPositionMonitor(
   }
   usdcBalance = round6(usdcBalance);
 
+  // Resolve Marginfi banks first when user has active Marginfi accounts so bank mints join Phase 2 pricing/LST/JLP fetches
+  const marginfiBankAddresses = Array.from(
+    new Set(
+      marginfiAccountsRes.accounts.flatMap((a) => a.balances.map((b) => b.bankAddress))
+    )
+  );
+  const marginfiBanksRes =
+    marginfiBankAddresses.length > 0
+      ? await fetchMarginfiBanks(fetchFn, rpcUrls, marginfiBankAddresses, timeoutMs, skipMetaCache)
+      : { map: new Map<string, DecodedMarginfiBank>(), degraded: false };
+  if (marginfiBanksRes.degraded) degradedSources.add('marginfi_lending');
+
+  const marginfiBankMints = Array.from(
+    new Set(Array.from(marginfiBanksRes.map.values()).map((b) => b.mint))
+  );
+
   // Identify which optional live protocol feeds are actually needed for this wallet
   const heldMints = Array.from(new Set(nonZeroAccounts.map((a) => a.mint)));
-  const heldLstMints = heldMints.filter((m) => LST_MINTS.has(m));
+  const allRelevantMints = Array.from(new Set([...heldMints, ...marginfiBankMints]));
+  const heldLstMints = allRelevantMints.filter((m) => LST_MINTS.has(m));
+  const hasJlpExposure = allRelevantMints.includes(SOLANA_JLP_MINT);
   const heldSaveReserveIds = heldMints
     .map((m) => SOLANA_KNOWN_ASSETS[m]?.saveReserveId)
     .filter((id): id is string => Boolean(id));
@@ -2396,8 +2726,8 @@ async function computeFreshSolanaPositionMonitor(
   );
   const hasKaminoObligations = kaminoObligationsRes.obligations.length > 0;
 
-  // Include underlying mints of held Jupiter Lend / Save / Meteora tokens in price fetch
-  const mintsToPrice = new Set<string>(heldMints);
+  // Include underlying mints of held Jupiter Lend / Save / Meteora / Marginfi tokens in price fetch
+  const mintsToPrice = new Set<string>(allRelevantMints);
   for (const m of heldMints) {
     const jl = jupLendMetaRes.map.get(m);
     if (jl?.assetMint) mintsToPrice.add(jl.assetMint);
@@ -2406,33 +2736,43 @@ async function computeFreshSolanaPositionMonitor(
   }
 
   // Phase 2: Parallel live enrichment ONLY for protocols present in this wallet
-  const [priceRes, sanctumRes, kaminoReservesRes, kaminoVaultsRes, saveRes, meteoraRes] =
-    await Promise.all([
-      fetchLiveSolanaTokenPrices(fetchFn, Array.from(mintsToPrice), {
-        timeoutMs,
-        jupiterApiKey: opts.jupiterApiKey,
-      }),
-      heldLstMints.length > 0
-        ? fetchSanctumLstData(fetchFn, heldLstMints, timeoutMs, skipMetaCache)
-        : Promise.resolve({
-            solValues: new Map<string, number>(),
-            apys: new Map<string, number>(),
-            solValueDegraded: false,
-            apyDegraded: false,
-          }),
-      hasKaminoObligations
-        ? fetchKaminoReservesMap(fetchFn, timeoutMs, skipMetaCache)
-        : Promise.resolve({ map: new Map<string, KaminoReserveInfo>(), degraded: false }),
-      unknownHeldMints.length > 0
-        ? fetchKaminoVaultsMap(fetchFn, timeoutMs, skipMetaCache)
-        : Promise.resolve({ map: new Map<string, KaminoVaultInfo>(), degraded: false }),
-      heldSaveReserveIds.length > 0
-        ? fetchSaveReservesLive(fetchFn, heldSaveReserveIds, timeoutMs, skipMetaCache)
-        : Promise.resolve({ map: new Map<string, SaveReserveLiveInfo>(), degraded: false }),
-      hasMeteoraVaults
-        ? fetchMeteoraVaultsLive(fetchFn, timeoutMs, skipMetaCache)
-        : Promise.resolve({ map: new Map<string, MeteoraVaultLiveInfo>(), degraded: false }),
-    ]);
+  const [
+    priceRes,
+    sanctumRes,
+    kaminoReservesRes,
+    kaminoVaultsRes,
+    saveRes,
+    meteoraRes,
+    jlpInfoRes,
+  ] = await Promise.all([
+    fetchLiveSolanaTokenPrices(fetchFn, Array.from(mintsToPrice), {
+      timeoutMs,
+      jupiterApiKey: opts.jupiterApiKey,
+    }),
+    heldLstMints.length > 0
+      ? fetchSanctumLstData(fetchFn, heldLstMints, timeoutMs, skipMetaCache)
+      : Promise.resolve({
+          solValues: new Map<string, number>(),
+          apys: new Map<string, number>(),
+          solValueDegraded: false,
+          apyDegraded: false,
+        }),
+    hasKaminoObligations
+      ? fetchKaminoReservesMap(fetchFn, timeoutMs, skipMetaCache)
+      : Promise.resolve({ map: new Map<string, KaminoReserveInfo>(), degraded: false }),
+    unknownHeldMints.length > 0
+      ? fetchKaminoVaultsMap(fetchFn, timeoutMs, skipMetaCache)
+      : Promise.resolve({ map: new Map<string, KaminoVaultInfo>(), degraded: false }),
+    heldSaveReserveIds.length > 0
+      ? fetchSaveReservesLive(fetchFn, heldSaveReserveIds, timeoutMs, skipMetaCache)
+      : Promise.resolve({ map: new Map<string, SaveReserveLiveInfo>(), degraded: false }),
+    hasMeteoraVaults
+      ? fetchMeteoraVaultsLive(fetchFn, timeoutMs, skipMetaCache)
+      : Promise.resolve({ map: new Map<string, MeteoraVaultLiveInfo>(), degraded: false }),
+    hasJlpExposure
+      ? fetchJupiterPerpsJlpApy(fetchFn, timeoutMs, skipMetaCache)
+      : Promise.resolve({ apyPct: null, priceUsd: null }),
+  ]);
 
   if (priceRes.jupiterDegraded) degradedSources.add('jupiter_price');
   if (priceRes.defillamaDegraded) degradedSources.add('defillama_prices');
@@ -2450,9 +2790,16 @@ async function computeFreshSolanaPositionMonitor(
     const kv = kaminoVaultsRes.map.get(m);
     if (kv) matchedKaminoVaults.push(kv);
   }
+  const unknownPricedNoSymbol = allRelevantMints.filter((m) => {
+    if (Object.hasOwn(SOLANA_KNOWN_ASSETS, m) || jupLendMetaRes.map.has(m) || kaminoVaultsRes.map.has(m)) {
+      return false;
+    }
+    const pr = priceRes.prices.get(m);
+    return Boolean(pr && !pr.symbol);
+  });
 
-  // Phase 2b: Parallel targeted fallbacks & Kamino kVault live APYs (only if needed)
-  const [lstFallbackApys, kaminoVaultMetricsEntries] = await Promise.all([
+  // Phase 2b: Parallel targeted fallbacks, Kamino kVault live APYs, & unknown-token symbol resolution
+  const [lstFallbackApys, kaminoVaultMetricsEntries, jupTokenMetaMap] = await Promise.all([
     missingLstApyMints.length > 0
       ? fetchLstFallbackApys(fetchFn, missingLstApyMints, timeoutMs)
       : Promise.resolve(new Map<string, { apyPct: number; source: SolanaPositionApySource }>()),
@@ -2470,6 +2817,9 @@ async function computeFreshSolanaPositionMonitor(
           })
         )
       : Promise.resolve([] as Array<readonly [string, { apyPct: number | null; tokenPriceUsd: number | null; degraded: boolean }]>),
+    unknownPricedNoSymbol.length > 0
+      ? fetchJupiterTokenMetaBatch(fetchFn, unknownPricedNoSymbol, timeoutMs, skipMetaCache)
+      : Promise.resolve(new Map<string, { symbol: string; name: string }>()),
   ]);
   const kaminoVaultMetricsByMint = new Map(kaminoVaultMetricsEntries);
 
@@ -2541,8 +2891,14 @@ async function computeFreshSolanaPositionMonitor(
         ? `spl:${acc.mint}:${acc.tokenAccount.slice(0, 6)}`
         : `spl:${acc.mint}`;
 
-    let symbol = known?.symbol ?? jupLend?.symbol ?? directPrice?.symbol ?? shortMint(acc.mint);
-    let name = known?.name ?? jupLend?.name ?? symbol;
+    const jupTokenMeta = jupTokenMetaMap.get(acc.mint);
+    let symbol =
+      known?.symbol ??
+      jupLend?.symbol ??
+      directPrice?.symbol ??
+      jupTokenMeta?.symbol ??
+      shortMint(acc.mint);
+    let name = known?.name ?? jupLend?.name ?? jupTokenMeta?.name ?? symbol;
     let protocol = known?.protocol ?? (acc.programKind === 'token-2022' ? 'Token-2022' : 'Solana SPL');
     let protocolId = known?.protocolId ?? 'solana';
     let logoKey = known?.logoKey ?? 'solana';
@@ -2667,6 +3023,16 @@ async function computeFreshSolanaPositionMonitor(
       }
     }
 
+    // F) Jupiter Perps JLP live APY enrichment
+    if (acc.mint === SOLANA_JLP_MINT && apyPct === null && jlpInfoRes.apyPct !== null) {
+      apyPct = jlpInfoRes.apyPct;
+      apySource = 'jupiter_perps';
+      if (priceUsd === null && jlpInfoRes.priceUsd !== null) {
+        priceUsd = jlpInfoRes.priceUsd;
+        priceSource = 'protocol';
+      }
+    }
+
     const usdValue = priceUsd !== null ? round2(acc.uiAmount * priceUsd) : null;
     if (solValue === null && usdValue !== null && solPriceUsd !== null && solPriceUsd > 0) {
       solValue = round6(usdValue / solPriceUsd);
@@ -2754,8 +3120,33 @@ async function computeFreshSolanaPositionMonitor(
 
   // 3. Kamino Main Market live lending obligations (deposits + debt/LTV/health)
   let totalDebtUsd = 0;
+  let annualBorrowCostUsd = 0;
   for (const ob of kaminoObligationsRes.obligations) {
     totalDebtUsd += ob.totalBorrowUsd;
+    const kaminoBorrowParts: string[] = [];
+    let kaminoBorrowNum = 0;
+    let kaminoBorrowDen = 0;
+    for (const b of ob.borrows) {
+      const bReserve = kaminoReservesRes.map.get(b.reserveAddress);
+      const bSym =
+        b.symbol ??
+        bReserve?.liquidityToken ??
+        (b.mint ? SOLANA_KNOWN_ASSETS[b.mint]?.symbol : null) ??
+        shortMint(b.mint ?? b.reserveAddress);
+      const bApy = bReserve?.borrowApyPct ?? null;
+      if (b.usdValue !== null && b.usdValue > 0 && bApy !== null && bApy > 0) {
+        kaminoBorrowNum += b.usdValue * bApy;
+        kaminoBorrowDen += b.usdValue;
+        annualBorrowCostUsd += (b.usdValue * bApy) / 100;
+      }
+      const amtStr = b.amountUi > 0 ? `${round2(b.amountUi).toLocaleString('en-US')} ${bSym}` : bSym;
+      kaminoBorrowParts.push(bApy !== null ? `${amtStr} @ ${bApy.toFixed(2)}%` : amtStr);
+    }
+    const kaminoBorrowApyPct =
+      kaminoBorrowDen > 0 ? round2(kaminoBorrowNum / kaminoBorrowDen) : null;
+    const kaminoBorrowSummary =
+      kaminoBorrowParts.length > 0 ? `${kaminoBorrowParts.join(' + ')} borrowed` : null;
+
     const healthStatus: 'healthy' | 'caution' | 'at_risk' =
       ob.totalBorrowUsd <= 0
         ? 'healthy'
@@ -2789,6 +3180,7 @@ async function computeFreshSolanaPositionMonitor(
           ? round6(usdValue / priceUsd)
           : 0;
       const { daily, monthly, annual } = computeYieldProjections(usdValue, apyPct);
+      const attachDebt = idx === 0 && ob.totalBorrowUsd > 0;
 
       positions.push({
         id: `kamino:${ob.obligationAddress.slice(0, 8)}:${dep.reserveAddress.slice(0, 8)}`,
@@ -2826,7 +3218,12 @@ async function computeFreshSolanaPositionMonitor(
         healthFactor: ob.healthFactor,
         ltvPct: ob.ltvPct,
         // Attach obligation total debt on first deposit row so callers see debt context without double-counting
-        debtUsd: idx === 0 && ob.totalBorrowUsd > 0 ? ob.totalBorrowUsd : null,
+        debtUsd: attachDebt ? ob.totalBorrowUsd : null,
+        borrowApyPct: attachDebt ? kaminoBorrowApyPct : null,
+        borrowSummary: attachDebt ? kaminoBorrowSummary : null,
+        netUsdValue: attachDebt ? round2(ob.totalDepositUsd - ob.totalBorrowUsd) : usdValue,
+        emodeActive: false,
+        accountAddress: ob.obligationAddress,
         appUrl: 'https://app.kamino.finance/lending',
         suggestedAction: {
           type: 'view_protocol',
@@ -2836,7 +3233,135 @@ async function computeFreshSolanaPositionMonitor(
       });
     }
   }
+
+  // 4. Marginfi / Project 0 live on-chain lending & leveraged accounts (with exact E-Mode HF + live borrow APR)
+  if (marginfiAccountsRes.accounts.length > 0 && marginfiBanksRes.map.size > 0) {
+    const livePriceMap = new Map<string, number>();
+    for (const [mint, entry] of priceRes.prices.entries()) {
+      livePriceMap.set(mint, entry.priceUsd);
+    }
+    if (jlpInfoRes.priceUsd !== null && !livePriceMap.has(SOLANA_JLP_MINT)) {
+      livePriceMap.set(SOLANA_JLP_MINT, jlpInfoRes.priceUsd);
+    }
+
+    for (const rawAcc of marginfiAccountsRes.accounts) {
+      const evaluated = evaluateMarginfiAccount(rawAcc, marginfiBanksRes.map, livePriceMap);
+      if (!evaluated) continue;
+      if (evaluated.incompleteBanks) {
+        degradedSources.add('marginfi_lending');
+      }
+
+      totalDebtUsd += evaluated.totalBorrowUsd;
+      const borrowParts: string[] = [];
+      for (const b of evaluated.borrows) {
+        const bKnown = SOLANA_KNOWN_ASSETS[b.mint];
+        const bMeta = jupTokenMetaMap.get(b.mint);
+        const bSym = bKnown?.symbol ?? bMeta?.symbol ?? shortMint(b.mint);
+        if (b.usdValue !== null && b.usdValue > 0 && b.borrowAprPct !== null && b.borrowAprPct > 0) {
+          annualBorrowCostUsd += (b.usdValue * b.borrowAprPct) / 100;
+        }
+        const amtStr = `${round2(b.amountUi).toLocaleString('en-US')} ${bSym}`;
+        borrowParts.push(
+          b.borrowAprPct !== null && b.borrowAprPct > 0
+            ? `${amtStr} @ ${b.borrowAprPct.toFixed(2)}% APR`
+            : amtStr
+        );
+      }
+      const borrowSummary =
+        borrowParts.length > 0 ? `${borrowParts.join(' + ')} borrowed` : null;
+
+      const riskTier: 'low' | 'moderate' | 'elevated' =
+        evaluated.healthStatus === 'at_risk'
+          ? 'elevated'
+          : evaluated.healthStatus === 'caution' || evaluated.totalBorrowUsd > 0
+          ? 'moderate'
+          : 'low';
+
+      for (let idx = 0; idx < evaluated.deposits.length; idx += 1) {
+        const dep = evaluated.deposits[idx];
+        const known = SOLANA_KNOWN_ASSETS[dep.mint];
+        const tokenMeta = jupTokenMetaMap.get(dep.mint);
+        const symbol = known?.symbol ?? tokenMeta?.symbol ?? shortMint(dep.mint);
+        const usdValue = dep.usdValue;
+
+        // Combine protocol supply APR with native underlying yield (e.g., JitoSOL staking or JLP Perps APY)
+        const supplyApr = dep.supplyAprPct ?? 0;
+        let underlyingApy = 0;
+        let apySource: SolanaPositionApySource = supplyApr > 0 ? 'marginfi' : 'unavailable';
+        if (dep.mint === SOLANA_JLP_MINT && jlpInfoRes.apyPct !== null) {
+          underlyingApy = jlpInfoRes.apyPct;
+          apySource = 'jupiter_perps';
+        } else if (LST_MINTS.has(dep.mint)) {
+          const sApy = sanctumRes.apys.get(dep.mint) ?? lstFallbackApys.get(dep.mint)?.apyPct ?? null;
+          if (sApy !== null) {
+            underlyingApy = sApy;
+            apySource = sanctumRes.apys.has(dep.mint)
+              ? 'sanctum'
+              : (lstFallbackApys.get(dep.mint)?.source ?? 'sanctum');
+          }
+        }
+        const combinedApy =
+          supplyApr + underlyingApy > 0 ? round2(supplyApr + underlyingApy) : null;
+        const { daily, monthly, annual } = computeYieldProjections(usdValue, combinedApy);
+        const attachDebt = idx === 0 && evaluated.totalBorrowUsd > 0;
+
+        positions.push({
+          id: `marginfi:${evaluated.accountAddress.slice(0, 8)}:${dep.bankAddress.slice(0, 8)}`,
+          mint: dep.mint,
+          tokenAccount: null,
+          programKind: 'protocol',
+          symbol,
+          name: `Marginfi ${symbol} Collateral`,
+          protocol: 'Marginfi (Project 0)',
+          protocolId: 'marginfi',
+          logoKey: known?.logoKey ?? 'solana',
+          category: 'lending',
+          categoryLabel: CATEGORY_LABELS.lending,
+          balanceUi: dep.amountUi,
+          balanceRaw: dep.amountRaw,
+          decimals: dep.decimals,
+          priceUsd: dep.priceUsd !== null ? formatPriceUsd(dep.priceUsd) : null,
+          priceSource: livePriceMap.has(dep.mint)
+            ? (priceRes.prices.get(dep.mint)?.source ?? 'protocol')
+            : dep.oraclePriceUsd !== null
+            ? 'protocol'
+            : 'unavailable',
+          usdValue,
+          solExchangeRate: null,
+          solValue:
+            usdValue !== null && solPriceUsd !== null && solPriceUsd > 0
+              ? round6(usdValue / solPriceUsd)
+              : null,
+          apyPct: combinedApy,
+          apySource,
+          projectedDailyYieldUsd: daily,
+          projectedMonthlyYieldUsd: monthly,
+          projectedAnnualYieldUsd: annual,
+          isDust: false,
+          isProtected: true,
+          frozen: false,
+          riskTier,
+          healthStatus: evaluated.healthStatus,
+          healthFactor: evaluated.healthFactor,
+          ltvPct: evaluated.ltvPct,
+          debtUsd: attachDebt ? evaluated.totalBorrowUsd : null,
+          borrowApyPct: attachDebt ? evaluated.weightedBorrowAprPct : null,
+          borrowSummary: attachDebt ? borrowSummary : null,
+          netUsdValue: attachDebt ? evaluated.netEquityUsd : usdValue,
+          emodeActive: evaluated.emodeActive,
+          accountAddress: evaluated.accountAddress,
+          appUrl: 'https://app.0.xyz/',
+          suggestedAction: {
+            type: 'view_protocol',
+            label: 'Manage Marginfi',
+            appUrl: 'https://app.0.xyz/',
+          },
+        });
+      }
+    }
+  }
   totalDebtUsd = round2(totalDebtUsd);
+  annualBorrowCostUsd = round2(annualBorrowCostUsd);
 
   // Deterministic ordering: highest USD value first, then yielding > liquid, then symbol
   positions.sort((a, b) => {
@@ -2863,17 +3388,17 @@ async function computeFreshSolanaPositionMonitor(
     const val = p.usdValue ?? 0;
     if (p.category === 'liquid_staking') {
       stakedYieldUsd += val;
-      yieldingPositionsCount += 1;
+      if (val >= 0.01) yieldingPositionsCount += 1;
     } else if (p.category === 'lending' || p.category === 'liquidity') {
       grossDefiUsd += val;
-      yieldingPositionsCount += 1;
+      if (val >= 0.01) yieldingPositionsCount += 1;
     } else if (p.isDust) {
       dustUsd += val;
     } else {
       liquidUsd += val;
     }
 
-    if (p.usdValue !== null && p.usdValue > 0 && p.apyPct !== null && p.apyPct > 0) {
+    if (p.usdValue !== null && p.usdValue >= 0.01 && p.apyPct !== null && p.apyPct > 0) {
       weightedApyNumerator += p.usdValue * p.apyPct;
       weightedApyDenominator += p.usdValue;
       projectedAnnualYieldUsd += (p.usdValue * p.apyPct) / 100;
@@ -2882,6 +3407,7 @@ async function computeFreshSolanaPositionMonitor(
 
   liquidUsd = round2(liquidUsd);
   stakedYieldUsd = round2(stakedYieldUsd);
+  grossDefiUsd = round2(grossDefiUsd);
   const defiUsd = round2(Math.max(0, grossDefiUsd - totalDebtUsd));
   const yieldingUsd = round2(stakedYieldUsd + defiUsd);
   dustUsd = round2(dustUsd);
@@ -2889,6 +3415,7 @@ async function computeFreshSolanaPositionMonitor(
   const weightedAvgApyPct =
     weightedApyDenominator > 0 ? round2(weightedApyNumerator / weightedApyDenominator) : null;
   projectedAnnualYieldUsd = round2(projectedAnnualYieldUsd);
+  const netAnnualYieldUsd = round2(projectedAnnualYieldUsd - annualBorrowCostUsd);
   const projectedMonthlyYieldUsd = round2(projectedAnnualYieldUsd / 12);
   const projectedDailyYieldUsd = round4(projectedAnnualYieldUsd / 365);
 
@@ -2962,10 +3489,13 @@ async function computeFreshSolanaPositionMonitor(
       totalUsd,
       liquidUsd,
       stakedYieldUsd,
+      grossDefiUsd,
       defiUsd,
       yieldingUsd,
       dustUsd,
       totalDebtUsd,
+      annualBorrowCostUsd,
+      netAnnualYieldUsd,
       solBalance,
       usdcBalance,
       hasUsdcAta,

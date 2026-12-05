@@ -97,6 +97,8 @@ export const FALLBACK_PRICES: Record<string, number> = {
   // HyperEVM (999)
   'hyperliquid:0xb88339CB7199b77E23DB6E890353E22632Ba630f': 1.0, // HyperEVM native USDC
   'hyperliquid:0xB8CE59FC3717ada4C02eaDF9682A9e934F625ebb': 1.0, // HyperEVM USDT0
+  'hyperliquid:0x94e8396e0869c9f2200760af0621afd240e1cf38': 23.0, // HyperEVM wstHYPE (aligned with coingecko:hyperliquid fallback)
+  'hyperliquid:0xfd739d4e423301ce9385c1fb8850539d657c296d': 23.0, // HyperEVM kHYPE (aligned with coingecko:hyperliquid fallback)
   'hyperliquid:0x9FDBdA0A5e284c32744D2f17Ee5c74B284993463': 68500, // HyperEVM UBTC
   'hyperliquid:0xBe6727B535545C67d5cAa73dEa54865B92CF7907': 1680, // HyperEVM UETH
   // Berachain (80094)

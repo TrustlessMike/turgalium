@@ -22,6 +22,7 @@ import {
   validateSolanaMonitorAddress,
   type SolanaIncomingTransferInput,
 } from '../solana/position-monitor.js';
+import { fetchSolanaOpportunities } from '../solana/opportunities.js';
 import type { InFlightCoalescer } from './cache.js';
 
 const MAX_SOLANA_JSON_BODY_BYTES = 32_768; // 32 KiB strict cap for Solana rent/yield/dust endpoints
@@ -58,6 +59,119 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
     reply(200, {
       strategies: listSolanaYieldStrategies(),
     });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/opportunities') {
+    const rawAddr =
+      url.searchParams.get('address') ??
+      url.searchParams.get('ownerAddress') ??
+      url.searchParams.get('solanaAddress') ??
+      '';
+    let cleanAddress: string | undefined;
+    if (rawAddr.trim()) {
+      try {
+        cleanAddress = validateSolanaMonitorAddress(rawAddr);
+      } catch (err) {
+        reply(400, {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'address must be a valid Solana base58 public key.',
+        });
+        return true;
+      }
+    }
+
+    let minTvlUsd: number | undefined;
+    const rawMinTvl = url.searchParams.get('minTvlUsd');
+    if (rawMinTvl !== null && rawMinTvl.trim() !== '') {
+      const parsed = Number(rawMinTvl);
+      if (!Number.isFinite(parsed) || parsed < 100_000 || parsed > 500_000_000) {
+        reply(400, { error: 'minTvlUsd must be a finite number between 100000 and 500000000.' });
+        return true;
+      }
+      minTvlUsd = parsed;
+    }
+
+    const refreshParam = (url.searchParams.get('refresh') ?? '').trim().toLowerCase();
+    const refresh = refreshParam === '1' || refreshParam === 'true';
+
+    try {
+      const result = await fetchSolanaOpportunities({
+        address: cleanAddress,
+        refresh,
+        minTvlUsd,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana opportunities.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/solana/opportunities') {
+    const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+    if (!isPlainRecord(rawBody)) {
+      reply(400, { error: 'Request body must be a JSON object.' });
+      return true;
+    }
+    const rawAddr =
+      rawBody.address !== undefined
+        ? rawBody.address
+        : rawBody.ownerAddress !== undefined
+        ? rawBody.ownerAddress
+        : rawBody.solanaAddress;
+    let cleanAddress: string | undefined;
+    if (rawAddr !== undefined && rawAddr !== null) {
+      if (typeof rawAddr !== 'string') {
+        reply(400, { error: 'address must be a valid Solana base58 string.' });
+        return true;
+      }
+      if (rawAddr.trim() !== '') {
+        try {
+          cleanAddress = validateSolanaMonitorAddress(rawAddr);
+        } catch (err) {
+          reply(400, {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'address must be a valid Solana base58 public key.',
+          });
+          return true;
+        }
+      }
+    }
+    if (rawBody.refresh !== undefined && typeof rawBody.refresh !== 'boolean') {
+      reply(400, { error: 'refresh must be a boolean.' });
+      return true;
+    }
+    let minTvlUsd: number | undefined;
+    if (rawBody.minTvlUsd !== undefined) {
+      if (
+        typeof rawBody.minTvlUsd !== 'number' ||
+        !Number.isFinite(rawBody.minTvlUsd) ||
+        rawBody.minTvlUsd < 100_000 ||
+        rawBody.minTvlUsd > 500_000_000
+      ) {
+        reply(400, { error: 'minTvlUsd must be a finite number between 100000 and 500000000.' });
+        return true;
+      }
+      minTvlUsd = rawBody.minTvlUsd;
+    }
+
+    try {
+      const result = await fetchSolanaOpportunities({
+        address: cleanAddress,
+        refresh: rawBody.refresh === true,
+        minTvlUsd,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana opportunities.';
+      reply(400, { error: msg });
+    }
     return true;
   }
 
