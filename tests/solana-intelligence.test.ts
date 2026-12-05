@@ -1240,3 +1240,223 @@ test('fetchSolanaPositionMonitor exposes exact Kamino continuous APR+APY, JLP da
       res.summary.weightedAvgAprPct > 0
   );
 });
+
+test('Regression #161: daily pool with rewardAprPct > 0 sets rewardsAutoCompounded=true (zero Rust WASM APY drift) and feedback preserves persisted regimeCode in Solana & EVM commitments', async () => {
+  clearSolanaIntelligenceCaches();
+  clearSolanaOpportunitiesCaches();
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'turgalium-reg161-'));
+  const statePath = path.join(tmpDir, 'intel-state.json');
+
+  try {
+    // 1. Verify non-continuous (`daily`) pool with `rewardAprPct > 0` passes `rewardsAutoCompounded: true`
+    const capturedCandidates: Array<{
+      id: string;
+      compoundingModel: string;
+      aprPct?: number;
+      apyPct?: number;
+      baseAprPct?: number;
+      rewardAprPct?: number;
+      rewardsAutoCompounded?: boolean;
+    }> = [];
+
+    const rustParityBridge: RustIntelBridgeLike = {
+      async initRustIntelEngine() {
+        return {
+          engineRuntime: 'rust-wasm',
+          engineVersion: 'turgalium-rust-intel-v1.0.0',
+          wasmPath: 'src/solana/turgalium_intel.wasm',
+          wasmBytes: 144_369,
+          wasmSha256: '64ba724ffdea10e4000000000000000000000000000000000000000000000000',
+          protocolFeeBps: 0,
+          fallbackReason: null,
+        };
+      },
+      getRustIntelEngineInfo() {
+        return {
+          engineRuntime: 'rust-wasm',
+          engineVersion: 'turgalium-rust-intel-v1.0.0',
+          wasmPath: 'src/solana/turgalium_intel.wasm',
+          wasmBytes: 144_369,
+          wasmSha256: '64ba724ffdea10e4000000000000000000000000000000000000000000000000',
+          protocolFeeBps: 0,
+          fallbackReason: null,
+        };
+      },
+      async getDefaultPolicyState() {
+        return {
+          version: 1,
+          protocolFeeBps: 0,
+          policyEpoch: 0,
+          observationsCount: 0,
+          maeBps: 0,
+          rmseBps: 0,
+          directionalAccuracyPct: 100,
+          lastWeightDeltaBps: 0,
+          weightsBps: {
+            netApy: 2600,
+            tvlDepth: 1600,
+            rateStability: 1200,
+            ilPenalty: 1100,
+            utilizationPenalty: 800,
+            oneClickBonus: 800,
+            rewardDecayDiscount: 700,
+            regimeFit: 1200,
+          },
+          weightsArrayBps: [2600, 1600, 1200, 1100, 800, 800, 700, 1200],
+          policyHash: '0x' + 'cc'.repeat(32),
+        };
+      },
+      async evaluateAndRankStrategies(state, _cond, cands) {
+        capturedCandidates.push(...cands);
+        return {
+          engineRuntime: 'rust-wasm',
+          engineVersion: 'turgalium-rust-intel-v1.0.0',
+          protocolFeeBps: 0,
+          policyEpoch: state?.policyEpoch ?? 0,
+          policyHash: state?.policyHash ?? '0x' + 'cc'.repeat(32),
+          regime: {
+            engineRuntime: 'rust-wasm',
+            regime: 'RISK_OFF_STRESS',
+            regimeCode: 2,
+            confidencePct: 88,
+            rationale: 'Risk-off stress.',
+            regimeScores: {
+              HIGH_VOL_CHOP: 25,
+              TRENDING_BULL: 5,
+              RISK_OFF_STRESS: 88,
+              LOW_VOL_COMPRESS: 10,
+            },
+          },
+          ranked: cands.map((c, idx) => {
+            // Mirror rust/turgalium-intel/src/rates.rs reward compounding branch exactly
+            const baseApr = c.baseAprPct ?? c.aprPct ?? 0;
+            const rewApr = c.rewardAprPct ?? 0;
+            const computedApy = c.rewardsAutoCompounded
+              ? aprToApyPct(baseApr + rewApr, c.compoundingModel)
+              : Math.round((aprToApyPct(baseApr, c.compoundingModel) + rewApr) * 100) / 100;
+            return {
+              id: c.id,
+              protocol: c.protocol,
+              symbol: c.symbol,
+              category: c.category,
+              compoundingModel: c.compoundingModel,
+              compoundingPeriodsPerYear: compoundingPeriodsPerYear(c.compoundingModel),
+              aprPct: Math.round((baseApr + rewApr) * 100) / 100,
+              apyPct: computedApy,
+              baseAprPct: baseApr,
+              rewardAprPct: rewApr,
+              netEffectiveApyPct: computedApy,
+              score: 90 - idx,
+              rank: idx + 1,
+              regimeFitLabel: 'STRONG_FIT',
+              protocolFeeBps: 0,
+              factorScores: {
+                netApy: 90,
+                tvlDepth: 85,
+                rateStability: 80,
+                ilPenalty: 95,
+                utilizationPenalty: 85,
+                oneClickBonus: 35,
+                rewardDecayDiscount: 65,
+                regimeFit: 90,
+              },
+            };
+          }),
+          rejected: [],
+        };
+      },
+      async selfImprovePolicy(state) {
+        const s = state ?? (await this.getDefaultPolicyState());
+        return {
+          engineRuntime: 'rust-wasm',
+          protocolFeeBps: 0,
+          state: {
+            ...s,
+            policyEpoch: s.policyEpoch + 1,
+            observationsCount: s.observationsCount + 1,
+            policyHash: '0x' + 'dd'.repeat(32),
+          },
+          batchMaeBps: 25,
+          batchRmseBps: 25,
+          batchDirectionalAccuracyPct: 100,
+          acceptedObservations: 1,
+          rejectedObservations: 0,
+        };
+      },
+    };
+
+    const dailyRewardPoolFetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('yields.llama.fi/pools')) {
+        return jsonResp({
+          data: [
+            {
+              pool: 'daily-reward-vault',
+              chain: 'Solana',
+              project: 'kamino-liquidity',
+              symbol: 'USDC-USDT',
+              tvlUsd: 12_000_000,
+              apy: 20.0,
+              apyBase: 8.33,
+              apyReward: 11.67,
+              ilRisk: 'no',
+              stablecoin: true,
+              outlier: false,
+            },
+          ],
+        });
+      }
+      return createMockLiveMarketFetch({ stressRates: true })(input);
+    }) as typeof fetch;
+
+    const intel = await fetchSolanaIntelligence({
+      fetchFn: dailyRewardPoolFetch,
+      rustBridge: rustParityBridge,
+      stateFilePath: statePath,
+      skipCache: true,
+    });
+
+    const dailyCand = capturedCandidates.find((c) => c.id === 'llama:daily-reward-vault');
+    assert.ok(dailyCand, 'Expected daily reward vault candidate');
+    assert.equal(dailyCand.compoundingModel, 'daily');
+    assert.ok((dailyCand.rewardAprPct ?? 0) > 0, 'Expected non-zero rewardAprPct');
+    assert.equal(dailyCand.rewardsAutoCompounded, true);
+
+    const rankedDaily = intel.rankedStrategies.find((s) => s.id === 'llama:daily-reward-vault');
+    assert.ok(rankedDaily);
+    assert.ok(
+      Math.abs(rankedDaily.apyPct - 20.0) <= 0.05,
+      `Expected daily reward pool APY ~20.00%, got ${rankedDaily.apyPct}%`
+    );
+
+    // 2. Verify persisted lastRegimeCode === 2 (RISK_OFF_STRESS) is encoded in feedback commitments
+    const persisted = JSON.parse(await readFile(statePath, 'utf8')) as {
+      lastRegimeCode?: number;
+    };
+    assert.equal(persisted.lastRegimeCode, 2);
+
+    const fb = await runSolanaIntelligenceFeedback({
+      mode: 'observation',
+      observations: [{ strategyId: 'llama:daily-reward-vault', realizedApyPct: 19.8, predictedApyPct: 20.0 }],
+      rustBridge: rustParityBridge,
+      stateFilePath: statePath,
+    });
+
+    assert.ok(fb.smartContracts.solanaRecordOutcomeIxDataBase64);
+    const ixBuf = Buffer.from(fb.smartContracts.solanaRecordOutcomeIxDataBase64, 'base64');
+    assert.equal(ixBuf[0], 2, 'Opcode 2 = RecordOutcomeAndEvolve');
+    assert.equal(ixBuf[41], 2, 'Solana RecordOutcomeAndEvolve byte 41 must encode persisted regimeCode=2');
+
+    assert.ok(fb.smartContracts.evmEvolveCalldataHex);
+    assert.ok(fb.smartContracts.evmEvolveCalldataHex.startsWith('0xef3cf66f'));
+    // EVM word 4 (0-indexed word 3 after 4-byte selector = chars 10 + 3*64 .. 10 + 4*64) is uint8 newRegimeCode
+    const evmRegimeWordHex = fb.smartContracts.evmEvolveCalldataHex.slice(10 + 3 * 64, 10 + 4 * 64);
+    assert.equal(
+      parseInt(evmRegimeWordHex, 16),
+      2,
+      'EVM recordOutcomeAndEvolve calldata word 3 must encode persisted regimeCode=2'
+    );
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});

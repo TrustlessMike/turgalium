@@ -431,6 +431,7 @@ interface PersistedObservationRow {
 interface PersistedIntelStateFile {
   version: 1;
   policyState: StrategyPolicyState;
+  lastRegimeCode?: 0 | 1 | 2 | 3;
   lastCalibratedAt: string | null;
   lastSnapshotPredictions: Record<string, PersistedPredictionRecord>;
   observationHistory: PersistedObservationRow[];
@@ -1371,9 +1372,17 @@ async function loadPersistedIntelState(
     const raw = await readFile(stateFilePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<PersistedIntelStateFile>;
     if (parsed && parsed.version === 1 && isValidPolicyState(parsed.policyState)) {
+      const validRegimeCode =
+        parsed.lastRegimeCode === 0 ||
+        parsed.lastRegimeCode === 1 ||
+        parsed.lastRegimeCode === 2 ||
+        parsed.lastRegimeCode === 3
+          ? parsed.lastRegimeCode
+          : undefined;
       const normalized: PersistedIntelStateFile = {
         version: 1,
         policyState: parsed.policyState,
+        lastRegimeCode: validRegimeCode,
         lastCalibratedAt:
           typeof parsed.lastCalibratedAt === 'string' ? parsed.lastCalibratedAt : null,
         lastSnapshotPredictions:
@@ -1417,6 +1426,7 @@ async function savePersistedIntelState(
   const bounded: PersistedIntelStateFile = {
     version: 1,
     policyState: data.policyState,
+    ...(data.lastRegimeCode !== undefined ? { lastRegimeCode: data.lastRegimeCode } : {}),
     lastCalibratedAt: data.lastCalibratedAt,
     lastSnapshotPredictions: Object.fromEntries(predEntries),
     observationHistory: data.observationHistory.slice(-MAX_INTEL_OBSERVATIONS_HISTORY),
@@ -1736,7 +1746,9 @@ function buildCandidatesFromOpportunities(
       apyPct: item.apyPct,
       baseAprPct: item.baseAprPct,
       rewardAprPct: item.rewardAprPct,
-      rewardsAutoCompounded: item.compoundingModel === 'continuous',
+      // opportunities.ts decomposes compounded aprPct = apyToAprPct(apyPct, model) into baseAprPct + rewardAprPct,
+      // so both legs share the candidate's compoundingModel (prevents Rust WASM uncompounded reward APY drift)
+      rewardsAutoCompounded: true,
       venueFeeBps: 0,
       amortizedSlippageBps,
       tvlUsd: item.tvlUsd,
@@ -1897,6 +1909,7 @@ export async function fetchSolanaIntelligence(
   }
   const actualPersistenceMode = await savePersistedIntelState(stateFilePath, {
     ...stateFile,
+    lastRegimeCode: evalRes.regime.regimeCode,
     lastSnapshotPredictions: nextPreds,
   });
 
@@ -2163,9 +2176,11 @@ export async function runSolanaIntelligenceFeedback(
     };
   }
 
+  const persistedRegimeCode = stateFile.lastRegimeCode ?? 0;
   const persistenceMode = await savePersistedIntelState(stateFilePath, {
     version: 1,
     policyState: improved.state,
+    lastRegimeCode: persistedRegimeCode,
     lastCalibratedAt: nowIso,
     lastSnapshotPredictions: updatedPredictions,
     observationHistory: [...stateFile.observationHistory, ...newHistoryRows].slice(
@@ -2178,7 +2193,7 @@ export async function runSolanaIntelligenceFeedback(
     strategyId: leadObs.strategyId,
     predictedApyBps: Math.round(leadObs.predictedApyPct * 100),
     realizedApyBps: Math.round(leadObs.realizedApyPct * 100),
-    regimeCode: 0,
+    regimeCode: persistedRegimeCode,
     weightsArrayBps: improved.state.weightsArrayBps,
     policyHashHex: improved.state.policyHash,
   });
@@ -2186,7 +2201,7 @@ export async function runSolanaIntelligenceFeedback(
     strategyId: leadObs.strategyId,
     predictedApyBps: Math.round(leadObs.predictedApyPct * 100),
     realizedApyBps: Math.round(leadObs.realizedApyPct * 100),
-    regimeCode: 0,
+    regimeCode: persistedRegimeCode,
     weightsArrayBps: improved.state.weightsArrayBps,
     policyHashHex: improved.state.policyHash,
   });
