@@ -847,7 +847,7 @@ test('buildSolanaYieldParkPlan quotes JupSOL via Jupiter Swap API, builds verifi
       assert.ok(seenQuoteUrl.startsWith(JUPITER_SWAP_PRO_BASE));
       assert.equal(seenSwapApiKey, 'test-jup-key');
 
-      // 3. Jupiter Lend jlUSDC live APY & 90/10 split
+      // 3. Jupiter Lend jlUSDC live continuous APR (8.15%) -> compounded APY (8.49%) & 90/10 split
       const jupLendPlan = await buildSolanaYieldParkPlan({
         ownerAddress: SOL_USER_A,
         totalUsdcAmount: 25_000,
@@ -857,8 +857,9 @@ test('buildSolanaYieldParkPlan quotes JupSOL via Jupiter Swap API, builds verifi
       assert.equal(jupLendPlan.split.yieldUsdc, 22_500);
       assert.equal(jupLendPlan.split.liquidReserveUsdc, 2_500);
       assert.equal(jupLendPlan.apy.source, 'live');
-      assert.equal(jupLendPlan.apy.estimatedApyPct, 8.15);
-      assert.equal(jupLendPlan.projections.projectedAnnualYieldUsd, 1833.75);
+      assert.equal(jupLendPlan.apy.estimatedAprPct, 8.15);
+      assert.equal(jupLendPlan.apy.estimatedApyPct, 8.49);
+      assert.equal(jupLendPlan.projections.projectedAnnualYieldUsd, 1910.25); // 22,500 * 8.49%
 
       // 4. Kamino USDC live APY
       const kaminoPlan = await buildSolanaYieldParkPlan({

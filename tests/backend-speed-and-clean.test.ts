@@ -512,7 +512,12 @@ test('HTTP endpoints: POST /api/tx/prepare-batch, POST /api/solana/overview, enh
       durationMs: number;
       balances: { solBalance: number; usdcBalance: number; hasUsdcAta: boolean } | null;
       dust: { dustCount: number } | null;
-      yieldStrategies: Array<{ id: string; estimatedApyPct: number; apySource: string }>;
+      yieldStrategies: Array<{
+        id: string;
+        estimatedAprPct?: number;
+        estimatedApyPct: number;
+        apySource: string;
+      }>;
       rpcUnavailable: boolean;
     };
     assert.equal(ovData.address, VALID_SOL);
@@ -523,7 +528,9 @@ test('HTTP endpoints: POST /api/tx/prepare-batch, POST /api/solana/overview, enh
     assert.equal(ovData.balances?.hasUsdcAta, true);
     assert.equal(ovData.dust?.dustCount, 0);
     assert.equal(ovData.yieldStrategies.length, 3);
-    assert.equal(ovData.yieldStrategies.find((s) => s.id === 'jupiter_lend_usdc')?.estimatedApyPct, 7.85);
+    const jlStrat = ovData.yieldStrategies.find((s) => s.id === 'jupiter_lend_usdc');
+    assert.equal(jlStrat?.estimatedAprPct, 7.85);
+    assert.equal(jlStrat?.estimatedApyPct, 8.17); // continuous APY: (exp(0.0785) - 1) * 100 = 8.17%
 
     const rpcCallsAfterFirst = solanaOverviewRpcCalls;
     // Cached repeat call makes 0 new Solana RPC calls

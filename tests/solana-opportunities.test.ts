@@ -394,9 +394,10 @@ test('fetchSolanaPositionMonitor integrates Marginfi E-Mode accounts, JLP live A
   assert.equal(mfiJlp.protocol, 'Marginfi (Project 0)');
   assert.equal(mfiJlp.usdValue, 10050);
   assert.equal(mfiJlp.debtUsd, 8000);
-  assert.equal(mfiJlp.borrowApyPct, 6.76);
+  assert.equal(mfiJlp.borrowAprPct, 6.76);
+  assert.equal(mfiJlp.borrowApyPct, 6.99); // continuous APY: (exp(0.0676) - 1) * 100 = 6.99%
   assert.equal(mfiJlp.emodeActive, true);
-  assert.equal(mfiJlp.apyPct, 22.83); // 22.81% Jupiter Perps + 0.02% Marginfi supply
+  assert.equal(mfiJlp.apyPct, 22.83); // compounded 22.81% Jupiter Perps + 0.02% Marginfi supply
   assert.equal(mfiJlp.netUsdValue, 2050);
 
   const stOre = res.positions.find((p) => p.mint === STORE_MINT);
@@ -419,7 +420,7 @@ test('fetchSolanaPositionMonitor integrates Marginfi E-Mode accounts, JLP live A
   assert.equal(res.summary.totalUsd, 2821.7);
   // Micro-dust $0.00 JupSOL MUST NOT inflate yieldingPositionsCount (only stORE, corvusSOL, Marginfi JLP = 3)
   assert.equal(res.summary.yieldingPositionsCount, 3);
-  assert.equal(res.summary.annualBorrowCostUsd, 540.8); // 8000 * 6.76%
+  assert.equal(res.summary.annualBorrowCostUsd, 559.2); // 8000 * 6.99% compounded borrow APY
 });
 
 test('fetchSolanaOpportunities ranks SOL/Stable/Other yields, borrow markets, and personalized refinance & risk alerts cleanly', async () => {
@@ -541,8 +542,9 @@ test('fetchSolanaOpportunities ranks SOL/Stable/Other yields, borrow markets, an
       healthFactor: 1.11,
       ltvPct: 84.7,
       debtUsd: 10640,
-      borrowApyPct: 6.76,
-      borrowSummary: '10,640 USDC @ 6.76% APR borrowed',
+      borrowAprPct: 6.76,
+      borrowApyPct: 6.99,
+      borrowSummary: '10,640 USDC @ 6.76% APR (6.99% APY) borrowed',
       netUsdValue: 1922.5,
       emodeActive: true,
       appUrl: 'https://app.0.xyz/',
@@ -595,8 +597,11 @@ test('fetchSolanaOpportunities ranks SOL/Stable/Other yields, borrow markets, an
   assert.equal(res.opportunitiesVersion, SOLANA_OPPORTUNITIES_VERSION);
   assert.equal(res.protocolFeeBps, 0);
   assert.deepEqual(res.degradedSources, []);
-  assert.equal(res.summary.cheapestUsdcBorrowAprPct, 4.6);
-  assert.equal(res.summary.cheapestSolBorrowAprPct, 4.21);
+  // Kamino borrowApy 4.60% -> continuous APR ln(1.046)*100 = 4.50%; borrowApy 4.21% -> APR 4.12%
+  assert.equal(res.summary.cheapestUsdcBorrowAprPct, 4.5);
+  assert.equal(res.summary.cheapestUsdcBorrowApyPct, 4.6);
+  assert.equal(res.summary.cheapestSolBorrowAprPct, 4.12);
+  assert.equal(res.summary.cheapestSolBorrowApyPct, 4.21);
 
   // Outliers (>250% or outlier:true) MUST be filtered out (both DeFiLlama & Kamino supply AND borrowMarkets)
   assert.ok(!res.otherAssetYields.some((p) => p.symbol === 'SCAM-SOL'));
@@ -626,13 +631,13 @@ test('fetchSolanaOpportunities ranks SOL/Stable/Other yields, borrow markets, an
   assert.ok(!highTvlRes.solYields.some((p) => p.source === 'sanctum'));
   assert.ok(highTvlRes.stablecoinYields.every((p) => (p.tvlUsd ?? 0) >= 100_000_000));
 
-  // Personalized insights: tight-HF risk alert + JLP/USDC borrow refinance (6.76% -> 4.60%) + idle SOL upgrade
+  // Personalized insights: tight-HF risk alert + JLP/USDC borrow refinance (6.99% APY -> 4.60% APY) + idle SOL upgrade
   assert.ok(res.personalizedInsights.some((i) => i.kind === 'risk_alert' && i.assetSymbol === 'JLP'));
   const refi = res.personalizedInsights.find((i) => i.kind === 'borrow_refinance');
   assert.ok(refi);
   assert.equal(refi.targetProtocol, 'Kamino Lend (JLP Market)');
-  assert.equal(refi.rateDeltaPct, 2.16);
-  assert.equal(refi.estimatedAnnualBenefitUsd, 229.82);
+  assert.equal(refi.rateDeltaPct, 2.39); // 6.99% - 4.60% compounded borrow APY spread
+  assert.equal(refi.estimatedAnnualBenefitUsd, 254.3); // 10640 * 2.39%
 
   const solUp = res.personalizedInsights.find((i) => i.kind === 'yield_upgrade' && i.assetSymbol === 'SOL');
   assert.ok(solUp);
