@@ -337,6 +337,7 @@ def make_solana_positions_payload(address=SOL_PUBKEY, degraded=False):
             "totalPositionsCount": 4,
             "yieldingPositionsCount": 2,
             "weightedAvgApyPct": 7.49,
+            "weightedAvgAprPct": 7.21,
             "projectedDailyYieldUsd": 0.39,
             "projectedMonthlyYieldUsd": 11.99,
             "projectedAnnualYieldUsd": 143.84,
@@ -363,6 +364,9 @@ def make_solana_positions_payload(address=SOL_PUBKEY, degraded=False):
                 "solExchangeRate": 1.09,
                 "solValue": 9.265,
                 "apyPct": 7.12,
+                "aprPct": 6.88,
+                "compoundingModel": "epoch",
+                "compoundingPeriodsPerYear": 146,
                 "apySource": "sanctum",
                 "projectedDailyYieldUsd": 0.27,
                 "projectedMonthlyYieldUsd": 8.07,
@@ -399,6 +403,9 @@ def make_solana_positions_payload(address=SOL_PUBKEY, degraded=False):
                 "solExchangeRate": None,
                 "solValue": None,
                 "apyPct": 8.40,
+                "aprPct": 8.07,
+                "compoundingModel": "continuous",
+                "compoundingPeriodsPerYear": 0,
                 "apySource": "jupiter",
                 "projectedDailyYieldUsd": 0.13,
                 "projectedMonthlyYieldUsd": 3.92,
@@ -538,6 +545,504 @@ def make_sol_positions_route(hits=None, degraded_flag=None):
             status=200,
             content_type="application/json",
             body=json.dumps(make_solana_positions_payload(addr, degraded=is_deg)),
+        )
+
+    return _route
+
+
+def make_solana_opportunities_payload(address=SOL_PUBKEY):
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    return {
+        "opportunitiesVersion": "turgalium-solana-opportunities-v1",
+        "address": address,
+        "protocolFeeBps": 0,
+        "fetchedAt": now_iso,
+        "durationMs": 24,
+        "cacheHit": False,
+        "degradedSources": [],
+        "summary": {
+            "bestSolApyPct": 7.42,
+            "bestStableApyPct": 8.65,
+            "bestOtherApyPct": 22.83,
+            "cheapestUsdcBorrowAprPct": 6.75,
+            "cheapestUsdcBorrowApyPct": 6.98,
+            "cheapestSolBorrowAprPct": 4.82,
+            "cheapestSolBorrowApyPct": 4.94,
+            "totalAnnualUpgradeUsd": 88.40,
+            "insightsCount": 1,
+            "totalPoolsAnalyzed": 142,
+        },
+        "personalizedInsights": [
+            {
+                "id": "ins-usdc-idle",
+                "kind": "yield_upgrade",
+                "severity": "opportunity",
+                "assetSymbol": "USDC",
+                "title": "Deploy $420.50 idle USDC",
+                "detail": "Move idle USDC into Jupiter Lend at 8.65% APY (8.29% APR).",
+                "currentProtocol": "Solana SPL",
+                "currentRatePct": 0,
+                "targetProtocol": "Jupiter Lend",
+                "targetRatePct": 8.65,
+                "rateDeltaPct": 8.65,
+                "positionUsd": 420.5,
+                "estimatedAnnualBenefitUsd": 36.37,
+                "appUrl": "https://jup.ag/lend/earn",
+                "inAppStrategyId": "jupiter_lend_usdc",
+            }
+        ],
+        "solYields": [
+            {
+                "id": "opp-jupsol",
+                "bucket": "sol",
+                "protocol": "Jupiter Staked SOL",
+                "protocolSlug": "jupiter-staked-sol",
+                "symbol": "JupSOL",
+                "poolMeta": "Sanctum LST",
+                "apyPct": 7.42,
+                "aprPct": 7.16,
+                "baseAprPct": 7.16,
+                "rewardAprPct": 0,
+                "apyBasePct": 7.42,
+                "apyRewardPct": 0,
+                "netEffectiveApyPct": 7.39,
+                "compoundingModel": "epoch",
+                "compoundingPeriodsPerYear": 146,
+                "tvlUsd": 685000000,
+                "ilRisk": False,
+                "stablecoin": False,
+                "riskTier": "low",
+                "source": "sanctum",
+                "appUrl": "https://jup.ag/swap/SOL-JupSOL",
+                "inAppStrategyId": "jupsol",
+                "oneClickExecutable": True,
+            }
+        ],
+        "stablecoinYields": [
+            {
+                "id": "opp-jlusdc",
+                "bucket": "stablecoin",
+                "protocol": "Jupiter Lend",
+                "protocolSlug": "jupiter-lend",
+                "symbol": "jlUSDC",
+                "poolMeta": "Earn Vault",
+                "apyPct": 8.65,
+                "aprPct": 8.29,
+                "baseAprPct": 6.19,
+                "rewardAprPct": 2.10,
+                "apyBasePct": 6.38,
+                "apyRewardPct": 2.27,
+                "netEffectiveApyPct": 8.65,
+                "compoundingModel": "continuous",
+                "compoundingPeriodsPerYear": 0,
+                "tvlUsd": 312000000,
+                "ilRisk": False,
+                "stablecoin": True,
+                "riskTier": "low",
+                "source": "jupiter_lend",
+                "appUrl": "https://jup.ag/lend/earn",
+                "inAppStrategyId": "jupiter_lend_usdc",
+                "oneClickExecutable": False,
+            }
+        ],
+        "otherAssetYields": [
+            {
+                "id": "opp-jlp",
+                "bucket": "other",
+                "protocol": "Jupiter Perps",
+                "protocolSlug": "jupiter-perpetual-exchange",
+                "symbol": "JLP",
+                "poolMeta": "Perps Index LP",
+                "apyPct": 22.83,
+                "aprPct": 20.61,
+                "baseAprPct": 20.61,
+                "rewardAprPct": 0,
+                "apyBasePct": 22.83,
+                "apyRewardPct": 0,
+                "netEffectiveApyPct": 22.68,
+                "compoundingModel": "weekly",
+                "compoundingPeriodsPerYear": 52,
+                "tvlUsd": 1420000000,
+                "ilRisk": False,
+                "stablecoin": False,
+                "riskTier": "moderate",
+                "source": "jupiter_perps",
+                "appUrl": "https://jup.ag/perps-earn",
+                "inAppStrategyId": "jlp",
+                "oneClickExecutable": True,
+            }
+        ],
+        "borrowMarkets": [
+            {
+                "id": "borrow-kamino-usdc",
+                "protocol": "Kamino Lend",
+                "market": "Main Market",
+                "assetSymbol": "USDC",
+                "assetMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                "borrowAprPct": 6.75,
+                "borrowApyPct": 6.98,
+                "supplyApyPct": 5.34,
+                "supplyAprPct": 5.20,
+                "compoundingModel": "continuous",
+                "compoundingPeriodsPerYear": 0,
+                "utilizationPct": 81.2,
+                "tvlUsd": 495000000,
+                "appUrl": "https://app.kamino.finance/lending",
+            }
+        ],
+    }
+
+
+def make_sol_opportunities_route(hits=None):
+    def _route(route):
+        if hits is not None:
+            hits.append(route.request.url)
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(make_solana_opportunities_payload(SOL_PUBKEY)),
+        )
+
+    return _route
+
+
+def make_solana_intelligence_payload(address=SOL_PUBKEY, calibrated=False, xss=False):
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    epoch = 5 if calibrated else 4
+    mae_bps = 36 if calibrated else 42
+    acc_pct = 89.2 if calibrated else 86.4
+    policy_hash = (
+        "0x9b4e1d7fa03c62815d4e9b2f8a1c3e5d7b9a0c2e4f6a8b0d1e2f3a4b5c6d7e8f"
+        if calibrated
+        else "0x7a3f9c2e1b4d8a60f5c3e2d1a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2c91e"
+    )
+    weights = (
+        {
+            "netApy": 2550,
+            "tvlDepth": 1500,
+            "rateStability": 1450,
+            "ilPenalty": 1150,
+            "utilizationPenalty": 850,
+            "oneClickBonus": 800,
+            "rewardDecayDiscount": 550,
+            "regimeFit": 1150,
+        }
+        if calibrated
+        else {
+            "netApy": 2400,
+            "tvlDepth": 1500,
+            "rateStability": 1400,
+            "ilPenalty": 1200,
+            "utilizationPenalty": 900,
+            "oneClickBonus": 800,
+            "rewardDecayDiscount": 600,
+            "regimeFit": 1200,
+        }
+    )
+    rationale = (
+        '<img src=x onerror="window.__xssIntel=true">Elevated SOL realized vol favors fee-generating index LP and blue-chip LSTs.'
+        if xss
+        else "Elevated SOL realized vol (58.6%) and 79.4% lending utilization favor fee-bearing JLP and liquid blue-chip LSTs."
+    )
+    return {
+        "intelligenceVersion": "turgalium-solana-intelligence-v1",
+        "protocolFeeBps": 0,
+        "address": address,
+        "fetchedAt": now_iso,
+        "durationMs": 31,
+        "cacheHit": False,
+        "degradedSources": (
+            ['kamino_telemetry<script>window.__xssIntel=true</script>'] if xss else []
+        ),
+        "marketConditions": {
+            "solPriceUsd": 160.0,
+            "solChange24hPct": -4.2,
+            "solRealizedVolPct": 58.6,
+            "usdcBorrowAprPct": 6.75,
+            "usdcBorrowApyPct": 6.98,
+            "solBorrowAprPct": 4.82,
+            "solBorrowApyPct": 4.94,
+            "jlpAprPct": 20.61,
+            "jlpApyPct": 22.83,
+            "avgLendingUtilizationPct": 79.4,
+            "topStableApyPct": 8.65,
+            "topSolLstApyPct": 7.42,
+            "sources": ["defillama", "kamino", "jupiter_perps", "sanctum"],
+        },
+        "regime": {
+            "code": "HIGH_VOL_CHOP",
+            "regimeCode": 0,
+            "label": "High-Vol Chop",
+            "confidencePct": 84,
+            "rationale": rationale,
+            "regimeScores": {
+                "HIGH_VOL_CHOP": 84,
+                "TRENDING_BULL": 32,
+                "RISK_OFF_STRESS": 41,
+                "LOW_VOL_COMPRESS": 19,
+            },
+        },
+        "engine": {
+            "runtime": "rust-wasm",
+            "engineVersion": "0.1.0",
+            "wasmSha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "wasmBytes": 84210,
+            "policyEpoch": epoch,
+            "observationsCount": 32 if calibrated else 28,
+            "maeBps": mae_bps,
+            "rmseBps": 52 if calibrated else 58,
+            "directionalAccuracyPct": acc_pct,
+            "lastWeightDeltaBps": 150 if calibrated else 35,
+            "policyHash": policy_hash,
+            "weightsBps": weights,
+            "persistenceMode": "file",
+            "lastCalibratedAt": now_iso,
+        },
+        "smartContracts": {
+            "deployed": False,
+            "statusLabel": "On-Chain Ready · Verified",
+            "protocolFeeBps": 0,
+            "solana": {
+                "deployed": False,
+                "programId": "Tg1ntEL111111111111111111111111111111111111",
+                "intelStatePda": "8pdaState11111111111111111111111111111111111",
+                "topStrategyRecordPda": "7pdaJlp1111111111111111111111111111111111111",
+                "guardIxReady": True,
+                "guardIxDataBase64": "AwAAAAAAAA==",
+                "recordOutcomeIxDataBase64": "AgAAAAAAAA==",
+            },
+            "evm": {
+                "deployed": False,
+                "contractName": "TurgaliumStrategyOracle",
+                "evolveCalldataHex": "0x12345678",
+            },
+        },
+        "walletContext": {
+            "address": address,
+            "solBalance": 3.125,
+            "usdcBalance": 420.50,
+            "totalUsd": 2840.50,
+            "totalDebtUsd": 1200.0,
+            "netAnnualYieldUsd": 143.84,
+            "maxIdleSol": 3.105,
+            "maxIdleUsdc": 420.50,
+        },
+        "personalizedAlerts": [
+            {
+                "id": "alert-tight-margin",
+                "kind": "risk_alert",
+                "severity": "warning",
+                "assetSymbol": "SOL",
+                "title": "Tight Marginfi Health Factor (HF 1.38)",
+                "detail": "Debt $1,200 USDC @ 6.75% APR (6.98% APY) — add collateral or reduce borrow.",
+                "currentProtocol": "Marginfi",
+                "currentRatePct": 6.98,
+                "targetProtocol": "Kamino Lend",
+                "targetRatePct": 6.40,
+                "rateDeltaPct": -0.58,
+                "positionUsd": 1200.0,
+                "estimatedAnnualBenefitUsd": 6.96,
+                "appUrl": "javascript:window.__xssIntel=true" if xss else "https://app.marginfi.com",
+                "inAppStrategyId": None,
+            },
+            {
+                "id": "alert-idle-usdc",
+                "kind": "yield_upgrade",
+                "severity": "opportunity",
+                "assetSymbol": "USDC",
+                "title": "Deploy $420.50 Idle USDC to #1 Regime Strategy",
+                "detail": "JLP leads High-Vol Chop at 22.83% APY (20.61% APR) with 1-click Jupiter V0 execution.",
+                "currentProtocol": "Solana SPL",
+                "currentRatePct": 0,
+                "targetProtocol": "Jupiter Perps",
+                "targetRatePct": 22.83,
+                "rateDeltaPct": 22.83,
+                "positionUsd": 420.50,
+                "estimatedAnnualBenefitUsd": 96.0,
+                "appUrl": "https://jup.ag/perps-earn",
+                "inAppStrategyId": "jlp",
+            },
+        ],
+        "rankedStrategies": [
+            {
+                "rank": 1,
+                "score": 94,
+                "id": "strat-jlp",
+                "strategyId": "jlp",
+                "executionMode": "jupiter_swap_v0",
+                "oneClickExecutable": True,
+                "protocol": '<script>window.__xssIntel=true</script>Jupiter Perps' if xss else "Jupiter Perps",
+                "protocolSlug": "jupiter-perpetual-exchange",
+                "symbol": 'JLP<img src=x onerror="window.__xssIntel=true">' if xss else "JLP",
+                "poolMeta": "Perps Index LP",
+                "bucket": "other",
+                "category": "perps_lp",
+                "aprPct": 20.61,
+                "apyPct": 22.83,
+                "baseAprPct": 20.61,
+                "rewardAprPct": 0.0,
+                "apyBasePct": 22.83,
+                "apyRewardPct": 0.0,
+                "netEffectiveApyPct": 22.68,
+                "compoundingModel": "weekly",
+                "compoundingPeriodsPerYear": 52,
+                "tvlUsd": 1420000000,
+                "ilRisk": False,
+                "stablecoin": False,
+                "riskTier": "moderate",
+                "regimeFitLabel": "STRONG_FIT",
+                "source": "jupiter_perps",
+                "appUrl": "https://jup.ag/perps-earn",
+                "outputMint": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+                "supportedSourceAssets": ["USDC", "SOL"],
+                "protocolFeeBps": 0,
+                "smartContractGuard": {
+                    "ready": True,
+                    "strategyRecordPda": "7pdaJlp1111111111111111111111111111111111111",
+                    "maxStalenessSlots": 150,
+                    "minApyBps": 1000,
+                    "maxRiskTier": 2,
+                },
+                "factorScores": weights,
+            },
+            {
+                "rank": 2,
+                "score": 91,
+                "id": "strat-jupsol",
+                "strategyId": "jupsol",
+                "executionMode": "jupiter_swap_v0",
+                "oneClickExecutable": True,
+                "protocol": "Jupiter / Sanctum",
+                "protocolSlug": "jupiter-staked-sol",
+                "symbol": "JupSOL",
+                "poolMeta": "Liquid Staked SOL",
+                "bucket": "sol",
+                "category": "sol_lst",
+                "aprPct": 7.16,
+                "apyPct": 7.42,
+                "baseAprPct": 7.16,
+                "rewardAprPct": 0.0,
+                "apyBasePct": 7.42,
+                "apyRewardPct": 0.0,
+                "netEffectiveApyPct": 7.39,
+                "compoundingModel": "epoch",
+                "compoundingPeriodsPerYear": 146,
+                "tvlUsd": 685000000,
+                "ilRisk": False,
+                "stablecoin": False,
+                "riskTier": "low",
+                "regimeFitLabel": "FAVORABLE",
+                "source": "sanctum",
+                "appUrl": "https://jup.ag/swap/SOL-JupSOL",
+                "outputMint": "jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v",
+                "supportedSourceAssets": ["USDC", "SOL"],
+                "protocolFeeBps": 0,
+                "smartContractGuard": {
+                    "ready": True,
+                    "strategyRecordPda": "7pdaJup1111111111111111111111111111111111111",
+                    "maxStalenessSlots": 150,
+                    "minApyBps": 500,
+                    "maxRiskTier": 1,
+                },
+                "factorScores": weights,
+            },
+            {
+                "rank": 3,
+                "score": 87,
+                "id": "strat-jlusdc",
+                "strategyId": "jupiter_lend_usdc",
+                "executionMode": "vault_deposit_preview",
+                "oneClickExecutable": False,
+                "protocol": "Jupiter Lend",
+                "protocolSlug": "jupiter-lend",
+                "symbol": "jlUSDC",
+                "poolMeta": "USDC Earn Vault",
+                "bucket": "stablecoin",
+                "category": "stable_lending",
+                "aprPct": 8.29,
+                "apyPct": 8.65,
+                "baseAprPct": 6.19,
+                "rewardAprPct": 2.10,
+                "apyBasePct": 6.38,
+                "apyRewardPct": 2.27,
+                "netEffectiveApyPct": 8.65,
+                "compoundingModel": "continuous",
+                "compoundingPeriodsPerYear": 0,
+                "tvlUsd": 312000000,
+                "ilRisk": False,
+                "stablecoin": True,
+                "riskTier": "low",
+                "regimeFitLabel": "DEFENSIVE",
+                "source": "jupiter_lend",
+                "appUrl": "https://evil.example.com/phish" if xss else "https://jup.ag/lend/earn",
+                "outputMint": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D",
+                "supportedSourceAssets": ["USDC"],
+                "protocolFeeBps": 0,
+                "smartContractGuard": {
+                    "ready": True,
+                    "strategyRecordPda": "7pdaJlU1111111111111111111111111111111111111",
+                    "maxStalenessSlots": 150,
+                    "minApyBps": 400,
+                    "maxRiskTier": 1,
+                },
+                "factorScores": weights,
+            },
+            {
+                "rank": 4,
+                "score": 79,
+                "id": "strat-kamino-usdc",
+                "strategyId": None,
+                "executionMode": "external_only",
+                "oneClickExecutable": False,
+                "protocol": "Kamino Lend",
+                "protocolSlug": "kamino-lend",
+                "symbol": "USDC Main",
+                "poolMeta": "Main Lending Market",
+                "bucket": "stablecoin",
+                "category": "stable_lending",
+                "aprPct": 7.62,
+                "apyPct": 7.92,
+                "baseAprPct": 5.82,
+                "rewardAprPct": 1.80,
+                "apyBasePct": 6.00,
+                "apyRewardPct": 1.92,
+                "netEffectiveApyPct": 7.92,
+                "compoundingModel": "continuous",
+                "compoundingPeriodsPerYear": 0,
+                "tvlUsd": 495000000,
+                "ilRisk": False,
+                "stablecoin": True,
+                "riskTier": "low",
+                "regimeFitLabel": "DEFENSIVE",
+                "source": "kamino",
+                "appUrl": "javascript:window.__xssIntel=true" if xss else "https://app.kamino.finance/lending",
+                "outputMint": None,
+                "supportedSourceAssets": ["USDC"],
+                "protocolFeeBps": 0,
+                "smartContractGuard": {
+                    "ready": False,
+                    "strategyRecordPda": None,
+                    "maxStalenessSlots": 150,
+                    "minApyBps": 400,
+                    "maxRiskTier": 1,
+                },
+                "factorScores": weights,
+            },
+        ],
+        "rejectedCount": 2,
+    }
+
+
+def make_sol_intelligence_route(hits=None, calibrated_flag=None, xss_flag=None):
+    def _route(route):
+        if hits is not None:
+            hits.append(route.request.url)
+        cal = bool(calibrated_flag["active"]) if calibrated_flag is not None else False
+        is_xss = bool(xss_flag["active"]) if xss_flag is not None else False
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps(make_solana_intelligence_payload(SOL_PUBKEY, calibrated=cal, xss=is_xss)),
         )
 
     return _route
@@ -850,6 +1355,8 @@ def main():
             route_hydrate_deterministic = make_hydrate_route(build_deterministic_scan)
             route_sol_overview = make_sol_overview_route()
             route_sol_positions = make_sol_positions_route()
+            route_sol_opportunities = make_sol_opportunities_route()
+            route_sol_intelligence = make_sol_intelligence_route()
 
             def route_proof_deterministic(route):
                 body = route.request.post_data_json or {}
@@ -946,6 +1453,8 @@ def main():
             pgD.route("**/api/tx/simulate-proof", route_proof_deterministic)
             pgD.route("**/api/solana/overview", route_sol_overview)
             pgD.route("**/api/solana/positions*", route_sol_positions)
+            pgD.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgD.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgD.route("**/api/solana/balance*", route_sol_balance)
             pgD.route("**/api/tx/prepare-chain-batch", route_prepare_base_eip5792)
 
@@ -1546,6 +2055,8 @@ def main():
             pgS.route("**/api/tx/status", route_status_reverted)
             pgS.route("**/api/solana/overview", route_sol_overview)
             pgS.route("**/api/solana/positions*", route_sol_positions)
+            pgS.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgS.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgS.route("**/api/solana/balance*", route_sol_balance)
 
             pgS.goto(BASE, wait_until="networkidle")
@@ -1842,6 +2353,8 @@ def main():
             pgL.route("**/api/tx/status", route_tx_status_ok)
             pgL.route("**/api/solana/overview", route_sol_overview)
             pgL.route("**/api/solana/positions*", route_sol_positions)
+            pgL.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgL.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgL.route("**/api/solana/balance*", route_sol_balance)
             pgL.goto(BASE, wait_until="networkidle")
             pgL.click("#siteConnectBtn")
@@ -2048,6 +2561,8 @@ def main():
             pgX.route("**/api/tx/status", route_tx_status_ok)
             pgX.route("**/api/solana/overview", route_sol_overview)
             pgX.route("**/api/solana/positions*", route_sol_positions)
+            pgX.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgX.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgX.route("**/api/solana/balance*", route_sol_balance)
             pgX.goto(BASE, wait_until="networkidle")
             pgX.click("#siteConnectBtn")
@@ -2115,6 +2630,8 @@ def main():
             pgT.route("**/api/scan", route_scan_deterministic)
             pgT.route("**/api/solana/overview", route_sol_overview)
             pgT.route("**/api/solana/positions*", route_sol_positions)
+            pgT.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgT.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgT.route("**/api/solana/balance*", route_sol_balance)
             pgT.goto(BASE, wait_until="networkidle")
             pgT.wait_for_timeout(300)
@@ -2176,6 +2693,8 @@ def main():
             pgM.route("**/api/scan", route_scan_deterministic)
             pgM.route("**/api/solana/overview", route_sol_overview)
             pgM.route("**/api/solana/positions*", route_sol_positions)
+            pgM.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgM.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgM.route("**/api/solana/balance*", route_sol_balance)
             pgM.goto(BASE, wait_until="networkidle")
             pgM.wait_for_timeout(350)
@@ -2432,6 +2951,8 @@ def main():
             pgE.route("**/api/scan", route_export_scan)
             pgE.route("**/api/solana/overview", route_sol_overview)
             pgE.route("**/api/solana/positions*", route_sol_positions)
+            pgE.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgE.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgE.route("**/api/solana/balance*", route_sol_balance)
             pgE.route("**/api/tx/prepare-chain-batch", route_prepare_base_eip5792)
 
@@ -2656,6 +3177,8 @@ def main():
             pgP.route("**/api/scan", route_scan_deterministic)
             pgP.route("**/api/solana/overview", make_sol_overview_route(hits=sol_overview_hits_p))
             pgP.route("**/api/solana/positions*", route_sol_positions)
+            pgP.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgP.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgP.route("**/api/solana/balance*", route_sol_balance)
 
             # Real valid serialized Solana v0 VersionedTransactions for SOL_PUBKEY (verified client-side pre-sign!)
@@ -3427,6 +3950,8 @@ def main():
             pgW9.route("**/api/scan", route_w9_scan)
             pgW9.route("**/api/solana/overview", route_sol_overview)
             pgW9.route("**/api/solana/positions*", route_sol_positions)
+            pgW9.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgW9.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgW9.route("**/api/solana/balance*", route_sol_balance)
             pgW9.route("**/api/solana/rent-scan", route_w9_rent_scan)
 
@@ -3681,6 +4206,8 @@ def main():
             pgMon.route("**/api/scan", route_scan_deterministic)
             pgMon.route("**/api/solana/overview", route_sol_overview)
             pgMon.route("**/api/solana/positions*", make_sol_positions_route(hits=mon_pos_hits, degraded_flag=mon_degraded_flag))
+            pgMon.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgMon.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgMon.route("**/api/solana/balance*", route_sol_balance)
             pgMon.route("**/api/solana/rent-scan", route_rent_scan_mock)
             pgMon.route("**/api/solana/yield-park", route_yield_park_mock)
@@ -3900,6 +4427,444 @@ def main():
                 },
             }
             ctxMon.close()
+
+            # ------------------------------------------------------------------
+            # 10. 1-CLICK STRATEGY INTELLIGENCE, DUAL APY+APR, RUST WASM &
+            #     SMART-CONTRACT TELEMETRY, LIVE CALIBRATE, 1-CLICK EXECUTE,
+            #     XSS SAFETY & 0px OVERFLOW (1440px / 900px / 390px)
+            # ------------------------------------------------------------------
+            ctxIntel = browser.new_context(viewport={"width": 1440, "height": 900})
+            pgIntel = ctxIntel.new_page()
+            errsIntel = []
+            badHttpIntel = []
+            intel_calibrated = {"active": False}
+            intel_xss = {"active": False}
+            intel_feedback_hits = []
+            intel_exec_hits = []
+            pgIntel.on("pageerror", lambda e: errsIntel.append(f"pageerror: {e}"))
+            pgIntel.on("console", lambda m: errsIntel.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+            pgIntel.on(
+                "response",
+                lambda r: badHttpIntel.append(f"{r.status} {r.request.method} {r.url}")
+                if r.status >= 400 and "/api/solana/balance" not in r.url
+                else None,
+            )
+
+            pgIntel.add_init_script(f"""
+              window.__xssIntel = false;
+              window.__solSignIntel = [];
+              window.ethereum = {{
+                isMetaMask: true,
+                on() {{}},
+                removeListener() {{}},
+                async request({{ method }}) {{
+                  if (method === 'eth_requestAccounts' || method === 'eth_accounts') return ['{VITALIK}'];
+                  if (method === 'eth_chainId') return '0x1';
+                  return null;
+                }},
+              }};
+              window.phantom = {{
+                solana: {{
+                  isPhantom: true,
+                  isConnected: true,
+                  publicKey: {{ toString: () => '{SOL_PUBKEY}' }},
+                  on() {{}},
+                  removeListener() {{}},
+                  async connect() {{ return {{ publicKey: {{ toString: () => '{SOL_PUBKEY}' }} }}; }},
+                  async disconnect() {{}},
+                  async signAndSendTransaction(tx) {{
+                    window.__solSignIntel.push({{ ok: true }});
+                    return {{ signature: '5xIntelSig9kM2p4qR7sT1vW3xY6zA8bC2dE4fG7hJ9kL' }};
+                  }},
+                }},
+              }};
+            """)
+
+            def route_intel_positions(route):
+                payload = make_solana_positions_payload(SOL_PUBKEY, degraded=False)
+                # Include a Marginfi leveraged lending position with exact APY/APR + Borrow APR/APY
+                payload["positions"].insert(0, {
+                    "id": "pos-marginfi-sol",
+                    "mint": "So11111111111111111111111111111111111111112",
+                    "tokenAccount": None,
+                    "programKind": "protocol",
+                    "symbol": "SOL (Marginfi)",
+                    "name": "Marginfi Collateral",
+                    "protocol": "Marginfi",
+                    "protocolId": "marginfi",
+                    "logoKey": "solana",
+                    "category": "lending",
+                    "categoryLabel": "Lending",
+                    "balanceUi": 15.0,
+                    "balanceRaw": "15000000000",
+                    "decimals": 9,
+                    "priceUsd": 160.0,
+                    "priceSource": "jupiter",
+                    "usdValue": 2400.0,
+                    "solExchangeRate": 1.0,
+                    "solValue": 15.0,
+                    "apyPct": 6.15,
+                    "aprPct": 5.97,
+                    "compoundingModel": "continuous",
+                    "compoundingPeriodsPerYear": 0,
+                    "apySource": "marginfi",
+                    "projectedDailyYieldUsd": 0.40,
+                    "projectedMonthlyYieldUsd": 12.30,
+                    "projectedAnnualYieldUsd": 147.60,
+                    "isDust": False,
+                    "isProtected": True,
+                    "frozen": False,
+                    "riskTier": "moderate",
+                    "healthStatus": "caution",
+                    "healthFactor": 1.38,
+                    "ltvPct": 50.0,
+                    "debtUsd": 1200.0,
+                    "borrowAprPct": 6.75,
+                    "borrowApyPct": 6.98,
+                    "netUsdValue": 1200.0,
+                    "emodeActive": False,
+                    "appUrl": "https://app.marginfi.com",
+                    "suggestedAction": {"type": "view_protocol", "label": "Marginfi", "appUrl": "https://app.marginfi.com"},
+                })
+                route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
+
+            def route_intel_feedback(route):
+                body = route.request.post_data_json or {}
+                intel_feedback_hits.append(body)
+                intel_calibrated["active"] = True
+                now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                cal_payload = make_solana_intelligence_payload(SOL_PUBKEY, calibrated=True, xss=False)
+                eng = cal_payload["engine"]
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "ok": True,
+                        "protocolFeeBps": 0,
+                        "mode": body.get("mode", "live_recalibrate"),
+                        "engineRuntime": eng["runtime"],
+                        "persistenceMode": eng["persistenceMode"],
+                        "previousEpoch": 4,
+                        "policyEpoch": eng["policyEpoch"],
+                        "policyHash": eng["policyHash"],
+                        "observationsCount": eng["observationsCount"],
+                        "acceptedObservations": 4,
+                        "rejectedObservations": 0,
+                        "batchMaeBps": 34,
+                        "batchRmseBps": 49,
+                        "batchDirectionalAccuracyPct": 91.0,
+                        "maeBps": eng["maeBps"],
+                        "rmseBps": eng["rmseBps"],
+                        "directionalAccuracyPct": eng["directionalAccuracyPct"],
+                        "lastWeightDeltaBps": eng["lastWeightDeltaBps"],
+                        "weightsBps": eng["weightsBps"],
+                        "smartContracts": {
+                            "deployed": False,
+                            "solanaRecordOutcomeIxDataBase64": "AgAAAAAAAA==",
+                            "evmEvolveCalldataHex": "0x12345678",
+                        },
+                        "calibratedAt": now_iso,
+                    }),
+                )
+
+            def route_intel_execute(route):
+                body = route.request.post_data_json or {}
+                intel_exec_hits.append(body)
+                amt = float(body.get("amountUi", 100))
+                src = str(body.get("sourceAsset", "USDC"))
+                sid = str(body.get("strategyId", "jlp"))
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "executeVersion": "turgalium-solana-strategy-execute-v1",
+                        "protocolFeeBps": 0,
+                        "ownerAddress": body.get("ownerAddress", SOL_PUBKEY),
+                        "strategyId": sid,
+                        "executionMode": "jupiter_swap_v0",
+                        "oneClickExecutable": True,
+                        "sourceAsset": src,
+                        "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                        "outputMint": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+                        "amountUi": amt,
+                        "amountRaw": str(int(round(amt * 1_000_000))),
+                        "strategy": {
+                            "id": sid,
+                            "name": "Jupiter Perps LP (JLP)",
+                            "protocol": "Jupiter Perps",
+                            "symbol": "JLP",
+                            "riskTier": "moderate",
+                            "preservesUsdPeg": False,
+                            "appUrl": "https://jup.ag/perps-earn",
+                        },
+                        "rates": {
+                            "aprPct": 20.61,
+                            "apyPct": 22.83,
+                            "compoundingModel": "weekly",
+                            "compoundingPeriodsPerYear": 52,
+                            "source": "jupiter_perps",
+                        },
+                        "projections": {
+                            "projectedAnnualYieldUsd": round(amt * 0.2268, 2),
+                            "projectedMonthlyYieldUsd": round(amt * 0.2268 / 12.0, 2),
+                            "projectedDailyYieldUsd": round(amt * 0.2268 / 365.0, 4),
+                        },
+                        "quote": {
+                            "inputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                            "outputMint": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+                            "inAmountRaw": str(int(round(amt * 1_000_000))),
+                            "outAmountRaw": "68500000",
+                            "otherAmountThresholdRaw": "68150000",
+                            "estimatedOutputUi": 68.5,
+                            "minOutputUi": 68.15,
+                            "slippageBps": 50,
+                            "priceImpactPct": 0.018,
+                            "routeLabels": ["Jupiter Perps", "Orca"],
+                        },
+                        "transactionBase64": valid_yield_tx_b64,
+                        "transaction": {
+                            "version": 0,
+                            "feePayer": body.get("ownerAddress", SOL_PUBKEY),
+                            "lastValidBlockHeight": 320000000,
+                            "prioritizationFeeLamports": 5000,
+                            "serializedByteLength": 64,
+                            "swapTransactionBase64": valid_yield_tx_b64,
+                        },
+                        "smartContractGuard": {
+                            "deployed": False,
+                            "programId": "Tg1ntEL111111111111111111111111111111111111",
+                            "strategyRecordPda": "7pdaJlp1111111111111111111111111111111111111",
+                            "guardIxDataBase64": "AwAAAAAAAA==",
+                            "attachedOnChain": False,
+                        },
+                        "warnings": [],
+                    }),
+                )
+
+            pgIntel.route("**/api/workspace/hydrate", route_hydrate_deterministic)
+            pgIntel.route("**/api/scan", route_scan_deterministic)
+            pgIntel.route("**/api/solana/overview", route_sol_overview)
+            pgIntel.route("**/api/solana/positions*", route_intel_positions)
+            pgIntel.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgIntel.route("**/api/solana/intelligence*", make_sol_intelligence_route(calibrated_flag=intel_calibrated, xss_flag=intel_xss))
+            # Register specific /feedback route AFTER wildcard /intelligence* so LIFO matches it first
+            pgIntel.route("**/api/solana/intelligence/feedback", route_intel_feedback)
+            pgIntel.route("**/api/solana/strategy-execute", route_intel_execute)
+            pgIntel.route("**/api/solana/balance*", route_sol_balance)
+
+            pgIntel.goto(BASE, wait_until="networkidle")
+            pgIntel.click("#heroConnectBtn")
+            pgIntel.wait_for_selector("[data-pick-evm]")
+            pgIntel.click("[data-pick-evm]")
+            pgIntel.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
+
+            pgIntel.click("#connectSolBtn")
+            pgIntel.wait_for_selector("[data-pick-sol]")
+            pgIntel.click("[data-pick-sol]")
+            pgIntel.wait_for_selector("#walletModalBackdrop", state="hidden")
+            pgIntel.wait_for_selector("#solMonitorPositionList .sol-mon-row", timeout=10000)
+            pgIntel.wait_for_function(
+                "() => (document.getElementById('solMonitorIntelTabBadge')?.textContent || '').includes('High-Vol Chop')",
+                timeout=8000,
+            )
+
+            # 10A. Verify Live Positions shows dual APY+APR & Debt APR (APY), plus 3-tab switcher
+            live_dual = pgIntel.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              return {
+                tabCount: mon.querySelectorAll('.sol-mon-tab-btn').length,
+                intelBadge: document.getElementById('solMonitorIntelTabBadge')?.textContent?.trim() || '',
+                text: mon.innerText,
+              };
+            }""")
+            assert live_dual["tabCount"] == 3, live_dual
+            assert live_dual["intelBadge"] == "High-Vol Chop", live_dual
+            assert "6.15% APY · 5.97% APR" in live_dual["text"], live_dual
+            assert "6.75% APR (6.98% APY)" in live_dual["text"], live_dual
+            assert "7.12% APY · 6.88% APR" in live_dual["text"], live_dual
+
+            # 10B. Verify Best Solana Rates shows dual APY+APR & Borrow APR (APY)
+            pgIntel.click("#solMonitorTabRates")
+            pgIntel.wait_for_selector("#solOppList .sol-mon-row", timeout=8000)
+            rates_supply_text = pgIntel.locator("#solOppSection").inner_text()
+            assert "7.42% APY · 7.16% APR" in rates_supply_text, rates_supply_text
+            pgIntel.click("[data-opp-filter='borrow']")
+            pgIntel.wait_for_timeout(120)
+            rates_borrow_text = pgIntel.locator("#solOppList").inner_text()
+            assert "6.75% APR (6.98% APY)" in rates_borrow_text, rates_borrow_text
+
+            # 10C. Switch to 1-Click Intel tab & inspect header telemetry, cards, and zero fake 1-click buttons
+            pgIntel.click("#solMonitorTabIntel")
+            pgIntel.wait_for_selector("#solIntelStrategyList .sol-intel-card", timeout=8000)
+            intel_desktop = pgIntel.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              const sec = document.getElementById('solIntelSection');
+              const cta = document.getElementById('runLiveQueueBtn');
+              const ctaRect = cta ? cta.getBoundingClientRect() : null;
+              const cards = Array.from(sec.querySelectorAll('.sol-intel-card'));
+              const nonExecCards = cards.filter(c => c.dataset.intelExecutable === 'false');
+              const fakeBtnsOnNonExec = nonExecCards.reduce((sum, c) => sum + c.querySelectorAll('[data-intel-exec-id]').length, 0);
+              const extLinksOnNonExec = nonExecCards.reduce((sum, c) => sum + c.querySelectorAll('a[data-intel-external-link]').length, 0);
+              const imgs = Array.from(mon.querySelectorAll('img'));
+              const brokenImgs = imgs.filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src);
+              const appText = document.getElementById('appShell')?.innerText || '';
+              return {
+                regimePill: document.getElementById('solIntelRegimePill')?.textContent?.trim() || '',
+                engineBadge: document.getElementById('solIntelEngineBadge')?.textContent?.trim() || '',
+                epochBadge: document.getElementById('solIntelEpochBadge')?.textContent?.trim() || '',
+                maeBadge: document.getElementById('solIntelMaeBadge')?.textContent?.trim() || '',
+                hashBtn: document.getElementById('solIntelPolicyHashBtn')?.textContent?.trim() || '',
+                contractStatus: document.getElementById('solIntelContractStatus')?.textContent?.trim() || '',
+                alertsCount: sec.querySelectorAll('#solIntelAlertsList .sol-opp-insight-card').length,
+                cardCount: cards.length,
+                fakeBtnsOnNonExec,
+                extLinksOnNonExec,
+                secText: sec.innerText,
+                brokenImgs,
+                ctaTopPx: ctaRect ? Math.round(ctaRect.top) : 99999,
+                overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+                hasRawEmoji: /[⚡🔄🛡️⏳⊘⚠✕✓◉○]/.test(appText),
+              };
+            }""")
+            assert "High-Vol Chop" in intel_desktop["regimePill"] and "84%" in intel_desktop["regimePill"], intel_desktop
+            assert intel_desktop["engineBadge"] == "Rust WASM", intel_desktop
+            assert intel_desktop["epochBadge"] == "Epoch #4", intel_desktop
+            assert "MAE 0.42%" in intel_desktop["maeBadge"], intel_desktop
+            assert intel_desktop["hashBtn"].startswith("0x7a3f9c"), intel_desktop
+            assert intel_desktop["contractStatus"] == "On-Chain Ready · Verified", intel_desktop
+            assert "Deployed" not in intel_desktop["contractStatus"], intel_desktop
+            assert intel_desktop["alertsCount"] == 2, intel_desktop
+            assert intel_desktop["cardCount"] == 4, intel_desktop
+            assert intel_desktop["fakeBtnsOnNonExec"] == 0, f"Fake 1-click button on non-executable card! {intel_desktop}"
+            assert intel_desktop["extLinksOnNonExec"] == 2, intel_desktop
+            assert "22.83% APY · 20.61% APR" in intel_desktop["secText"], intel_desktop
+            assert "94/100" in intel_desktop["secText"] and "Strong Fit" in intel_desktop["secText"], intel_desktop
+            assert not intel_desktop["brokenImgs"], intel_desktop
+            assert intel_desktop["ctaTopPx"] <= 760, intel_desktop
+            assert intel_desktop["overflowPx"] <= 0, intel_desktop
+            assert not intel_desktop["hasRawEmoji"], intel_desktop
+            assert_zero_gambling_in_dom(pgIntel, "intel_desktop_1440")
+
+            # Capture Desktop 1440x900 Screenshot of 1-Click Intel tab
+            if SHOT_DIR:
+                pgIntel.evaluate("() => { document.getElementById('toastRegion')?.replaceChildren(); document.getElementById('solanaPositionMonitor')?.scrollIntoView({ block: 'start' }); }")
+                pgIntel.wait_for_timeout(120)
+            maybe_shot(pgIntel, "desktop_1click_intel_1440.png", full_page=False)
+
+            # 10D. 1-Click Calibrate button -> live epoch, MAE, accuracy, policy hash & weights update
+            pgIntel.click("#solIntelCalibrateBtn")
+            pgIntel.wait_for_selector("#solIntelCalibrationBanner", timeout=8000)
+            after_cal = pgIntel.evaluate("""() => ({
+              epochBadge: document.getElementById('solIntelEpochBadge')?.textContent?.trim() || '',
+              maeBadge: document.getElementById('solIntelMaeBadge')?.textContent?.trim() || '',
+              hashBtn: document.getElementById('solIntelPolicyHashBtn')?.textContent?.trim() || '',
+              calBanner: document.getElementById('solIntelCalibrationBanner')?.textContent?.trim() || '',
+              weightsVisible: Boolean(document.getElementById('solIntelWeightsStrip')),
+              weightsText: document.getElementById('solIntelWeightsStrip')?.innerText || '',
+            })""")
+            assert len(intel_feedback_hits) == 1 and "weightsBps" not in intel_feedback_hits[0], intel_feedback_hits
+            assert after_cal["epochBadge"] == "Epoch #5", after_cal
+            assert "MAE 0.36%" in after_cal["maeBadge"] and "89% acc" in after_cal["maeBadge"], after_cal
+            assert after_cal["hashBtn"].startswith("0x9b4e1d"), after_cal
+            assert "Calibrated Epoch #5" in after_cal["calBanner"], after_cal
+            assert after_cal["weightsVisible"] and "25.5%" in after_cal["weightsText"], after_cal
+
+            # 10E. Quick Amount / Source Bar presets + custom numeric input + Real 1-Click Execute flow
+            pgIntel.click("#intelSourceSolBtn")
+            pgIntel.wait_for_timeout(80)
+            pgIntel.click("#intelSourceUsdcBtn")
+            pgIntel.wait_for_timeout(80)
+            pgIntel.click("[data-intel-preset='max']")
+            assert pgIntel.locator("#solIntelAmountInput").input_value() == "420.5"
+            pgIntel.fill("#solIntelAmountInput", "250")
+            est_jlp = pgIntel.locator("[data-intel-est-yield='strat-jlp']").text_content()
+            assert "$56.70/yr" in (est_jlp or ""), est_jlp
+
+            pgIntel.click("[data-intel-exec-id='jlp']")
+            pgIntel.wait_for_selector("#solIntelExecBanner", timeout=10000)
+            exec_state = pgIntel.evaluate("""() => ({
+              signCount: (window.__solSignIntel || []).length,
+              bannerText: document.getElementById('solIntelExecBanner')?.textContent?.trim() || '',
+              solscanHref: document.querySelector('#solIntelExecBanner a')?.getAttribute('href') || '',
+            })""")
+            assert len(intel_exec_hits) == 1, intel_exec_hits
+            assert intel_exec_hits[0]["strategyId"] == "jlp" and intel_exec_hits[0]["sourceAsset"] == "USDC" and float(intel_exec_hits[0]["amountUi"]) == 250.0, intel_exec_hits
+            assert exec_state["signCount"] == 1, exec_state
+            assert "Executed $250.00" in exec_state["bannerText"] and "0% Turgalium fee" in exec_state["bannerText"], exec_state
+            assert exec_state["solscanHref"].startswith("https://solscan.io/tx/"), exec_state
+
+            # 10F. Tablet 900x800 & Mobile 390x844 0px horizontal overflow + Mobile Screenshot
+            pgIntel.set_viewport_size({"width": 900, "height": 800})
+            pgIntel.wait_for_timeout(150)
+            intel_900 = pgIntel.evaluate("""() => ({
+              overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+            })""")
+            assert intel_900["overflowPx"] <= 0, f"Tablet 900px overflow on 1-Click Intel: {intel_900}"
+
+            pgIntel.set_viewport_size({"width": 390, "height": 844})
+            pgIntel.wait_for_timeout(180)
+            intel_390 = pgIntel.evaluate("""() => {
+              const mon = document.getElementById('solanaPositionMonitor');
+              const monRect = mon ? mon.getBoundingClientRect() : null;
+              return {
+                overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+                monRightPx: monRect ? Math.ceil(monRect.right) : 99999,
+              };
+            }""")
+            assert intel_390["overflowPx"] <= 0 and intel_390["monRightPx"] <= 390, f"Mobile 390px overflow on 1-Click Intel: {intel_390}"
+            assert_zero_gambling_in_dom(pgIntel, "intel_mobile_390")
+            if SHOT_DIR:
+                # Collapse weights drawer briefly for the mobile shot so Quick Amount + #1 Strategy card fit in 390x844 frame
+                pgIntel.click("#solIntelWeightsToggleBtn")
+                pgIntel.wait_for_timeout(100)
+                pgIntel.evaluate("() => { document.getElementById('toastRegion')?.replaceChildren(); document.getElementById('solIntelHeaderStrip')?.scrollIntoView({ block: 'start' }); }")
+                pgIntel.wait_for_timeout(120)
+            maybe_shot(pgIntel, "mobile_1click_intel_390.png", full_page=False)
+
+            # 10G. Strict XSS & Open-Redirect / Non-Allowlisted Host Immunity on 1-Click Intel
+            pgIntel.set_viewport_size({"width": 1440, "height": 900})
+            intel_xss["active"] = True
+            pgIntel.click("#solMonitorRefreshBtn")
+            pgIntel.wait_for_selector("#solIntelDegradedBanner", timeout=8000)
+            intel_xss_check = pgIntel.evaluate("""() => {
+              const sec = document.getElementById('solIntelSection');
+              const links = Array.from(sec.querySelectorAll('a[href]')).map(a => a.getAttribute('href') || '');
+              return {
+                xssFired: Boolean(window.__xssIntel),
+                injectedScripts: sec.querySelectorAll('script').length,
+                injectedImgs: sec.querySelectorAll('img[src="x"]').length,
+                badJsLinks: links.filter(h => /^javascript:/i.test(h)).length,
+                evilLinks: links.filter(h => h.includes('evil.example.com')).length,
+              };
+            }""")
+            assert not intel_xss_check["xssFired"], intel_xss_check
+            assert intel_xss_check["injectedScripts"] == 0 and intel_xss_check["injectedImgs"] == 0, intel_xss_check
+            assert intel_xss_check["badJsLinks"] == 0 and intel_xss_check["evilLinks"] == 0, intel_xss_check
+
+            assert not errsIntel, f"1-Click Intel E2E errors: {errsIntel}"
+            assert not badHttpIntel, f"1-Click Intel E2E bad HTTP: {badHttpIntel}"
+            results["solana_1click_intel_and_dual_rates"] = {
+                "ok": True,
+                "threeTabSwitcherVerified": True,
+                "livePositionsDualApyAprAndDebtVerified": True,
+                "bestRatesDualApyAprAndBorrowVerified": True,
+                "marketRegimeAndRustWasmTelemetryVerified": True,
+                "smartContractHonestNotDeployedLabelVerified": True,
+                "calibrateLiveEpochAndWeightsVerified": True,
+                "quickAmountPresetsAndCustomInputVerified": True,
+                "oneClickStrategyExecuteVersionedTxVerified": True,
+                "zeroFakeOneClickOnExternalVenues": True,
+                "xssAndAllowlistBlocked": True,
+                "zeroRawEmojis": True,
+                "zeroGamblingUiVerified": True,
+                "desktopCtaTopPx": intel_desktop["ctaTopPx"],
+                "overflowPx": {
+                    "desktop_1440": intel_desktop["overflowPx"],
+                    "tablet_900": intel_900["overflowPx"],
+                    "mobile_390": intel_390["overflowPx"],
+                },
+            }
+            ctxIntel.close()
 
             browser.close()
 
