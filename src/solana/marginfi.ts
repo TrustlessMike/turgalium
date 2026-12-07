@@ -100,6 +100,7 @@ export interface EvaluatedMarginfiAccount {
   ltvPct: number | null;
   healthFactor: number | null;
   healthStatus: 'healthy' | 'caution' | 'at_risk';
+  isIsolatedBadDebt: boolean;
   emodeActive: boolean;
   incompleteBanks: boolean;
   weightedBorrowAprPct: number | null;
@@ -448,16 +449,22 @@ export function evaluateMarginfiAccount(
   // Skip empty/micro-dust Marginfi accounts (< $0.01 deposit AND < $0.01 debt)
   if (totalDepositUsd < 0.01 && totalBorrowUsd < 0.01) return null;
 
-  const netEquityUsd = round2(totalDepositUsd - totalBorrowUsd);
+  // Isolated Marginfi sub-accounts are non-recourse: when collateral is effectively zero/dust
+  // behind underwater debt, flag as isolated bad debt so it does not subtract from other accounts' equity.
+  const isIsolatedBadDebt =
+    totalBorrowUsd >= 0.01 &&
+    (totalDepositUsd < 0.01 || (totalDepositUsd < 1.0 && totalBorrowUsd > totalDepositUsd * 10));
+
+  const netEquityUsd = isIsolatedBadDebt ? 0 : round2(totalDepositUsd - totalBorrowUsd);
   const ltvPct =
-    totalDepositUsd > 0 && totalBorrowUsd > 0
+    !isIsolatedBadDebt && totalDepositUsd > 0 && totalBorrowUsd > 0
       ? round2((totalBorrowUsd / totalDepositUsd) * 100)
       : totalBorrowUsd === 0
       ? 0
       : null;
 
   let healthFactor: number | null = null;
-  if (!incompleteBanks && totalBorrowUsd > 0 && weightedLiabilityMaintUsd > 1e-6) {
+  if (!isIsolatedBadDebt && !incompleteBanks && totalBorrowUsd > 0 && weightedLiabilityMaintUsd > 1e-6) {
     const rawHf = weightedCollateralMaintUsd / weightedLiabilityMaintUsd;
     if (Number.isFinite(rawHf) && rawHf >= 0) {
       healthFactor = round2(Math.min(rawHf, 999.99));
@@ -465,7 +472,7 @@ export function evaluateMarginfiAccount(
   }
 
   const healthStatus: 'healthy' | 'caution' | 'at_risk' =
-    totalBorrowUsd <= 0
+    totalBorrowUsd <= 0 || isIsolatedBadDebt
       ? 'healthy'
       : healthFactor !== null && healthFactor < 1.15
       ? 'at_risk'
@@ -491,6 +498,7 @@ export function evaluateMarginfiAccount(
     ltvPct,
     healthFactor,
     healthStatus,
+    isIsolatedBadDebt,
     emodeActive,
     incompleteBanks,
     weightedBorrowAprPct,

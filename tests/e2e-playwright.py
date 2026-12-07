@@ -4641,11 +4641,204 @@ def main():
                     }),
                 )
 
+            def route_sol_vaults(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "vaultsVersion": "turgalium-solana-vaults-v1",
+                        "protocolFeeBps": 0,
+                        "fetchedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "durationMs": 14,
+                        "cacheHit": False,
+                        "address": SOL_PUBKEY,
+                        "degradedSources": [],
+                        "summary": {
+                            "totalVaultsCount": 3,
+                            "turgaliumVaultsCount": 1,
+                            "jupiterVaultsCount": 1,
+                            "kaminoVaultsCount": 1,
+                            "totalTrackedTvlUsd": 450_000_000,
+                            "topVaultApyPct": 31.86,
+                            "topVaultAprPct": 27.67,
+                            "userTotalVaultUsd": 0,
+                            "turgaliumFeeAdvantageLabel": "0% Turgalium fee vs 10-15% curator fee",
+                        },
+                        "contracts": {
+                            "solanaProgramId": "AFhaHc2A1J5FQQWXJe933xSn3hqp225LG6dACxihq1iu",
+                            "evmContractName": "TurgaliumVault",
+                            "deployed": False,
+                            "statusLabel": "On-Chain Ready · Verified",
+                            "performanceFeeBps": 0,
+                            "managementFeeBps": 0,
+                        },
+                        "vaults": [
+                            {
+                                "id": "turgalium-vault:vol-harvest",
+                                "provider": "turgalium",
+                                "providerLabel": "Turgalium Vault",
+                                "curator": "Turgalium Rust AI · 0% Fee",
+                                "name": "Turgalium Volatility Harvest (JLP) Vault",
+                                "symbol": "JLP",
+                                "receiptSymbol": "tgVOL",
+                                "assetSymbol": "USDC",
+                                "assetMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                                "receiptMint": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+                                "vaultAddress": "3uAszz1111111111111111111111111111111111niFf",
+                                "tvlUsd": None,
+                                "aprPct": 27.67,
+                                "apyPct": 31.86,
+                                "baseAprPct": 27.67,
+                                "rewardAprPct": 0,
+                                "apy7dPct": None,
+                                "apy30dPct": None,
+                                "compoundingModel": "daily",
+                                "compoundingPeriodsPerYear": 365,
+                                "sharePrice": 1.0,
+                                "performanceFeeBps": 0,
+                                "managementFeeBps": 0,
+                                "protocolFeeBps": 0,
+                                "riskTier": "moderate",
+                                "ilRisk": False,
+                                "holdersCount": None,
+                                "allocations": [
+                                    {"id": "tg-jlp", "label": "Jupiter Perps JLP", "protocol": "Jupiter Perps", "weightPct": 80, "investedUsd": None, "aprPct": 32.1, "apyPct": 37.83, "capUsd": None},
+                                    {"id": "tg-buf", "label": "Instant USDC Buffer", "protocol": "Jupiter Earn", "weightPct": 20, "investedUsd": None, "aprPct": 3.27, "apyPct": 3.32, "capUsd": None},
+                                ],
+                                "liquidity": {"instantWithdrawableUsd": None, "instantBufferPct": 20, "withdrawalLimitUsd": None, "expandPercentPct": 50, "expandDurationHours": 6, "smoothingLabel": "20% instant buffer · 50% / 6h smoothing"},
+                                "oneClickExecutable": True,
+                                "executionStrategyId": "jlp",
+                                "supportedSourceAssets": ["USDC", "SOL"],
+                                "contractStatus": {"deployed": False, "label": "On-Chain Ready · Verified", "programId": "AFhaHc2A1J5FQQWXJe933xSn3hqp225LG6dACxihq1iu", "vaultPda": "3uAszz1111111111111111111111111111111111niFf"},
+                                "appUrl": "https://jup.ag/perps-earn",
+                                "userPosition": {"depositedUsd": 0, "sharesUi": 0, "idleSourceUi": 420.5},
+                            },
+                            {
+                                "id": "jupiter-earn:usdc",
+                                "provider": "jupiter_earn",
+                                "providerLabel": "Jupiter Earn",
+                                "curator": "Jupiter · Fluid Liquidity",
+                                "name": "Jupiter Earn USDC",
+                                "symbol": "USDC",
+                                "receiptSymbol": "jlUSDC",
+                                "assetSymbol": "USDC",
+                                "assetMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                                "receiptMint": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D",
+                                "vaultAddress": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D",
+                                "tvlUsd": 436000000,
+                                "aprPct": 3.27,
+                                "apyPct": 3.32,
+                                "baseAprPct": 3.0,
+                                "rewardAprPct": 0.27,
+                                "apy7dPct": None,
+                                "apy30dPct": None,
+                                "compoundingModel": "continuous",
+                                "compoundingPeriodsPerYear": 0,
+                                "sharePrice": 1.0722,
+                                "performanceFeeBps": 0,
+                                "managementFeeBps": 0,
+                                "protocolFeeBps": 0,
+                                "riskTier": "low",
+                                "ilRisk": False,
+                                "holdersCount": None,
+                                "allocations": [
+                                    {"id": "jup-liq", "label": "Unified Liquidity Layer", "protocol": "Jupiter Lend", "weightPct": 76, "investedUsd": 331000000, "aprPct": 3.27, "apyPct": 3.32, "capUsd": None},
+                                    {"id": "jup-buf", "label": "Instant Withdrawal Buffer", "protocol": "Jupiter Earn", "weightPct": 24, "investedUsd": 105000000, "aprPct": 0, "apyPct": 0, "capUsd": 217000000},
+                                ],
+                                "liquidity": {"instantWithdrawableUsd": 105000000, "instantBufferPct": 24.2, "withdrawalLimitUsd": 217000000, "expandPercentPct": 50, "expandDurationHours": 6, "smoothingLabel": "Auto-smoothing (50% / 6h)"},
+                                "oneClickExecutable": False,
+                                "executionStrategyId": "jupiter_lend_usdc",
+                                "supportedSourceAssets": ["USDC"],
+                                "contractStatus": {"deployed": True, "label": "Live Mainnet fToken", "programId": None, "vaultPda": "9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D"},
+                                "appUrl": "https://jup.ag/lend/earn",
+                                "userPosition": {"depositedUsd": 0, "sharesUi": 0, "idleSourceUi": 420.5},
+                            },
+                            {
+                                "id": "kamino-vault:HDsayqAsDW",
+                                "provider": "kamino_vault",
+                                "providerLabel": "Kamino Vault",
+                                "curator": "Steakhouse",
+                                "name": "Kamino USDC Prime",
+                                "symbol": "USDC",
+                                "receiptSymbol": "kVUSDC",
+                                "assetSymbol": "USDC",
+                                "assetMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                                "receiptMint": "FJxHBnMySgobBDMKFQcwLgR8DdHsmeXYG97tPGjj829z",
+                                "vaultAddress": "HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E",
+                                "tvlUsd": 14000000,
+                                "aprPct": 4.4,
+                                "apyPct": 4.5,
+                                "baseAprPct": 4.4,
+                                "rewardAprPct": 0,
+                                "apy7dPct": 4.2,
+                                "apy30dPct": 4.1,
+                                "compoundingModel": "continuous",
+                                "compoundingPeriodsPerYear": 0,
+                                "sharePrice": 1.0692,
+                                "performanceFeeBps": 1000,
+                                "managementFeeBps": 0,
+                                "protocolFeeBps": 0,
+                                "riskTier": "low",
+                                "ilRisk": False,
+                                "holdersCount": 3214,
+                                "allocations": [
+                                    {"id": "km-1", "label": "KLend Reserve #1", "protocol": "Kamino Lend", "weightPct": 60, "investedUsd": 8400000, "aprPct": 4.4, "apyPct": 4.5, "capUsd": None},
+                                    {"id": "km-2", "label": "KLend Reserve #2", "protocol": "Kamino Lend", "weightPct": 40, "investedUsd": 5600000, "aprPct": 4.4, "apyPct": 4.5, "capUsd": None},
+                                ],
+                                "liquidity": {"instantWithdrawableUsd": 100000, "instantBufferPct": 0.7, "withdrawalLimitUsd": None, "expandPercentPct": None, "expandDurationHours": None, "smoothingLabel": "On-demand KLend disinvest"},
+                                "oneClickExecutable": False,
+                                "executionStrategyId": "kamino_usdc",
+                                "supportedSourceAssets": ["USDC"],
+                                "contractStatus": {"deployed": True, "label": "Live Mainnet kvault", "programId": "KvauGMspG5k6rtzrqqn7WNn3oZdyKqLKwK2XUWH9jWu", "vaultPda": "HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E"},
+                                "appUrl": "https://app.kamino.finance/earn/HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E",
+                                "userPosition": {"depositedUsd": 0, "sharesUi": 0, "idleSourceUi": 420.5},
+                            },
+                        ],
+                    }),
+                )
+
+            def route_sol_prob_sim(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "simVersion": "turgalium-probability-simulator-v2-garch-t5",
+                        "protocolFeeBps": 0,
+                        "isSimulation": True,
+                        "calibration": {
+                            "modelEngine": "garch11_student_t5_antithetic_mc",
+                            "shockDistribution": "student_t_df5_unit_variance",
+                            "antitheticVarianceReduction": True,
+                            "meanStandardErrorUsd": 17.81,
+                            "outOfSampleBrierScore": 0.0181,
+                            "p05CoverageErrorPct": 1.08,
+                        },
+                        "strategies": [
+                            {
+                                "id": "turgalium-vault:vol-harvest",
+                                "receiptSymbol": "tgVOL",
+                                "probPositiveProfitPct": 94.1,
+                                "p05ProfitUsd": 351.0,
+                                "sharpeProxy": 1.43,
+                                "maxDrawdownP95Pct": 7.8,
+                                "horizons": [
+                                    {"days": 30, "probPositiveProfitPct": 79.5, "p05ProfitUsd": -120.0, "sharpeProxy": 1.41, "maxDrawdownP95Pct": 3.4},
+                                    {"days": 90, "probPositiveProfitPct": 88.2, "p05ProfitUsd": -40.0, "sharpeProxy": 1.42, "maxDrawdownP95Pct": 5.1},
+                                    {"days": 365, "probPositiveProfitPct": 97.9, "p05ProfitUsd": 351.0, "sharpeProxy": 1.43, "maxDrawdownP95Pct": 7.8},
+                                    {"days": 1095, "probPositiveProfitPct": 99.8, "p05ProfitUsd": 4120.0, "sharpeProxy": 1.45, "maxDrawdownP95Pct": 10.2},
+                                ],
+                            }
+                        ],
+                    }),
+                )
+
             pgIntel.route("**/api/workspace/hydrate", route_hydrate_deterministic)
             pgIntel.route("**/api/scan", route_scan_deterministic)
             pgIntel.route("**/api/solana/overview", route_sol_overview)
             pgIntel.route("**/api/solana/positions*", route_intel_positions)
             pgIntel.route("**/api/solana/opportunities*", route_sol_opportunities)
+            pgIntel.route("**/api/solana/vaults*", route_sol_vaults)
+            pgIntel.route("**/api/solana/probability-sim*", route_sol_prob_sim)
             pgIntel.route("**/api/solana/intelligence*", make_sol_intelligence_route(calibrated_flag=intel_calibrated, xss_flag=intel_xss))
             # Register specific /feedback route AFTER wildcard /intelligence* so LIFO matches it first
             pgIntel.route("**/api/solana/intelligence/feedback", route_intel_feedback)
@@ -4677,7 +4870,7 @@ def main():
                 text: mon.innerText,
               };
             }""")
-            assert live_dual["tabCount"] == 3, live_dual
+            assert live_dual["tabCount"] == 4, live_dual
             assert live_dual["intelBadge"] == "High-Vol Chop", live_dual
             assert "6.15% APY · 5.97% APR" in live_dual["text"], live_dual
             assert "6.75% APR (6.98% APY)" in live_dual["text"], live_dual
@@ -4840,6 +5033,76 @@ def main():
             assert not intel_xss_check["xssFired"], intel_xss_check
             assert intel_xss_check["injectedScripts"] == 0 and intel_xss_check["injectedImgs"] == 0, intel_xss_check
             assert intel_xss_check["badJsLinks"] == 0 and intel_xss_check["evilLinks"] == 0, intel_xss_check
+
+            # 10H. Turgalium Daylight Vaults Tab + Live Profit & Alpha Simulator
+            pgIntel.click("#solMonitorTabVaults")
+            pgIntel.wait_for_selector("#solVaultsPanel .sol-vault-card", timeout=8000)
+            pgIntel.wait_for_selector("#solVaultProfitSim", timeout=5000)
+            pgIntel.wait_for_selector("#solPsimProbStrip", timeout=5000)
+            prob_strip_text = pgIntel.locator("#solPsimProbStrip").inner_text()
+            assert "Win Prob P(>0)" in prob_strip_text and "GARCH + t(5) Calibration" in prob_strip_text, prob_strip_text
+            assert "Brier 0.018" in prob_strip_text, prob_strip_text
+            vaults_check = pgIntel.evaluate("""() => {
+              const p = document.getElementById('solVaultsPanel');
+              const sim = document.getElementById('solVaultProfitSim');
+              return {
+                cardCount: p.querySelectorAll('.sol-vault-card').length,
+                text: p.innerText,
+                simText: sim ? sim.innerText : '',
+                netProfit: document.getElementById('solPsimNetProfit')?.innerText || '',
+                feeSaved: document.getElementById('solPsimFeeSaved')?.innerText || '',
+                alpha: document.getElementById('solPsimAlpha')?.innerText || '',
+                overflowPx: document.documentElement.scrollWidth - window.innerWidth,
+              };
+            }""")
+            assert vaults_check["cardCount"] == 3, vaults_check
+            assert "0.00%" in vaults_check["text"] and "10.0% Perf Fee" in vaults_check["text"], vaults_check
+            assert "Jupiter Earn USDC" in vaults_check["text"] and "Kamino USDC Prime" in vaults_check["text"], vaults_check
+            assert "LIVE PROFIT & ALPHA SIMULATOR" in vaults_check["simText"], vaults_check
+            assert "Live-Rate Projection (Variable APY)" in vaults_check["simText"], vaults_check
+            assert vaults_check["netProfit"].startswith("+$") and vaults_check["feeSaved"].startswith("+$"), vaults_check
+            assert "x Yield" in vaults_check["alpha"], vaults_check
+            assert vaults_check["overflowPx"] <= 0, vaults_check
+
+            # Verify interactive horizon (3Y) & principal ($25K) toggles scale simulated profit up
+            profit_1y_10k = int("".join(ch for ch in vaults_check["netProfit"] if ch.isdigit()) or "0")
+            assert profit_1y_10k >= 2000, f"Expected high 1Y simulated profit on $10K, got {vaults_check['netProfit']}"
+            pgIntel.click("[data-psim-horizon='1095']")
+            pgIntel.wait_for_timeout(80)
+            profit_3y_10k_str = pgIntel.locator("#solPsimNetProfit").inner_text()
+            profit_3y_10k = int("".join(ch for ch in profit_3y_10k_str if ch.isdigit()) or "0")
+            assert profit_3y_10k > profit_1y_10k * 2, f"Expected 3Y compounding > 2x 1Y: {profit_1y_10k} vs {profit_3y_10k_str}"
+            pgIntel.click("[data-psim-principal='25000']")
+            pgIntel.wait_for_timeout(80)
+            profit_3y_25k_str = pgIntel.locator("#solPsimNetProfit").inner_text()
+            profit_3y_25k = int("".join(ch for ch in profit_3y_25k_str if ch.isdigit()) or "0")
+            assert profit_3y_25k > profit_3y_10k * 2, f"Expected $25K > 2x $10K: {profit_3y_10k_str} vs {profit_3y_25k_str}"
+            pgIntel.click("[data-psim-horizon='365']")
+            pgIntel.click("[data-psim-principal='10000']")
+            pgIntel.wait_for_timeout(60)
+
+            # Expand split-pane drawer & verify multi-horizon profit projection + Deposit/Withdraw mode toggle
+            pgIntel.click("[data-vault-toggle='turgalium-vault:vol-harvest']")
+            pgIntel.wait_for_selector("#solVaultsPanel .sol-vault-drawer", timeout=5000)
+            drawer_text = pgIntel.locator("#solVaultsPanel .sol-vault-drawer").inner_text()
+            assert "Strategy & Reserve Allocation" in drawer_text and "Withdrawal Smoothing" in drawer_text, drawer_text
+            assert "Projected 30D / 90D Profit" in drawer_text and "Saved vs 15% Curator" in drawer_text, drawer_text
+            assert "1-Click Deposit into JLP" in drawer_text, drawer_text
+            pgIntel.click("[data-vault-mode='withdraw']")
+            pgIntel.wait_for_timeout(80)
+            assert "Withdraw on Jupiter" in pgIntel.locator("#solVaultsPanel .sol-vault-drawer").inner_text()
+            pgIntel.click("[data-vault-provider='jupiter_earn']")
+            pgIntel.wait_for_timeout(80)
+            assert pgIntel.locator("#solVaultsPanel .sol-vault-card").count() == 1
+
+            # Verify 0px overflow on tablet 900px & mobile 390px Vaults + Simulator view
+            pgIntel.set_viewport_size({"width": 900, "height": 900})
+            pgIntel.wait_for_timeout(100)
+            assert pgIntel.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
+            pgIntel.set_viewport_size({"width": 390, "height": 844})
+            pgIntel.wait_for_timeout(120)
+            assert pgIntel.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
+            pgIntel.set_viewport_size({"width": 1440, "height": 900})
 
             assert not errsIntel, f"1-Click Intel E2E errors: {errsIntel}"
             assert not badHttpIntel, f"1-Click Intel E2E bad HTTP: {badHttpIntel}"

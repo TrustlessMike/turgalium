@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { evaluateMarginfiAccount, type DecodedMarginfiBank } from '../src/solana/marginfi.js';
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
@@ -1114,4 +1115,89 @@ test('fetchSolanaOverview preserves fast offline unit behavior and derives non-f
   assert.equal(ov.positionMonitor.protocolFeeBps, 0);
   assert.equal(ov.positionMonitor.summary.totalUsd, 305); // 200 SOL + 100 USDC + 5 dust
   assert.equal(ov.positionMonitor.summary.weightedAvgApyPct, null);
+});
+
+test('evaluateMarginfiAccount flags zero-collateral isolated bad-debt sub-accounts as non-recourse (netEquityUsd === 0)', () => {
+  const bankMap = new Map<string, DecodedMarginfiBank>([
+    [
+      'BankJlp1111111111111111111111111111111111111',
+      {
+        bankAddress: 'BankJlp1111111111111111111111111111111111111',
+        mint: '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4',
+        mintDecimals: 6,
+        groupAddress: '4qp6Fx6tnZkY5Wropq9wUYgtFxXKwE6viZxFHg3rdAG8',
+        assetShareValue: 1,
+        liabilityShareValue: 1,
+        assetWeightInit: 0.75,
+        assetWeightMaint: 0.85,
+        liabilityWeightInit: 1.0,
+        liabilityWeightMaint: 1.0,
+        emodeTag: 0,
+        emodeEntries: [],
+        lendingAprPct: 0,
+        borrowingAprPct: 5.0,
+        lastOraclePriceUsd: 3.5,
+        utilizationPct: 50,
+      },
+    ],
+    [
+      'BankUsdc111111111111111111111111111111111111',
+      {
+        bankAddress: 'BankUsdc111111111111111111111111111111111111',
+        mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        mintDecimals: 6,
+        groupAddress: '4qp6Fx6tnZkY5Wropq9wUYgtFxXKwE6viZxFHg3rdAG8',
+        assetShareValue: 1,
+        liabilityShareValue: 1,
+        assetWeightInit: 0.9,
+        assetWeightMaint: 0.95,
+        liabilityWeightInit: 1.0,
+        liabilityWeightMaint: 1.0,
+        emodeTag: 0,
+        emodeEntries: [],
+        lendingAprPct: 3.0,
+        borrowingAprPct: 4.5,
+        lastOraclePriceUsd: 1.0,
+        utilizationPct: 72,
+      },
+    ],
+  ]);
+
+  const evaluated = evaluateMarginfiAccount(
+    {
+      accountAddress: 'BadDebtSubAccount111111111111111111111111111',
+      groupAddress: '4qp6Fx6tnZkY5Wropq9wUYgtFxXKwE6viZxFHg3rdAG8',
+      authority: VALID_WALLET,
+      balances: [
+        {
+          slotIndex: 0,
+          bankAddress: 'BankJlp1111111111111111111111111111111111111',
+          bankAssetTag: 0,
+          assetShares: 0.00001,
+          liabilityShares: 0,
+          lastUpdate: 0,
+        },
+        {
+          slotIndex: 1,
+          bankAddress: 'BankUsdc111111111111111111111111111111111111',
+          bankAssetTag: 0,
+          assetShares: 0,
+          liabilityShares: 63_170_000, // 63.17 USDC underwater debt
+          lastUpdate: 0,
+        },
+      ],
+    },
+    bankMap,
+    new Map([
+      ['27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4', 3.5],
+      ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 1.0],
+    ])
+  );
+
+  assert.ok(evaluated);
+  assert.equal(evaluated.isIsolatedBadDebt, true);
+  assert.equal(evaluated.netEquityUsd, 0);
+  assert.equal(evaluated.healthFactor, null);
+  assert.equal(evaluated.ltvPct, null);
+  assert.equal(evaluated.totalBorrowUsd, 63.17);
 });

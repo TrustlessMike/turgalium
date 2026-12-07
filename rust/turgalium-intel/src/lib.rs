@@ -10,8 +10,10 @@
 //! - `wasm_eval_and_rank(ptr, len) -> *mut u8`
 //! - `wasm_self_improve(ptr, len) -> *mut u8`
 //! - `wasm_policy_hash(ptr, len) -> *mut u8`
+//! - `wasm_optimize_portfolio(ptr, len) -> *mut u8`
 
 pub mod json;
+pub mod optimizer;
 pub mod policy;
 pub mod rates;
 pub mod regime;
@@ -21,12 +23,16 @@ use std::alloc::{alloc as std_alloc, dealloc as std_dealloc, Layout};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::json::{parse_json, JsonValue, JsonWriter};
+use crate::optimizer::{
+    compute_emode_carry, optimize_portfolio, EmodeCarryInput, OptimizerAsset,
+    PortfolioOptimizeInput,
+};
 use crate::policy::{
     evaluate_and_rank, self_improve_step, PolicyWeightsBps, StrategyCandidate, StrategyCategory,
     StrategyObservation, StrategyPolicyState, StrategyRiskTier, ENGINE_VERSION,
 };
 use crate::rates::{convert_rates, CompoundingModel, RateConversionInput, PROTOCOL_FEE_BPS};
-use crate::regime::{classify_market_regime, MarketConditions, RegimeClassification};
+use crate::regime::{classify_market_regime, MarketConditions, MarketRegime, RegimeClassification};
 
 static LAST_RESULT_LEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -653,6 +659,143 @@ pub extern "C" fn wasm_policy_hash(ptr: *const u8, len: usize) -> *mut u8 {
 pub extern "C" fn wasm_eval_and_rank(ptr: *const u8, len: usize) -> *mut u8 {
     let out = match read_input_str(ptr, len) {
         Ok(s) => handle_eval_and_rank_json(&s),
+        Err(e) => error_json(&e),
+    };
+    write_output_buffer(out)
+}
+
+pub fn handle_optimize_portfolio_json(input: &str) -> String {
+    let v = match parse_json(input) {
+        Ok(val) => val,
+        Err(e) => return error_json(&e),
+    };
+    let regime = match v.get_str("regime").unwrap_or("HIGH_VOL_CHOP") {
+        "TRENDING_BULL" => MarketRegime::TrendingBull,
+        "RISK_OFF_STRESS" => MarketRegime::RiskOffStress,
+        "LOW_VOL_COMPRESS" => MarketRegime::LowVolCompress,
+        _ => MarketRegime::HighVolChop,
+    };
+    let mut assets = Vec::new();
+    if let Some(arr) = v.get("assets").and_then(|x| x.as_array()) {
+        for item in arr {
+            let id = item.get_str("id").unwrap_or("").to_string();
+            if id.is_empty() {
+                continue;
+            }
+            assets.push(OptimizerAsset {
+                id,
+                net_apy_pct: item.get_f64("net_apy_pct").unwrap_or(0.0),
+                annualized_vol_pct: item.get_f64("annualized_vol_pct").unwrap_or(20.0),
+                tvl_usd: item.get_f64("tvl_usd").unwrap_or(10_000_000.0),
+                il_risk: item.get_bool("il_risk").unwrap_or(false),
+                stablecoin: item.get_bool("stablecoin").unwrap_or(false),
+                is_perps_fee_pool: item.get_bool("is_perps_fee_pool").unwrap_or(false),
+                one_click_executable: item.get_bool("one_click_executable").unwrap_or(false),
+                current_weight_bps: item.get_u16("current_weight_bps").unwrap_or(0),
+            });
+        }
+    }
+    let out = optimize_portfolio(&PortfolioOptimizeInput {
+        regime,
+        trailing_drawdown_pct: v.get_f64("trailing_drawdown_pct").unwrap_or(0.0),
+        realized_vol_pct: v.get_f64("realized_vol_pct").unwrap_or(55.0),
+        lending_utilization_pct: v.get_f64("lending_utilization_pct").unwrap_or(70.0),
+        principal_usd: v.get_f64("principal_usd").unwrap_or(10_000.0),
+        kelly_fraction: v.get_f64("kelly_fraction"),
+        target_vol_pct: v.get_f64("target_vol_pct"),
+        rebalance_deadband_bps: v.get_u16("rebalance_deadband_bps"),
+        assets,
+    });
+    let carry = v.get("emode_carry").map(|ec| {
+        compute_emode_carry(&EmodeCarryInput {
+            collateral_apy_pct: ec.get_f64("collateral_apy_pct").unwrap_or(0.0),
+            borrow_apy_pct: ec.get_f64("borrow_apy_pct").unwrap_or(0.0),
+            liquidation_ltv_pct: ec.get_f64("liquidation_ltv_pct").unwrap_or(90.0),
+            max_leverage: ec.get_f64("max_leverage"),
+            safety_ltv_buffer_pct: ec.get_f64("safety_ltv_buffer_pct"),
+        })
+    });
+
+    let mut w = JsonWriter::new();
+    w.raw("{");
+    w.key("ok", false);
+    w.bool_val(true);
+    w.key("protocol_fee_bps", true);
+    w.u64_val(out.protocol_fee_bps as u64);
+    w.key("regime", true);
+    w.string(out.regime.as_str());
+    w.key("drawdown_brake_factor", true);
+    w.f64_val(out.drawdown_brake_factor);
+    w.key("vol_scale_factor", true);
+    w.f64_val(out.vol_scale_factor);
+    w.key("expected_portfolio_apy_pct", true);
+    w.f64_val(out.expected_portfolio_apy_pct);
+    w.key("expected_portfolio_vol_pct", true);
+    w.f64_val(out.expected_portfolio_vol_pct);
+    w.key("expected_sharpe_proxy", true);
+    w.f64_val(out.expected_sharpe_proxy);
+    w.key("turnover_bps", true);
+    w.u64_val(out.turnover_bps as u64);
+    w.key("est_rebalance_cost_bps", true);
+    w.f64_val(out.est_rebalance_cost_bps);
+    w.key("expected_30d_gain_bps", true);
+    w.f64_val(out.expected_30d_gain_bps);
+    w.key("should_rebalance", true);
+    w.bool_val(out.should_rebalance);
+    w.key("skip_reason", true);
+    match &out.skip_reason {
+        Some(r) => w.string(r),
+        None => w.null_val(),
+    }
+    w.key("allocations", true);
+    w.raw("[");
+    for (idx, a) in out.allocations.iter().enumerate() {
+        if idx > 0 {
+            w.raw(",");
+        }
+        w.raw("{");
+        w.key("id", false);
+        w.string(&a.id);
+        w.key("target_weight_bps", true);
+        w.u64_val(a.target_weight_bps as u64);
+        w.key("current_weight_bps", true);
+        w.u64_val(a.current_weight_bps as u64);
+        w.key("delta_bps", true);
+        w.raw(&a.delta_bps.to_string());
+        w.key("kelly_raw_pct", true);
+        w.f64_val(a.kelly_raw_pct);
+        w.key("est_slippage_bps", true);
+        w.f64_val(a.est_slippage_bps);
+        w.raw("}");
+    }
+    w.raw("]");
+    if let Some(c) = carry {
+        w.key("emode_carry", true);
+        w.raw("{");
+        w.key("positive_carry", false);
+        w.bool_val(c.positive_carry);
+        w.key("spread_apy_pct", true);
+        w.f64_val(c.spread_apy_pct);
+        w.key("recommended_leverage", true);
+        w.f64_val(c.recommended_leverage);
+        w.key("target_ltv_pct", true);
+        w.f64_val(c.target_ltv_pct);
+        w.key("depeg_liquidation_buffer_pct", true);
+        w.f64_val(c.depeg_liquidation_buffer_pct);
+        w.key("unlevered_apy_pct", true);
+        w.f64_val(c.unlevered_apy_pct);
+        w.key("net_levered_apy_pct", true);
+        w.f64_val(c.net_levered_apy_pct);
+        w.raw("}");
+    }
+    w.raw("}");
+    w.into_string()
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_optimize_portfolio(ptr: *const u8, len: usize) -> *mut u8 {
+    let out = match read_input_str(ptr, len) {
+        Ok(s) => handle_optimize_portfolio_json(&s),
         Err(e) => error_json(&e),
     };
     write_output_buffer(out)

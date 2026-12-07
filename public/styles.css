@@ -5130,23 +5130,27 @@ label {
 .sol-mon-kpi-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
   min-width: 0;
 }
 
 .sol-mon-kpi {
-  background: var(--bg-well);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 9px 11px;
+  background: var(--bg-surface);
+  border: 0;
+  border-radius: 0;
+  padding: 13px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .sol-mon-kpi-label {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
@@ -5156,8 +5160,9 @@ label {
 
 .sol-mon-kpi-val {
   font-family: var(--font-display);
-  font-size: 16.5px;
-  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  font-size: 19px;
+  font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink-0);
   line-height: 1.2;
@@ -5482,7 +5487,7 @@ label {
 .sol-mon-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   padding: 3px;
   border-radius: 999px;
   background: var(--bg-well);
@@ -5495,31 +5500,49 @@ label {
 .sol-mon-tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   border: none;
   background: transparent;
   color: var(--ink-2);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 5px 11px;
+  white-space: nowrap;
+  padding: 6px 12px;
   border-radius: 999px;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
 }
 
+.sol-mon-tab-btn:hover {
+  color: var(--ink-0);
+}
+
 .sol-mon-tab-btn.is-active {
   background: var(--bg-surface);
   color: var(--ink-0);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08), 0 0 0 1px rgba(10, 10, 10, 0.03);
+}
+
+.sol-mon-tab-btn:focus-visible {
+  outline: 2px solid var(--ink-0);
+  outline-offset: 1px;
+}
+
+.sol-mon-tab-btn .sol-regime-pill {
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  border-radius: 5px;
 }
 
 .sol-mon-tab-pill {
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 5px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
+  line-height: 1.5;
   background: var(--bg-well);
   color: var(--ink-2);
 }
@@ -5594,11 +5617,18 @@ label {
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--ink-2);
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 11px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.sol-opp-filter-btn:hover:not(.is-active) {
+  border-color: var(--border-strong);
+  color: var(--ink-0);
 }
 
 .sol-opp-filter-btn.is-active {
@@ -5692,13 +5722,13 @@ label {
   }
   .sol-mon-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    gap: 1px;
   }
   .sol-mon-kpi {
-    padding: 8px 9px;
+    padding: 10px 12px;
   }
   .sol-mon-kpi-val {
-    font-size: 15px;
+    font-size: 16px;
   }
   .sol-mon-kpi-sub,
   .sol-mon-proto-sub {
@@ -5836,8 +5866,8 @@ label {
 .sol-intel-header {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 11px 12px;
+  gap: 10px;
+  padding: 14px 16px;
   border-radius: 14px;
   background: var(--bg-well);
   border: 1px solid var(--border);
@@ -6270,27 +6300,35 @@ label {
 .sol-intel-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
   min-width: 0;
   max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  overflow: hidden;
 }
 
 .sol-intel-card {
+  flex: 0 0 auto;
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1.2fr) auto;
   align-items: center;
-  gap: 10px 12px;
-  padding: 11px 12px;
-  border-radius: 13px;
-  border: 1px solid var(--border);
+  gap: 10px 16px;
+  padding: 14px 16px;
+  border-radius: 0;
+  border: 0;
   background: var(--bg-surface);
   min-width: 0;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: background 140ms ease;
+}
+
+.sol-intel-card + .sol-intel-card {
+  border-top: 1px solid var(--border);
 }
 
 .sol-intel-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  background: var(--bg-hover);
 }
 
 .sol-intel-card-main {
@@ -6745,3 +6783,2160 @@ label {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* =====================================================================
+   TURGALIUM DAYLIGHT VAULTS DESK (Kamino kvault + Jupiter Earn fToken)
+   Taste pass: one surface per module, 1px hairline rhythm instead of
+   nested boxes, sans tabular numerals for hero figures, mono for ledger
+   values, zinc neutrals only, emerald reserved for live yield / 0% fee.
+   Radius scale: modules 14px · controls 10px · tags 5px · toggles pill.
+   ===================================================================== */
+
+.sol-vaults-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sol-vaults-filter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.sol-vaults-asset-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.sol-vaults-asset-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.sol-vaults-asset-btn:hover {
+  color: var(--ink-0);
+}
+
+.sol-vaults-asset-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--ink-0);
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08);
+}
+
+/* Ledger: one bordered surface, hairline-divided rows (no card stacks) */
+.sol-vaults-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-height: 640px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+  min-width: 0;
+}
+
+.sol-vault-card {
+  flex: 0 0 auto;
+  background: var(--bg-surface);
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+  transition: background 140ms ease;
+}
+
+.sol-vault-card + .sol-vault-card {
+  border-top: 1px solid var(--border);
+}
+
+.sol-vault-card:hover {
+  background: var(--bg-hover);
+}
+
+.sol-vault-card.is-turgalium {
+  background: var(--bg-surface);
+}
+
+.sol-vault-card.is-turgalium:hover {
+  background: var(--bg-hover);
+}
+
+.sol-vault-card.is-expanded,
+.sol-vault-card.is-expanded:hover {
+  background: var(--bg-surface);
+  box-shadow: inset 2px 0 0 var(--ink-0);
+}
+
+.sol-vault-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 9rem 8.5rem 9rem;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.sol-vault-id-col {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sol-vault-name-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sol-vault-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sol-vault-name {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink-0);
+  margin-right: 2px;
+  max-width: 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-vault-prov-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  white-space: nowrap;
+}
+
+.sol-vault-prov-pill.is-tg {
+  background: var(--ice-soft);
+  border-color: #bae6fd;
+  color: var(--accent-teal);
+}
+
+.sol-vault-prov-pill.is-jup {
+  background: var(--allow-bg);
+  border-color: var(--allow-border);
+  color: #047857;
+}
+
+.sol-vault-prov-pill.is-kamino {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--ink-1);
+}
+
+.sol-vault-receipt-pill {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--bg-well);
+  padding: 1px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.sol-vault-sub-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.sol-vault-curator {
+  color: var(--ink-2);
+}
+
+.sol-vault-fee-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 0 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.sol-vault-fee-tag.is-zero {
+  background: var(--allow-bg);
+  color: #047857;
+}
+
+.sol-vault-fee-tag.is-paid {
+  background: var(--hold-bg);
+  color: #92400e;
+}
+
+.sol-vault-share-meta {
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sol-vault-alloc-mini {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 3px;
+  min-width: 0;
+}
+
+.sol-vault-alloc-track {
+  display: flex;
+  width: 96px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--bg-well);
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sol-vault-alloc-seg {
+  display: block;
+  height: 100%;
+}
+
+.sol-vault-alloc-seg.is-seg-0,
+.sol-vault-dot.is-seg-0,
+.sol-vault-leg-fill.is-seg-0 {
+  background: #0a0a0a;
+}
+
+.sol-vault-alloc-seg.is-seg-1,
+.sol-vault-dot.is-seg-1,
+.sol-vault-leg-fill.is-seg-1 {
+  background: #0284c7;
+}
+
+.sol-vault-alloc-seg.is-seg-2,
+.sol-vault-dot.is-seg-2,
+.sol-vault-leg-fill.is-seg-2 {
+  background: #059669;
+}
+
+.sol-vault-alloc-seg.is-seg-3,
+.sol-vault-dot.is-seg-3,
+.sol-vault-leg-fill.is-seg-3 {
+  background: #71717a;
+}
+
+.sol-vault-alloc-seg.is-seg-4,
+.sol-vault-dot.is-seg-4,
+.sol-vault-leg-fill.is-seg-4 {
+  background: #a1a1aa;
+}
+
+.sol-vault-alloc-caption {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sol-vault-rate-col,
+.sol-vault-tvl-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+  text-align: right;
+}
+
+.sol-vault-apy {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--allow);
+  white-space: nowrap;
+}
+
+.sol-vault-apr,
+.sol-vault-buf {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.sol-vault-tvl {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-0);
+  white-space: nowrap;
+}
+
+.sol-vault-tvl.is-pending {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.sol-vault-cta-col {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.sol-vault-open-btn {
+  width: 100%;
+  white-space: nowrap;
+}
+
+/* Inline Split-Pane Workbench (Kamino Reserve Info + Jupiter Deposit/Withdraw) */
+.sol-vault-drawer {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-canvas);
+}
+
+.sol-vault-pane {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.sol-vault-pane + .sol-vault-pane {
+  border-left: 1px solid var(--border);
+}
+
+.sol-vault-pane-action {
+  background: var(--bg-surface);
+}
+
+.sol-vault-pane-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink-0);
+}
+
+.sol-vault-leg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sol-vault-leg-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sol-vault-leg-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.sol-vault-leg-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sol-vault-leg-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-vault-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.sol-vault-leg-val {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-0);
+  white-space: nowrap;
+}
+
+.sol-vault-leg-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: #ebecef;
+  overflow: hidden;
+}
+
+.sol-vault-leg-fill {
+  height: 100%;
+  border-radius: 2px;
+}
+
+.sol-vault-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--border);
+}
+
+.sol-vault-meta-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 14px 11px 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  border-radius: 0;
+  min-width: 0;
+}
+
+.sol-vault-meta-cell:nth-child(2n) {
+  padding-left: 14px;
+  padding-right: 0;
+  border-left: 1px solid var(--border);
+}
+
+.sol-vault-meta-cell:nth-last-child(-n + 2) {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+.sol-vault-meta-k {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sol-vault-meta-v {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink-0);
+  overflow-wrap: anywhere;
+}
+
+.sol-vault-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+}
+
+.sol-vault-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.sol-vault-mode-btn:hover {
+  color: var(--ink-0);
+}
+
+.sol-vault-mode-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--ink-0);
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.08);
+}
+
+.sol-vault-input-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+
+.sol-vault-input-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.sol-vault-input-label {
+  font-weight: 500;
+  color: var(--ink-1);
+}
+
+.sol-vault-input-bal {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sol-vault-amount-input {
+  width: 100%;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-0);
+  appearance: textfield;
+  -moz-appearance: textfield;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.sol-vault-amount-input::-webkit-outer-spin-button,
+.sol-vault-amount-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.sol-vault-amount-input:focus {
+  outline: none;
+  border-color: var(--ink-0);
+  box-shadow: 0 0 0 3px rgba(10, 10, 10, 0.07);
+}
+
+.sol-vault-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sol-vault-quick-btn {
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.sol-vault-quick-btn:hover {
+  border-color: var(--ink-0);
+  color: var(--ink-0);
+}
+
+.sol-vault-proj-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.sol-vault-proj-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  color: var(--ink-2);
+  border-bottom: 1px solid #f0f1f3;
+}
+
+.sol-vault-proj-line:last-child {
+  border-bottom: 0;
+}
+
+.sol-vault-proj-line strong {
+  color: var(--ink-0);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sol-vault-proj-line strong.is-emerald {
+  color: var(--allow);
+}
+
+.sol-vault-submit-btn {
+  width: 100%;
+  justify-content: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 12px;
+  text-decoration: none;
+}
+
+@media (max-width: 900px) {
+  .sol-vault-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 9.5rem;
+    row-gap: 12px;
+  }
+  .sol-vault-id-col {
+    grid-column: 1 / -1;
+  }
+  .sol-vault-rate-col {
+    align-items: flex-start;
+    text-align: left;
+    padding-left: 44px;
+  }
+  .sol-vault-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sol-vault-pane + .sol-vault-pane {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 600px) {
+  .sol-vault-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 14px;
+  }
+  .sol-vault-rate-col,
+  .sol-vault-tvl-col {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    padding-left: 0;
+    text-align: left;
+  }
+  .sol-vault-cta-col {
+    margin-top: 4px;
+  }
+  .sol-vault-open-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .sol-vault-pane {
+    padding: 16px 14px 18px;
+  }
+  .sol-vault-meta-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sol-vault-meta-cell,
+  .sol-vault-meta-cell:nth-child(2n) {
+    padding: 10px 0;
+    border-left: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .sol-vault-meta-cell:nth-last-child(-n + 2) {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+  }
+  .sol-vault-meta-cell:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+}
+
+/* =====================================================================
+   Live Profit & Alpha Simulator (Turgalium Daylight · editorial ledger)
+   ===================================================================== */
+.sol-psim-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 22px 18px;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(10, 10, 10, 0.03);
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.sol-psim-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 24px;
+  flex-wrap: wrap;
+}
+
+.sol-psim-title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sol-psim-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sol-psim-kicker {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--ink-0);
+}
+
+.sol-psim-badge {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--allow-bg);
+  color: #047857;
+  border: 0;
+}
+
+.sol-psim-sub {
+  font-size: 13px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.sol-psim-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sol-psim-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-well);
+  border: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.sol-psim-pill {
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.sol-psim-pill:hover {
+  color: var(--ink-0);
+}
+
+.sol-psim-pill.is-active {
+  background: var(--ink-0);
+  color: #ffffff;
+}
+
+.sol-psim-pill:focus-visible,
+.sol-psim-strat-btn:focus-visible,
+.sol-vaults-asset-btn:focus-visible,
+.sol-vault-mode-btn:focus-visible,
+.sol-vault-quick-btn:focus-visible {
+  outline: 2px solid var(--ink-0);
+  outline-offset: 2px;
+}
+
+/* Vault switcher: underline tabs on a single hairline */
+.sol-psim-strat-row {
+  display: flex;
+  align-items: stretch;
+  gap: 22px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+
+.sol-psim-strat-row::-webkit-scrollbar {
+  display: none;
+}
+
+.sol-psim-strat-btn {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 2px 0 10px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.sol-psim-strat-btn:hover {
+  color: var(--ink-0);
+}
+
+.sol-psim-strat-btn.is-active {
+  color: var(--ink-0);
+  font-weight: 600;
+  border-bottom-color: var(--ink-0);
+  background: transparent;
+}
+
+/* Hero figures: hairline-divided columns, no boxed tiles */
+.sol-psim-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+
+.sol-psim-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 20px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  min-width: 0;
+}
+
+.sol-psim-metric:first-child {
+  padding-left: 0;
+}
+
+.sol-psim-metric + .sol-psim-metric {
+  border-left: 1px solid var(--border);
+}
+
+.sol-psim-metric-k {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.sol-psim-metric-v {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  word-spacing: 0.06em;
+  line-height: 1.15;
+  color: var(--ink-0);
+}
+
+.sol-psim-metric-v.is-emerald {
+  color: var(--allow);
+}
+
+.sol-psim-metric-sub {
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+/* Section label: hairline + title left, mono meta right */
+.sol-psim-section-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  padding-top: 16px;
+  margin-bottom: -6px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.sol-psim-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-0);
+}
+
+.sol-psim-section-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* Comparison bars: label · track · value on one line */
+.sol-psim-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sol-psim-bar-row {
+  display: grid;
+  grid-template-columns: minmax(0, 16rem) minmax(0, 1fr) 6rem;
+  grid-template-areas: 'label track val';
+  align-items: center;
+  column-gap: 16px;
+}
+
+.sol-psim-bar-top {
+  display: contents;
+}
+
+.sol-psim-bar-label {
+  grid-area: label;
+  font-size: 12.5px;
+  color: var(--ink-1);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sol-psim-bar-val {
+  grid-area: val;
+  font-size: 12.5px;
+  color: var(--ink-0);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sol-psim-bar-track {
+  grid-area: track;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: #ebecef;
+  overflow: hidden;
+}
+
+.sol-psim-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+}
+
+.sol-psim-bar-fill.is-tg {
+  background: var(--allow);
+}
+
+.sol-psim-bar-fill.is-curator {
+  background: #71717a;
+}
+
+.sol-psim-bar-fill.is-base {
+  background: #c4c4cb;
+}
+
+/* Telemetry + regime ledgers share one column-divider grammar */
+.sol-psim-prob-strip,
+.sol-psim-regimes {
+  display: grid;
+  grid-template-columns: repeat(var(--psim-cols, 4), minmax(0, 1fr));
+  gap: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.sol-psim-prob-cell,
+.sol-psim-regime-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 16px;
+  border-radius: 0;
+  background: transparent;
+  border: 0;
+  min-width: 0;
+}
+
+.sol-psim-prob-cell:first-child,
+.sol-psim-regime-pill:first-child {
+  padding-left: 0;
+}
+
+.sol-psim-prob-cell + .sol-psim-prob-cell,
+.sol-psim-regime-pill + .sol-psim-regime-pill {
+  border-left: 1px solid var(--border);
+}
+
+.sol-psim-prob-k,
+.sol-psim-regime-name {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-psim-prob-v,
+.sol-psim-regime-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-0);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.sol-psim-prob-v.is-emerald {
+  color: var(--allow);
+}
+
+.sol-psim-footnote {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.5;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+@media (min-width: 901px) {
+  .sol-psim-prob-strip {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.9fr) minmax(0, 1.5fr);
+  }
+  .sol-psim-prob-v {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .sol-psim-head {
+    align-items: flex-start;
+  }
+  .sol-psim-metric-v {
+    font-size: 24px;
+  }
+  .sol-psim-prob-strip,
+  .sol-psim-regimes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 14px;
+  }
+  .sol-psim-prob-cell:nth-child(2n + 1),
+  .sol-psim-regime-pill:nth-child(2n + 1) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .sol-psim-card {
+    padding: 16px 14px 14px;
+    gap: 14px;
+  }
+  .sol-psim-controls {
+    width: 100%;
+  }
+  .sol-psim-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sol-psim-metric,
+  .sol-psim-metric:first-child {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'k v' 'sub sub';
+    align-items: baseline;
+    column-gap: 12px;
+    padding: 12px 0;
+  }
+  .sol-psim-metric:first-child {
+    padding-top: 0;
+  }
+  .sol-psim-metric + .sol-psim-metric {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .sol-psim-metric-k {
+    grid-area: k;
+  }
+  .sol-psim-metric-v {
+    grid-area: v;
+    font-size: 22px;
+    text-align: right;
+  }
+  .sol-psim-metric-sub {
+    grid-area: sub;
+  }
+  .sol-psim-bar-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'label val' 'track track';
+    row-gap: 6px;
+  }
+  /* Telemetry + regimes collapse to label · value rows */
+  .sol-psim-prob-strip,
+  .sol-psim-regimes {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+  .sol-psim-prob-cell,
+  .sol-psim-regime-pill,
+  .sol-psim-prob-cell:nth-child(2n + 1),
+  .sol-psim-regime-pill:nth-child(2n + 1) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 2px 12px;
+    padding: 9px 0;
+    border-left: 0;
+  }
+  .sol-psim-prob-cell + .sol-psim-prob-cell,
+  .sol-psim-regime-pill + .sol-psim-regime-pill {
+    border-left: 0;
+    border-top: 1px solid #f0f1f3;
+  }
+  .sol-psim-prob-v,
+  .sol-psim-regime-val {
+    flex: 0 0 auto;
+    margin-left: auto;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .sol-psim-prob-k,
+  .sol-psim-regime-name {
+    flex: 0 1 auto;
+    overflow: visible;
+  }
+  .sol-vaults-filter-row {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+  }
+  .sol-vaults-filter-row .sol-opp-filter-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-width: 0;
+  }
+  .sol-vaults-filter-row .sol-opp-filter-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .sol-vaults-filter-row .sol-opp-filter-btn {
+    flex: 0 0 auto;
+  }
+  .sol-vaults-asset-pills {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-radius: 12px;
+  }
+  .sol-vaults-asset-btn {
+    padding: 6px 4px;
+    border-radius: 9px;
+  }
+}
+
+/* ==========================================================================
+   Kamino Earn Architecture (Hero Banner, Featured Sparkline Cards,
+   2-Column Highlights, Multi-Line Growth Curve & Inline Vault Search)
+   ========================================================================== */
+.sol-km-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.65fr);
+  align-items: center;
+  gap: 18px;
+  padding: 24px 26px;
+  border-radius: 14px;
+  background: linear-gradient(115deg, #0a111a 0%, #102426 56%, #1d4439 100%);
+  color: #f4f7f9;
+  border: 1px solid rgba(16, 185, 129, 0.22);
+  overflow: hidden;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.sol-km-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sol-km-hero-eyebrow {
+  font-family: var(--font-display);
+  font-size: 30px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  color: #ffffff;
+}
+
+.sol-km-hero-title {
+  margin: 2px 0 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: #ecfdf5;
+}
+
+.sol-km-hero-sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(226, 236, 240, 0.78);
+  max-width: 520px;
+}
+
+.sol-km-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.sol-km-hero-cta {
+  border: none;
+  background: #ffffff;
+  color: #0a0a0a;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 16px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.sol-km-hero-cta:hover {
+  background: #ecfdf5;
+  transform: translateY(-1px);
+}
+
+.sol-km-hero-ghost {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  color: #f4f7f9;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 8px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.sol-km-hero-ghost:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sol-km-hero-art {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.sol-km-hero-svg {
+  width: 210px;
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* Featured 4-Card Sparkline Grid */
+.sol-km-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.sol-km-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sol-km-sec-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink-0);
+  letter-spacing: -0.01em;
+}
+
+.sol-km-sec-sub {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+.sol-km-sec-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sol-km-featured-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sol-km-feat-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  padding: 14px 0 0;
+  border-radius: 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
+  min-width: 0;
+}
+
+.sol-km-feat-card:hover {
+  border-color: var(--ink-0);
+  box-shadow: 0 4px 14px rgba(10, 10, 10, 0.05);
+  transform: translateY(-1px);
+}
+
+.sol-km-feat-card.is-selected {
+  border-color: #059669;
+  box-shadow: 0 0 0 1px #059669;
+}
+
+.sol-km-feat-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 12px;
+  min-width: 0;
+}
+
+.sol-km-feat-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+}
+
+.sol-km-feat-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sol-km-feat-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-km-feat-cur {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-km-feat-rate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 14px 6px;
+}
+
+.sol-km-feat-k {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.sol-km-feat-apy {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--allow);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.sol-km-spark-svg {
+  width: 100%;
+  height: 58px;
+  display: block;
+}
+
+.sol-km-feat-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid #f0f1f3;
+  background: #fafafa;
+  font-size: 11.5px;
+}
+
+.sol-km-feat-fk {
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-km-feat-fv {
+  color: var(--ink-0);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Kamino 2-Column Highlights (Highest Probability + Yield Highlights) */
+.sol-km-highlights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.sol-km-hl-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sol-km-hl-list {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.sol-km-hl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 14px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.12s ease;
+  min-width: 0;
+}
+
+.sol-km-hl-row + .sol-km-hl-row {
+  border-top: 1px solid #f0f1f3;
+}
+
+.sol-km-hl-row:hover {
+  background: #f9fafb;
+}
+
+.sol-km-hl-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sol-km-hl-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+.sol-km-hl-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sol-km-hl-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-km-hl-sub {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sol-km-hl-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.sol-km-hl-apy {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--allow);
+  white-space: nowrap;
+}
+
+.sol-km-hl-tvl {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* Kamino Performance Multi-Line SVG Chart inside #solVaultProfitSim */
+.sol-km-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.sol-km-chart-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sol-km-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.sol-km-legend-swatch {
+  width: 12px;
+  height: 2.5px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.sol-km-legend-swatch.is-tg {
+  background: #059669;
+}
+
+.sol-km-legend-swatch.is-curator {
+  background: #64748b;
+}
+
+.sol-km-legend-swatch.is-base {
+  background: #a1a1aa;
+}
+
+.sol-km-chart-svg {
+  width: 100%;
+  height: 162px;
+  display: block;
+}
+
+/* Explore Header & Inline Search */
+.sol-km-explore-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  flex: 0 0 auto;
+}
+
+.sol-km-filter-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sol-km-search-input {
+  height: 32px;
+  width: 195px;
+  max-width: 100%;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--ink-0);
+  font-size: 12px;
+  outline: none;
+}
+
+.sol-km-search-input:focus {
+  border-color: var(--ink-0);
+}
+
+@media (max-width: 960px) {
+  .sol-km-featured-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sol-km-highlights {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .sol-km-hero {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px 16px;
+  }
+  .sol-km-hero-art {
+    display: none;
+  }
+  .sol-km-hero-eyebrow {
+    font-size: 24px;
+  }
+  .sol-km-hero-title {
+    font-size: 15.5px;
+  }
+  .sol-km-featured-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sol-km-filter-right {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sol-km-search-input {
+    width: 100%;
+  }
+  .sol-km-chart-svg {
+    height: 138px;
+  }
+}
+
+/* ===== SOL-Only Carry & Loop Truth Lab (Condensed Risk-Adjusted Strategies) ===== */
+.sol-loop-sec {
+  margin-top: 20px;
+  padding: 20px 22px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px;
+}
+.sol-loop-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.sol-loop-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sol-loop-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.1);
+  color: #047857;
+}
+.sol-loop-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--text-muted, #64748b);
+}
+.sol-loop-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sol-loop-venue-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 0 14px;
+  border-top: 1px solid var(--border, #e2e8f0);
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  margin-bottom: 16px;
+}
+.sol-loop-venue-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sol-loop-venue-name {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #64748b);
+}
+.sol-loop-venue-metrics {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text, #0f172a);
+}
+.sol-loop-venue-item.is-edge .sol-loop-venue-metrics {
+  color: #047857;
+}
+.sol-loop-winners-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.sol-loop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--surface-subtle, #f8fafc);
+}
+.sol-loop-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.sol-loop-role-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.07);
+  color: var(--text, #0f172a);
+}
+.sol-loop-score {
+  font-size: 12px;
+  font-weight: 700;
+  color: #047857;
+}
+.sol-loop-card-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--text, #0f172a);
+}
+.sol-loop-card-mode {
+  font-size: 12px;
+  color: var(--text-muted, #475569);
+}
+.sol-loop-hero-nums {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border, #e2e8f0);
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+.sol-loop-num-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sol-loop-num-label {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+}
+.sol-loop-num-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+.sol-loop-num-val.is-emerald {
+  color: #047857;
+}
+.sol-loop-stat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+  color: var(--text-muted, #475569);
+}
+.sol-loop-rationale {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted, #475569);
+  flex: 1;
+}
+.sol-loop-card-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.sol-loop-plan-box {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.04);
+}
+.sol-loop-plan-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.sol-loop-plan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text, #0f172a);
+  margin-bottom: 10px;
+}
+.sol-loop-legs-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+}
+.sol-loop-leg-proto {
+  font-weight: 600;
+  color: #047857;
+}
+.sol-loop-table-wrap {
+  margin-top: 16px;
+  overflow-x: auto;
+  border-top: 1px solid var(--border, #e2e8f0);
+  padding-top: 12px;
+}
+.sol-loop-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.sol-loop-table th,
+.sol-loop-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  vertical-align: top;
+}
+.sol-loop-table th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #64748b);
+  white-space: nowrap;
+}
+.sol-loop-tbl-name {
+  font-weight: 600;
+  color: var(--text, #0f172a);
+}
+.sol-loop-tbl-sub {
+  font-size: 11.5px;
+  color: var(--text-muted, #64748b);
+  max-width: 340px;
+}
+.sol-loop-table .is-emerald {
+  color: #047857;
+  font-weight: 600;
+}
+.sol-loop-table .is-danger {
+  color: #b91c1c;
+  font-weight: 600;
+}
+.sol-loop-status-badge {
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.sol-loop-status-badge.is-winner {
+  color: #047857;
+}
+.sol-loop-status-badge.is-pruned {
+  color: #991b1b;
+}
+.sol-loop-tag.is-warn {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+.sol-loop-jlp-sec {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+.sol-loop-jlp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.sol-loop-hist-strip {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.035);
+}
+.sol-loop-hist-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.sol-loop-hist-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  color: #047857;
+}
+.sol-loop-hist-ctrl {
+  font-size: 11px;
+  font-weight: 600;
+  color: #b91c1c;
+}
+.sol-loop-hist-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.sol-loop-hist-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sol-loop-hist-name {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text, #0f172a);
+}
+.sol-loop-hist-val {
+  font-size: 11.5px;
+  color: var(--text-muted, #475569);
+}
+.sol-loop-plan-warnings {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #e2e8f0);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sol-loop-plan-warn-item {
+  font-size: 11.5px;
+  color: #b45309;
+}
+.sol-aw-card {
+  margin-bottom: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--bg-surface, #ffffff);
+}
+.sol-aw-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.sol-aw-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sol-aw-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  color: #047857;
+  letter-spacing: 0.03em;
+}
+.sol-aw-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+.sol-aw-regime-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.sol-aw-regime-pill.is-bull {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.sol-aw-regime-pill.is-bear {
+  background: rgba(217, 119, 6, 0.13);
+  color: #b45309;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+}
+.sol-aw-sig-metrics {
+  font-size: 12px;
+  color: var(--text, #0f172a);
+  margin-bottom: 4px;
+}
+.sol-aw-action {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted, #475569);
+}
+.sol-aw-gates-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #e2e8f0);
+  margin-bottom: 8px;
+}
+.sol-aw-gates-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text, #0f172a);
+}
+.sol-aw-cycle-meta {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+}
+.sol-aw-gates-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.sol-aw-gate-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--bg-well, #f8fafc);
+}
+.sol-aw-gate-item.is-pass {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.035);
+}
+.sol-aw-gate-item.is-fail {
+  border-color: rgba(185, 28, 28, 0.28);
+  background: rgba(185, 28, 28, 0.035);
+}
+.sol-aw-gate-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.sol-aw-gate-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.sol-aw-gate-badge.is-pass {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+}
+.sol-aw-gate-badge.is-fail {
+  background: rgba(185, 28, 28, 0.14);
+  color: #b91c1c;
+}
+.sol-aw-gate-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text, #0f172a);
+}
+.sol-aw-gate-summary {
+  font-size: 11px;
+  color: var(--text-muted, #475569);
+}
+.sol-aw-table-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.sol-aw-table tr.is-strategy-row {
+  background: rgba(16, 185, 129, 0.055);
+}
+
+@media (max-width: 960px) {
+  .sol-loop-winners-grid,
+  .sol-loop-jlp-grid,
+  .sol-loop-hist-grid,
+  .sol-loop-venue-strip,
+  .sol-aw-gates-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+

@@ -27,6 +27,13 @@ import {
   type SolanaIncomingTransferInput,
 } from '../solana/position-monitor.js';
 import { fetchSolanaOpportunities } from '../solana/opportunities.js';
+import { fetchSolanaVaults } from '../solana/vaults.js';
+import { fetchLiveSolanaProfitSimulation } from '../solana/profit-simulator.js';
+import {
+  fetchLiveHighProbabilitySimulation,
+  MAX_PROB_SIM_PATHS,
+  MIN_PROB_SIM_PATHS,
+} from '../solana/probability-simulator.js';
 import {
   buildSmartContractGuardPreview,
   fetchSolanaIntelligence,
@@ -35,6 +42,26 @@ import {
   runSolanaIntelligenceFeedback,
   type IntelligenceFeedbackObservationRequest,
 } from '../solana/intelligence.js';
+import {
+  buildSolLoopExecutionPlan,
+  evaluateAndCondenseSolLoopStrategies,
+  fetchLiveSolLoopMarketSnapshot,
+  SOL_LOOP_LEVERAGE_TIERS,
+  SOL_LOOP_STRATEGY_SPECS,
+  type SolLoopLeverageTier,
+  type SolLoopStrategyId,
+} from '../solana/sol-loop-strategies.js';
+import {
+  buildJlpLoopExecutionPlan,
+  evaluateAndCondenseJlpStrategies,
+  fetchLiveJlpMarketSnapshot,
+  JLP_STRATEGY_SPECS,
+  type JlpLoopStrategyId,
+} from '../solana/jlp-loop-strategies.js';
+import {
+  fetchRealSolHistoricalSeries,
+  runSolHistoricalBacktest,
+} from '../solana/sol-historical-backtest.js';
 import type { InFlightCoalescer } from './cache.js';
 
 const MAX_SOLANA_JSON_BODY_BYTES = 32_768; // 32 KiB strict cap for Solana rent/yield/dust/intelligence endpoints
@@ -154,6 +181,342 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       reply(200, result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch Solana intelligence.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if ((method === 'GET' || method === 'POST') && pathname === '/api/solana/simulate-profit') {
+    let principalUsd = 10_000;
+    let horizonDays = 365;
+    let vaultId: string | undefined;
+    let cleanAddress: string | undefined;
+
+    if (method === 'GET') {
+      const rawAmt = url.searchParams.get('principalUsd') ?? url.searchParams.get('amountUsd');
+      if (rawAmt !== null && rawAmt.trim() !== '') {
+        const parsed = Number(rawAmt);
+        if (!Number.isFinite(parsed) || parsed < 10 || parsed > 100_000_000) {
+          reply(400, { error: 'principalUsd must be a finite number between 10 and 100000000.' });
+          return true;
+        }
+        principalUsd = parsed;
+      }
+      const rawDays = url.searchParams.get('horizonDays');
+      if (rawDays !== null && rawDays.trim() !== '') {
+        const parsed = Number(rawDays);
+        if (!Number.isInteger(parsed) || parsed < 7 || parsed > 1095) {
+          reply(400, { error: 'horizonDays must be an integer between 7 and 1095.' });
+          return true;
+        }
+        horizonDays = parsed;
+      }
+      const rawVaultId = url.searchParams.get('vaultId');
+      if (rawVaultId !== null && rawVaultId.trim() !== '') {
+        if (rawVaultId.length > 80) {
+          reply(400, { error: 'vaultId is too long.' });
+          return true;
+        }
+        vaultId = rawVaultId.trim();
+      }
+      const rawAddr = url.searchParams.get('address');
+      if (rawAddr !== null && rawAddr.trim() !== '') {
+        try {
+          cleanAddress = validateSolanaMonitorAddress(rawAddr);
+        } catch (err) {
+          reply(400, {
+            error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+          });
+          return true;
+        }
+      }
+    } else {
+      const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+      if (!isPlainRecord(rawBody)) {
+        reply(400, { error: 'Request body must be a JSON object.' });
+        return true;
+      }
+      const hasAmt = rawBody.principalUsd !== undefined || rawBody.amountUsd !== undefined;
+      if (hasAmt) {
+        const rawAmt = rawBody.principalUsd !== undefined ? rawBody.principalUsd : rawBody.amountUsd;
+        if (typeof rawAmt !== 'number' || !Number.isFinite(rawAmt) || rawAmt < 10 || rawAmt > 100_000_000) {
+          reply(400, { error: 'principalUsd must be a finite number between 10 and 100000000.' });
+          return true;
+        }
+        principalUsd = rawAmt;
+      }
+      if (rawBody.horizonDays !== undefined) {
+        if (
+          typeof rawBody.horizonDays !== 'number' ||
+          !Number.isInteger(rawBody.horizonDays) ||
+          rawBody.horizonDays < 7 ||
+          rawBody.horizonDays > 1095
+        ) {
+          reply(400, { error: 'horizonDays must be an integer between 7 and 1095.' });
+          return true;
+        }
+        horizonDays = rawBody.horizonDays;
+      }
+      if (rawBody.vaultId !== undefined && rawBody.vaultId !== null) {
+        if (typeof rawBody.vaultId !== 'string' || rawBody.vaultId.length > 80) {
+          reply(400, { error: 'vaultId must be a string (<= 80 chars).' });
+          return true;
+        }
+        if (rawBody.vaultId.trim()) vaultId = rawBody.vaultId.trim();
+      }
+      if (rawBody.address !== undefined && rawBody.address !== null) {
+        if (typeof rawBody.address !== 'string') {
+          reply(400, { error: 'address must be a valid Solana base58 string.' });
+          return true;
+        }
+        if (rawBody.address.trim() !== '') {
+          try {
+            cleanAddress = validateSolanaMonitorAddress(rawBody.address);
+          } catch (err) {
+            reply(400, {
+              error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+            });
+            return true;
+          }
+        }
+      }
+    }
+
+    try {
+      const result = await fetchLiveSolanaProfitSimulation({
+        principalUsd,
+        horizonDays,
+        vaultId,
+        address: cleanAddress,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to simulate Solana profit.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if ((method === 'GET' || method === 'POST') && pathname === '/api/solana/probability-sim') {
+    let principalUsd: number | undefined;
+    let horizonDays: number | undefined;
+    let numPaths: number | undefined;
+    let seed: number | undefined;
+    let cleanAddress: string | undefined;
+
+    if (method === 'GET') {
+      const rawAmt = url.searchParams.get('principalUsd') ?? url.searchParams.get('amountUsd');
+      if (rawAmt !== null && rawAmt.trim() !== '') {
+        const parsed = Number(rawAmt);
+        if (!Number.isFinite(parsed) || parsed < 10 || parsed > 100_000_000) {
+          reply(400, { error: 'principalUsd must be a finite number between 10 and 100000000.' });
+          return true;
+        }
+        principalUsd = parsed;
+      }
+      const rawDays = url.searchParams.get('horizonDays');
+      if (rawDays !== null && rawDays.trim() !== '') {
+        const parsed = Number(rawDays);
+        if (!Number.isInteger(parsed) || parsed < 7 || parsed > 1095) {
+          reply(400, { error: 'horizonDays must be an integer between 7 and 1095.' });
+          return true;
+        }
+        horizonDays = parsed;
+      }
+      const rawPaths = url.searchParams.get('numPaths');
+      if (rawPaths !== null && rawPaths.trim() !== '') {
+        const parsed = Number(rawPaths);
+        if (!Number.isInteger(parsed) || parsed < MIN_PROB_SIM_PATHS || parsed > MAX_PROB_SIM_PATHS) {
+          reply(400, { error: `numPaths must be an integer between ${MIN_PROB_SIM_PATHS} and ${MAX_PROB_SIM_PATHS}.` });
+          return true;
+        }
+        numPaths = parsed;
+      }
+      const rawSeed = url.searchParams.get('seed');
+      if (rawSeed !== null && rawSeed.trim() !== '') {
+        const parsed = Number(rawSeed);
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 0xffffffff) {
+          reply(400, { error: 'seed must be a non-negative 32-bit integer.' });
+          return true;
+        }
+        seed = parsed;
+      }
+      const rawAddr = url.searchParams.get('address');
+      if (rawAddr !== null && rawAddr.trim() !== '') {
+        try {
+          cleanAddress = validateSolanaMonitorAddress(rawAddr);
+        } catch (err) {
+          reply(400, {
+            error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+          });
+          return true;
+        }
+      }
+    } else {
+      const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+      if (!isPlainRecord(rawBody)) {
+        reply(400, { error: 'Request body must be a JSON object.' });
+        return true;
+      }
+      const hasAmt = rawBody.principalUsd !== undefined || rawBody.amountUsd !== undefined;
+      if (hasAmt) {
+        const rawAmt = rawBody.principalUsd !== undefined ? rawBody.principalUsd : rawBody.amountUsd;
+        if (typeof rawAmt !== 'number' || !Number.isFinite(rawAmt) || rawAmt < 10 || rawAmt > 100_000_000) {
+          reply(400, { error: 'principalUsd must be a finite number between 10 and 100000000.' });
+          return true;
+        }
+        principalUsd = rawAmt;
+      }
+      if (rawBody.horizonDays !== undefined) {
+        if (
+          typeof rawBody.horizonDays !== 'number' ||
+          !Number.isInteger(rawBody.horizonDays) ||
+          rawBody.horizonDays < 7 ||
+          rawBody.horizonDays > 1095
+        ) {
+          reply(400, { error: 'horizonDays must be an integer between 7 and 1095.' });
+          return true;
+        }
+        horizonDays = rawBody.horizonDays;
+      }
+      if (rawBody.numPaths !== undefined) {
+        if (
+          typeof rawBody.numPaths !== 'number' ||
+          !Number.isInteger(rawBody.numPaths) ||
+          rawBody.numPaths < MIN_PROB_SIM_PATHS ||
+          rawBody.numPaths > MAX_PROB_SIM_PATHS
+        ) {
+          reply(400, { error: `numPaths must be an integer between ${MIN_PROB_SIM_PATHS} and ${MAX_PROB_SIM_PATHS}.` });
+          return true;
+        }
+        numPaths = rawBody.numPaths;
+      }
+      if (rawBody.seed !== undefined) {
+        if (typeof rawBody.seed !== 'number' || !Number.isInteger(rawBody.seed) || rawBody.seed < 0 || rawBody.seed > 0xffffffff) {
+          reply(400, { error: 'seed must be a non-negative 32-bit integer.' });
+          return true;
+        }
+        seed = rawBody.seed;
+      }
+      if (rawBody.address !== undefined && rawBody.address !== null) {
+        if (typeof rawBody.address !== 'string') {
+          reply(400, { error: 'address must be a valid Solana base58 string.' });
+          return true;
+        }
+        if (rawBody.address.trim() !== '') {
+          try {
+            cleanAddress = validateSolanaMonitorAddress(rawBody.address);
+          } catch (err) {
+            reply(400, {
+              error: err instanceof Error ? err.message : 'address must be a valid Solana base58 public key.',
+            });
+            return true;
+          }
+        }
+      }
+    }
+
+    try {
+      const result = await fetchLiveHighProbabilitySimulation({
+        principalUsd,
+        horizonDays,
+        numPaths: numPaths ?? 1_500,
+        seed,
+        address: cleanAddress,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to run Solana probability simulation.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/vaults') {
+    const rawAddr =
+      url.searchParams.get('address') ??
+      url.searchParams.get('ownerAddress') ??
+      url.searchParams.get('solanaAddress');
+    let cleanAddress: string | undefined;
+    if (rawAddr !== null && rawAddr.trim() !== '') {
+      try {
+        cleanAddress = validateSolanaMonitorAddress(rawAddr);
+      } catch (err) {
+        reply(400, {
+          error:
+            err instanceof Error
+              ? err.message
+              : 'address must be a valid Solana base58 public key.',
+        });
+        return true;
+      }
+    }
+    const refreshRaw = url.searchParams.get('refresh');
+    let refresh = false;
+    if (refreshRaw !== null && refreshRaw !== '') {
+      if (refreshRaw === '1' || refreshRaw === 'true') {
+        refresh = true;
+      } else if (refreshRaw === '0' || refreshRaw === 'false') {
+        refresh = false;
+      } else {
+        reply(400, { error: "refresh must be 'true', 'false', '1', or '0'." });
+        return true;
+      }
+    }
+    try {
+      const result = await fetchSolanaVaults({ address: cleanAddress, refresh });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana vaults.';
+      reply(400, { error: msg });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/solana/vaults') {
+    const rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+    if (!isPlainRecord(rawBody)) {
+      reply(400, { error: 'Request body must be a JSON object.' });
+      return true;
+    }
+    const rawAddr =
+      rawBody.address !== undefined
+        ? rawBody.address
+        : rawBody.ownerAddress !== undefined
+        ? rawBody.ownerAddress
+        : rawBody.solanaAddress;
+    let cleanAddress: string | undefined;
+    if (rawAddr !== undefined && rawAddr !== null) {
+      if (typeof rawAddr !== 'string') {
+        reply(400, { error: 'address must be a valid Solana base58 string.' });
+        return true;
+      }
+      if (rawAddr.trim() !== '') {
+        try {
+          cleanAddress = validateSolanaMonitorAddress(rawAddr);
+        } catch (err) {
+          reply(400, {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'address must be a valid Solana base58 public key.',
+          });
+          return true;
+        }
+      }
+    }
+    if (rawBody.refresh !== undefined && typeof rawBody.refresh !== 'boolean') {
+      reply(400, { error: 'refresh must be a boolean.' });
+      return true;
+    }
+    try {
+      const result = await fetchSolanaVaults({
+        address: cleanAddress,
+        refresh: rawBody.refresh === true,
+      });
+      reply(200, result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch Solana vaults.';
       reply(400, { error: msg });
     }
     return true;
@@ -1245,6 +1608,184 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       }
     }
     reply(200, { ok: true, count: signatures.length, signatures, results });
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/sol-loops') {
+    const rawPrincipal = url.searchParams.get('principalSol');
+    const principalSol = rawPrincipal !== null && rawPrincipal.trim() !== '' ? Number(rawPrincipal) : 100;
+    if (!Number.isFinite(principalSol) || principalSol < 1 || principalSol > 100_000) {
+      reply(400, { error: 'principalSol must be a finite number between 1 and 100000.' });
+      return true;
+    }
+
+    const rawTier = (url.searchParams.get('leverageTier') ?? '7.5x').trim();
+    const validTiers = new Set<string>(SOL_LOOP_LEVERAGE_TIERS.map((t) => t.id));
+    if (!validTiers.has(rawTier)) {
+      reply(400, { error: `leverageTier must be one of: ${Array.from(validTiers).join(', ')}.` });
+      return true;
+    }
+    const leverageTier = rawTier as SolLoopLeverageTier;
+
+    const rawPaths = url.searchParams.get('paths');
+    const paths = rawPaths !== null && rawPaths.trim() !== '' ? Number(rawPaths) : 1000;
+    if (!Number.isInteger(paths) || paths < 100 || paths > 3000) {
+      reply(400, { error: 'paths must be an integer between 100 and 3000.' });
+      return true;
+    }
+
+    const rawHorizon = url.searchParams.get('horizonDays');
+    const horizonDays = rawHorizon !== null && rawHorizon.trim() !== '' ? Number(rawHorizon) : 365;
+    if (!Number.isInteger(horizonDays) || horizonDays < 30 || horizonDays > 730) {
+      reply(400, { error: 'horizonDays must be an integer between 30 and 730.' });
+      return true;
+    }
+
+    const refreshParam = (url.searchParams.get('refresh') ?? '').trim().toLowerCase();
+    const forceRefresh = refreshParam === '1' || refreshParam === 'true';
+
+    try {
+      const [market, jlpMarket] = await Promise.all([
+        fetchLiveSolLoopMarketSnapshot({
+          principalSol,
+          forceRefresh,
+        }),
+        fetchLiveJlpMarketSnapshot({ forceRefresh }).catch(() => null),
+      ]);
+      const result = evaluateAndCondenseSolLoopStrategies(market, {
+        principalSol,
+        leverageTier,
+        paths,
+        horizonDays,
+      });
+      const solUsd = market.borrowVenues.marginfi.oracleSolPriceUsd ?? 60;
+      const principalUsd = Math.max(100, Math.round(principalSol * solUsd));
+      const jlpComparison = jlpMarket
+        ? evaluateAndCondenseJlpStrategies(jlpMarket, {
+            principalUsd,
+            paths,
+            horizonDays,
+          })
+        : null;
+      reply(200, {
+        ...result,
+        availableLeverageTiers: SOL_LOOP_LEVERAGE_TIERS,
+        jlpComparison,
+      });
+    } catch (err) {
+      reply(502, {
+        error: err instanceof Error ? err.message : 'Failed to evaluate live SOL loop strategies.',
+      });
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/solana/sol-loops/plan') {
+    let body: unknown;
+    try {
+      body = await readJsonBody(req, MAX_SOLANA_JSON_BODY_BYTES);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid JSON request body.';
+      reply(msg.toLowerCase().includes('too large') ? 413 : 400, { error: msg });
+      return true;
+    }
+    if (!isPlainRecord(body)) {
+      reply(400, { error: 'Request body must be a JSON object.' });
+      return true;
+    }
+
+    const validSolIds = new Set<string>(SOL_LOOP_STRATEGY_SPECS.map((s) => s.id));
+    const validJlpIds = new Set<string>(JLP_STRATEGY_SPECS.map((s) => s.id));
+    const strategyId = String(body.strategyId ?? '').trim();
+    const isSolStrategy = validSolIds.has(strategyId);
+    const isJlpStrategy = validJlpIds.has(strategyId);
+    if (!isSolStrategy && !isJlpStrategy) {
+      reply(400, {
+        error: `strategyId must be one of: ${[...validSolIds, ...validJlpIds].join(', ')}.`,
+      });
+      return true;
+    }
+
+    const rawAction = String(body.action ?? 'enter').trim().toLowerCase();
+    if (rawAction !== 'enter' && rawAction !== 'unwind') {
+      reply(400, { error: 'action must be "enter" or "unwind".' });
+      return true;
+    }
+
+    let targetLeverage: number | undefined;
+    if (body.targetLeverage !== undefined && body.targetLeverage !== null) {
+      if (typeof body.targetLeverage !== 'number' || !Number.isFinite(body.targetLeverage) || body.targetLeverage < 1 || body.targetLeverage > 10) {
+        reply(400, { error: 'targetLeverage must be a finite number between 1 and 10.' });
+        return true;
+      }
+      targetLeverage = body.targetLeverage;
+    }
+
+    if (isJlpStrategy) {
+      const rawPrincipalUsd = body.principalUsd === undefined ? 10_000 : body.principalUsd;
+      if (typeof rawPrincipalUsd !== 'number' || !Number.isFinite(rawPrincipalUsd) || rawPrincipalUsd < 100 || rawPrincipalUsd > 10_000_000) {
+        reply(400, { error: 'principalUsd must be a finite number between 100 and 10000000.' });
+        return true;
+      }
+      try {
+        const plan = await buildJlpLoopExecutionPlan({
+          strategyId: strategyId as JlpLoopStrategyId,
+          action: rawAction,
+          principalUsd: rawPrincipalUsd,
+          targetLeverage,
+        });
+        reply(200, plan);
+      } catch (err) {
+        reply(502, {
+          error: err instanceof Error ? err.message : 'Failed to build JLP loop execution plan.',
+        });
+      }
+      return true;
+    }
+
+    const rawPrincipalVal = body.principalSol === undefined ? 100 : body.principalSol;
+    if (typeof rawPrincipalVal !== 'number' || !Number.isFinite(rawPrincipalVal) || rawPrincipalVal < 0.1 || rawPrincipalVal > 100_000) {
+      reply(400, { error: 'principalSol must be a finite number between 0.1 and 100000.' });
+      return true;
+    }
+    const principalSol = rawPrincipalVal;
+
+    const rawTier = body.leverageTier === undefined ? '7.5x' : String(body.leverageTier).trim();
+    const validTiers = new Set<string>(SOL_LOOP_LEVERAGE_TIERS.map((t) => t.id));
+    if (!validTiers.has(rawTier)) {
+      reply(400, { error: `leverageTier must be one of: ${Array.from(validTiers).join(', ')}.` });
+      return true;
+    }
+
+    try {
+      const plan = await buildSolLoopExecutionPlan({
+        strategyId: strategyId as SolLoopStrategyId,
+        action: rawAction,
+        principalSol,
+        leverageTier: rawTier as SolLoopLeverageTier,
+        targetLeverage,
+      });
+      reply(200, plan);
+    } catch (err) {
+      reply(502, {
+        error: err instanceof Error ? err.message : 'Failed to build SOL loop execution plan.',
+      });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/sol-backtest') {
+    const refreshParam = (url.searchParams.get('refresh') ?? '').trim().toLowerCase();
+    const forceRefresh = refreshParam === '1' || refreshParam === 'true';
+    try {
+      const { series, marketExtras, degradedSources } = await fetchRealSolHistoricalSeries({ forceRefresh });
+      const result = runSolHistoricalBacktest(series, degradedSources, marketExtras);
+      reply(200, result);
+    } catch (err) {
+      reply(502, {
+        error: err instanceof Error ? err.message : 'Failed to run historical SOL backtest.',
+      });
+    }
     return true;
   }
 

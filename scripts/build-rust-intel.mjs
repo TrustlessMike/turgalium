@@ -30,6 +30,7 @@ const REQUIRED_EXPORTS = [
   'wasm_eval_and_rank',
   'wasm_self_improve',
   'wasm_policy_hash',
+  'wasm_optimize_portfolio',
 ];
 
 function buildAugmentedEnv() {

@@ -216,6 +216,7 @@ export interface SolanaPositionItem {
   netCarryApyPct?: number | null;
   borrowSummary?: string | null;
   netUsdValue?: number | null;
+  isIsolatedBadDebt?: boolean;
   emodeActive?: boolean;
   accountAddress?: string | null;
   appUrl: string | null;
@@ -274,6 +275,8 @@ export interface SolanaPositionMonitorSummary {
   yieldingUsd: number;
   dustUsd: number;
   totalDebtUsd: number;
+  isolatedBadDebtUsd?: number;
+  isolatedBadDebtAccountsCount?: number;
   annualBorrowCostUsd?: number;
   netAnnualYieldUsd?: number;
   solBalance: number;
@@ -3338,6 +3341,8 @@ async function computeFreshSolanaPositionMonitor(
 
   // 3. Kamino Main Market live lending obligations (deposits + debt/LTV/health, continuous APY <-> APR)
   let totalDebtUsd = 0;
+  let isolatedBadDebtUsd = 0;
+  let isolatedBadDebtAccountsCount = 0;
   let annualBorrowCostUsd = 0;
   for (const ob of kaminoObligationsRes.obligations) {
     totalDebtUsd += ob.totalBorrowUsd;
@@ -3499,7 +3504,13 @@ async function computeFreshSolanaPositionMonitor(
         degradedSources.add('marginfi_lending');
       }
 
-      totalDebtUsd += evaluated.totalBorrowUsd;
+      const isBadDebt = evaluated.isIsolatedBadDebt;
+      if (isBadDebt) {
+        isolatedBadDebtUsd += evaluated.totalBorrowUsd;
+        isolatedBadDebtAccountsCount += 1;
+      } else {
+        totalDebtUsd += evaluated.totalBorrowUsd;
+      }
       const borrowParts: string[] = [];
       let mfiBorrowApyNum = 0;
       let mfiBorrowDen = 0;
@@ -3514,7 +3525,7 @@ async function computeFreshSolanaPositionMonitor(
             : legBorrowAprPct === 0
             ? 0
             : null;
-        if (b.usdValue !== null && b.usdValue > 0 && legBorrowApyPct !== null && legBorrowApyPct > 0) {
+        if (!isBadDebt && b.usdValue !== null && b.usdValue > 0 && legBorrowApyPct !== null && legBorrowApyPct > 0) {
           // Use compounded borrow APY for accurate annualized borrow cost & net carry
           annualBorrowCostUsd += (b.usdValue * legBorrowApyPct) / 100;
           mfiBorrowApyNum += b.usdValue * legBorrowApyPct;
@@ -3528,7 +3539,11 @@ async function computeFreshSolanaPositionMonitor(
         );
       }
       const borrowSummary =
-        borrowParts.length > 0 ? `${borrowParts.join(' + ')} borrowed` : null;
+        borrowParts.length > 0
+          ? isBadDebt
+            ? `Isolated bad debt (${borrowParts.join(' + ')}) · non-recourse (excluded from net equity)`
+            : `${borrowParts.join(' + ')} borrowed`
+          : null;
       const marginfiBorrowAprPct = evaluated.weightedBorrowAprPct;
       const marginfiBorrowApyPct =
         mfiBorrowDen > 0
@@ -3537,12 +3552,13 @@ async function computeFreshSolanaPositionMonitor(
           ? aprToApyPct(marginfiBorrowAprPct, 'continuous')
           : null;
 
-      const riskTier: 'low' | 'moderate' | 'elevated' =
-        evaluated.healthStatus === 'at_risk'
-          ? 'elevated'
-          : evaluated.healthStatus === 'caution' || evaluated.totalBorrowUsd > 0
-          ? 'moderate'
-          : 'low';
+      const riskTier: 'low' | 'moderate' | 'elevated' = isBadDebt
+        ? 'low'
+        : evaluated.healthStatus === 'at_risk'
+        ? 'elevated'
+        : evaluated.healthStatus === 'caution' || evaluated.totalBorrowUsd > 0
+        ? 'moderate'
+        : 'low';
 
       for (let idx = 0; idx < evaluated.deposits.length; idx += 1) {
         const dep = evaluated.deposits[idx];
@@ -3643,15 +3659,16 @@ async function computeFreshSolanaPositionMonitor(
           isProtected: true,
           frozen: false,
           riskTier,
-          healthStatus: evaluated.healthStatus,
-          healthFactor: evaluated.healthFactor,
-          ltvPct: evaluated.ltvPct,
+          healthStatus: isBadDebt ? 'none' : evaluated.healthStatus,
+          healthFactor: isBadDebt ? null : evaluated.healthFactor,
+          ltvPct: isBadDebt ? null : evaluated.ltvPct,
           debtUsd: attachDebt ? evaluated.totalBorrowUsd : null,
           borrowAprPct: attachDebt ? marginfiBorrowAprPct : null,
           borrowApyPct: attachDebt ? marginfiBorrowApyPct : null,
-          netCarryApyPct,
+          netCarryApyPct: isBadDebt ? null : netCarryApyPct,
           borrowSummary: attachDebt ? borrowSummary : null,
-          netUsdValue: attachDebt ? evaluated.netEquityUsd : usdValue,
+          netUsdValue: isBadDebt ? 0 : attachDebt ? evaluated.netEquityUsd : usdValue,
+          isIsolatedBadDebt: isBadDebt || undefined,
           emodeActive: evaluated.emodeActive,
           accountAddress: evaluated.accountAddress,
           appUrl: 'https://app.0.xyz/',
@@ -3665,6 +3682,7 @@ async function computeFreshSolanaPositionMonitor(
     }
   }
   totalDebtUsd = round2(totalDebtUsd);
+  isolatedBadDebtUsd = round2(isolatedBadDebtUsd);
   annualBorrowCostUsd = round2(annualBorrowCostUsd);
 
   // Deterministic ordering: highest USD value first, then yielding > liquid, then symbol
@@ -3806,6 +3824,8 @@ async function computeFreshSolanaPositionMonitor(
       yieldingUsd,
       dustUsd,
       totalDebtUsd,
+      isolatedBadDebtUsd,
+      isolatedBadDebtAccountsCount,
       annualBorrowCostUsd,
       netAnnualYieldUsd,
       solBalance,
