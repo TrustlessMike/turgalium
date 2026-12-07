@@ -26,7 +26,7 @@
         rel="stylesheet"
       />
     </noscript>
-    <link rel="stylesheet" href="/styles.css?v=29" />
+    <link rel="stylesheet" href="/styles.css?v=30" />
   </head>
   <body>
     <!-- =============================================================== -->
@@ -42,6 +42,7 @@
 
           <nav class="site-links" aria-label="Primary navigation">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
+            <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
             <button type="button" class="link-btn" data-open-app="ai">AI</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
@@ -143,6 +144,7 @@
           </div>
           <div class="footer-right">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
+            <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
             <a
@@ -178,6 +180,9 @@
             <button type="button" class="app-tab active" data-view="scanner" role="tab">
               Sweep
               <span class="tab-count" id="tabLegCount">0</span>
+            </button>
+            <button type="button" class="app-tab" data-view="sol-yield" role="tab" id="appTabSolYield">
+              SOL Yield
             </button>
             <button type="button" class="app-tab" data-view="activity" role="tab">
               Activity
@@ -1035,6 +1040,13 @@
         </section>
 
         <!-- ======================================================= -->
+        <!-- VIEW 6: DEDICATED PURE SOL-DENOMINATED YIELD LAB        -->
+        <!-- ======================================================= -->
+        <section class="view-pane" id="view-sol-yield" aria-label="SOL Yield Desk">
+          <div id="solYieldStandaloneHost"></div>
+        </section>
+
+        <!-- ======================================================= -->
         <!-- VIEW 5: ZERO-KEY AI AGENT LAUNCHPAD (CHATGPT / CLAUDE)  -->
         <!-- ======================================================= -->
         <section class="view-pane" id="view-ai" aria-label="Launch with AI Agent">
@@ -1278,6 +1290,6 @@
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=35"></script>
+    <script type="module" src="/app.js?v=36"></script>
   </body>
 </html>

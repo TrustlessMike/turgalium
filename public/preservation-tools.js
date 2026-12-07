@@ -164,7 +164,7 @@ const state = {
   monitorSeq: 0,
   monitorPollTimer: null,
   monitorAgeTimer: null,
-  monitorActiveTab: 'positions', // 'positions' | 'vaults' | 'intel' | 'rates'
+  monitorActiveTab: 'positions', // 'positions' | 'vaults' | 'sol-yield' | 'intel' | 'rates'
   monitorShowAllPositions: false,
   vaultsData: null,
   vaultsLoading: false,
@@ -4485,10 +4485,6 @@ function renderSolanaVaultsPanel(activeAddr) {
   const simCard = renderVaultProfitSimulatorCard(allVaults, activeAddr);
   if (simCard) wrap.appendChild(simCard);
 
-  // 2c. Condensed Risk-Adjusted SOL-Only Carry & Loop Strategies (Live On-Chain Marginfi + Kamino + Jupiter)
-  const solLoopsCard = renderSolLoopCondensedPanel();
-  if (solLoopsCard) wrap.appendChild(solLoopsCard);
-
   // 3. Vault Execution Feedback Banner (reuses shared intelExecBanner if triggered from a 1-click vault)
   if (state.intelExecBanner && state.intelExecBanner.message) {
     const eb = el(
@@ -5493,6 +5489,13 @@ async function fetchSolanaPositionMonitor({ address, refresh = false, silent = f
         () => {}
       );
     }
+    if (!state.solLoopsLoading && state.monitorActiveTab === 'sol-yield' && Boolean(refresh)) {
+      fetchSolanaLoopsData({
+        principalSol: state.solLoopsPrincipalSol || 100,
+        leverageTier: state.solLoopsLeverageTier || '7.5x',
+        refresh: true,
+      }).catch(() => {});
+    }
     return normalized;
   } catch (err) {
     if (seq !== state.monitorSeq) return null;
@@ -5584,7 +5587,90 @@ function resolveMonitorSolanaAddress() {
   return '';
 }
 
+function renderSolYieldTabPanel() {
+  const wrap = el('div', 'sol-vaults-desk sol-yield-tab-desk');
+  wrap.id = 'solYieldTabDesk';
+
+  const sy = state.solLoopsBacktestData?.solYieldScorecard || null;
+  const strat = sy?.strategy || null;
+  const sig = sy?.liveSignal || null;
+  const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+
+  const kpiStrip = el('div', 'sol-mon-kpi-strip');
+  const modeVal = sig
+    ? sig.mode === 'LOOP_7_5X'
+      ? '7.5x jupSOL Loop'
+      : '1x jupSOL Spot'
+    : 'Syncing...';
+  const totalDays = state.solLoopsBacktestData?.totalDays;
+  const kpiDefs = [
+    {
+      label: `${isNum(totalDays) ? `${Math.round(Number(totalDays))}d ` : ''}Pure SOL CAGR`,
+      val: strat && isNum(strat.fullSolCagrPct) ? fmtSignedPct(strat.fullSolCagrPct, 2) : '—',
+      sub:
+        strat && isNum(strat.bullSolCagrPct) && isNum(strat.bearSolCagrPct)
+          ? `Bull ${fmtSignedPct(strat.bullSolCagrPct, 1)} · Bear ${fmtSignedPct(strat.bearSolCagrPct, 1)}`
+          : '100% SOL-denominated yield',
+      cls: 'is-emerald',
+    },
+    {
+      label: 'Live Pure-SOL Mode',
+      val: modeVal,
+      sub:
+        sig && isNum(sig.emaSpreadPct)
+          ? `3d-EMA spread ${fmtSignedPct(sig.emaSpreadPct, 2)}${isNum(sig.daysInCurrentMode) ? ` · ${Math.round(Number(sig.daysInCurrentMode))}d` : ''}`
+          : 'Live Kamino + Sanctum feed',
+      cls: sig && sig.mode === 'LOOP_7_5X' ? 'is-emerald' : '',
+    },
+    {
+      label: 'Max SOL Drawdown',
+      val: strat && isNum(strat.maxSolDrawdownPct) ? `${Number(strat.maxSolDrawdownPct).toFixed(2)}%` : '—',
+      sub:
+        strat && isNum(strat.stressSolCagrPct)
+          ? `3× Stress: ${fmtSignedPct(strat.stressSolCagrPct, 2)} SOL`
+          : 'Zero-lookahead causal guard',
+      cls: 'is-emerald',
+    },
+    {
+      label: 'Extra SOL vs Legacy 5%',
+      val:
+        strat && isNum(strat.extraSolVsLegacyNative)
+          ? `${Number(strat.extraSolVsLegacyNative) >= 0 ? '+' : ''}${Number(strat.extraSolVsLegacyNative).toFixed(2)} SOL`
+          : '—',
+      sub:
+        strat && isNum(strat.endSolPer100)
+          ? `${Number(strat.endSolPer100).toFixed(2)} SOL per 100 SOL`
+          : 'vs native validator staking',
+      cls: 'is-emerald',
+    },
+  ];
+  for (const k of kpiDefs) {
+    const tile = el('div', 'sol-mon-kpi');
+    tile.appendChild(el('span', 'sol-mon-kpi-label', k.label));
+    tile.appendChild(el('strong', `sol-mon-kpi-val mono tabular-nums ${k.cls}`.trim(), k.val));
+    tile.appendChild(el('span', 'sol-mon-kpi-sub', k.sub));
+    kpiStrip.appendChild(tile);
+  }
+  wrap.appendChild(kpiStrip);
+
+  const solLoopsCard = renderSolLoopCondensedPanel();
+  if (solLoopsCard) wrap.appendChild(solLoopsCard);
+  return wrap;
+}
+
+function renderStandaloneSolYieldView() {
+  const pane = document.getElementById('view-sol-yield');
+  const host = document.getElementById('solYieldStandaloneHost');
+  if (!pane || !host) return;
+  if (!pane.classList.contains('active')) {
+    if (host.childNodes.length > 0) host.replaceChildren();
+    return;
+  }
+  host.replaceChildren(renderSolYieldTabPanel());
+}
+
 function renderSolanaPositionMonitor() {
+  renderStandaloneSolYieldView();
   const host = document.getElementById('solanaPositionMonitor');
   if (!host) return;
 
@@ -5739,6 +5825,38 @@ function renderSolanaPositionMonitor() {
   });
   tabBar.appendChild(vaultsTabBtn);
 
+  const solYieldTabBtn = el(
+    'button',
+    `sol-mon-tab-btn${state.monitorActiveTab === 'sol-yield' ? ' is-active' : ''}`
+  );
+  solYieldTabBtn.type = 'button';
+  solYieldTabBtn.id = 'solMonitorTabSolYield';
+  solYieldTabBtn.setAttribute('role', 'tab');
+  solYieldTabBtn.setAttribute('aria-selected', String(state.monitorActiveTab === 'sol-yield'));
+  solYieldTabBtn.appendChild(el('span', '', 'SOL Yield'));
+  const syCagr = state.solLoopsBacktestData?.solYieldScorecard?.strategy?.fullSolCagrPct;
+  solYieldTabBtn.appendChild(
+    el(
+      'span',
+      'sol-mon-tab-pill is-emerald mono',
+      syCagr !== null && syCagr !== undefined && Number.isFinite(Number(syCagr))
+        ? `${Number(syCagr) >= 0 ? '+' : ''}${Number(syCagr).toFixed(1)}% SOL`
+        : '100% SOL'
+    )
+  );
+  solYieldTabBtn.addEventListener('click', () => {
+    state.monitorActiveTab = 'sol-yield';
+    if (!state.solLoopsData && !state.solLoopsLoading) {
+      fetchSolanaLoopsData({
+        principalSol: state.solLoopsPrincipalSol || 100,
+        leverageTier: state.solLoopsLeverageTier || '7.5x',
+        refresh: false,
+      }).catch(() => {});
+    }
+    renderSolanaPositionMonitor();
+  });
+  tabBar.appendChild(solYieldTabBtn);
+
   const intelTabBtn = el(
     'button',
     `sol-mon-tab-btn sol-mon-tab-intel${state.monitorActiveTab === 'intel' ? ' is-active' : ''}`
@@ -5808,6 +5926,13 @@ function renderSolanaPositionMonitor() {
   // If user selected "Vaults", render the Kamino + Jupiter-style Turgalium Daylight Vaults Desk
   if (state.monitorActiveTab === 'vaults') {
     frag.appendChild(renderSolanaVaultsPanel(activeAddr));
+    host.replaceChildren(frag);
+    return;
+  }
+
+  // If user selected "SOL Yield", render the dedicated 100% SOL-Denominated Yield & Loop Desk
+  if (state.monitorActiveTab === 'sol-yield') {
+    frag.appendChild(renderSolYieldTabPanel());
     host.replaceChildren(frag);
     return;
   }
@@ -7551,6 +7676,17 @@ function bindEvents() {
     renderSplDustCard();
     renderYieldParkCard();
     updateSectionSummaryBadges();
+  });
+
+  window.addEventListener('turgalium:open-sol-yield', () => {
+    if (!state.solLoopsData && !state.solLoopsLoading) {
+      fetchSolanaLoopsData({
+        principalSol: state.solLoopsPrincipalSol || 100,
+        leverageTier: state.solLoopsLeverageTier || '7.5x',
+        refresh: false,
+      }).catch(() => {});
+    }
+    renderStandaloneSolYieldView();
   });
 
   ensureSplDustCard();

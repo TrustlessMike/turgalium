@@ -788,7 +788,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=15')
+  preservationToolsPromise = import('./preservation-tools.js?v=16')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -844,6 +844,13 @@ function switchView(viewName) {
   document.querySelectorAll('.view-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `view-${viewName}`);
   });
+  if (viewName === 'sol-yield') {
+    ensurePreservationToolsLoaded()
+      .then(() => {
+        window.dispatchEvent(new CustomEvent('turgalium:open-sol-yield'));
+      })
+      .catch(() => {});
+  }
   if (viewName === 'ai') syncZeroKeyAiFromAppState();
   if (viewName === 'contract' && !contractData) loadContract();
   if (viewName === 'agents') loadAgentsAndPlugins();
