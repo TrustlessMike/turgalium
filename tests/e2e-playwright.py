@@ -4861,16 +4861,18 @@ def main():
                 timeout=8000,
             )
 
-            # 10A. Verify Live Positions shows dual APY+APR & Debt APR (APY), plus 3-tab switcher
+            # 10A. Verify Live Positions shows dual APY+APR & Debt APR (APY), plus 5-tab switcher including #solMonitorTabSolYield
             live_dual = pgIntel.evaluate("""() => {
               const mon = document.getElementById('solanaPositionMonitor');
               return {
                 tabCount: mon.querySelectorAll('.sol-mon-tab-btn').length,
+                hasSolYieldTab: Boolean(document.getElementById('solMonitorTabSolYield')),
                 intelBadge: document.getElementById('solMonitorIntelTabBadge')?.textContent?.trim() || '',
                 text: mon.innerText,
               };
             }""")
-            assert live_dual["tabCount"] == 4, live_dual
+            assert live_dual["tabCount"] == 5, live_dual
+            assert live_dual["hasSolYieldTab"], live_dual
             assert live_dual["intelBadge"] == "High-Vol Chop", live_dual
             assert "6.15% APY · 5.97% APR" in live_dual["text"], live_dual
             assert "6.75% APR (6.98% APY)" in live_dual["text"], live_dual

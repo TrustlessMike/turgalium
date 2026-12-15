@@ -690,7 +690,7 @@ function setUiMode(mode, { persist = true, silent = false } = {}) {
       }
     }
     if (PRO_ONLY_VIEWS.has(activeView)) {
-      switchView('scanner');
+      switchView('scanner', { replaceHistory: true });
     }
     if (PRO_ONLY_FILTERS.has(activeFilter)) {
       activeFilter = 'all';
@@ -812,9 +812,70 @@ function ensurePreservationToolsLoaded() {
   return preservationToolsPromise;
 }
 
-function showWebsite() {
+function parseHashView(rawHash) {
+  const cleaned = String(rawHash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  if (!cleaned) return null;
+  if (cleaned === 'burns' || cleaned === 'pipeline') return 'activity';
+  if (cleaned === 'portfolio-simulator' || cleaned === 'simulator' || cleaned === 'monte-carlo') {
+    return 'portfolio';
+  }
+  return VALID_VIEWS.has(cleaned) ? cleaned : null;
+}
+
+function syncViewHistory(viewName, opts = {}) {
+  if (typeof window === 'undefined' || !window.history || typeof window.history.pushState !== 'function') {
+    return;
+  }
+  if (opts?.fromHistory || opts?.skipHistory) return;
+  const appShell = document.getElementById('appShell');
+  if (appShell && appShell.classList.contains('hidden')) return;
+  const nextHash = `#${viewName}`;
+  const currentHash = String(window.location.hash || '').trim().toLowerCase();
+  const statePayload = { view: viewName, appOpen: true };
+  try {
+    if (opts?.replaceHistory) {
+      let targetUrl = window.location.href;
+      if (!opts?.preserveCurrentUrl) {
+        const u = new URL(window.location.href);
+        u.hash = nextHash;
+        targetUrl = u.toString();
+      }
+      window.history.replaceState(statePayload, '', targetUrl);
+      return;
+    }
+    if (currentHash === nextHash) {
+      if (window.history.state?.view !== viewName || !window.history.state?.appOpen) {
+        window.history.replaceState(statePayload, '', window.location.href);
+      }
+      return;
+    }
+    const nextUrl = new URL(window.location.href);
+    nextUrl.hash = nextHash;
+    window.history.pushState(statePayload, '', nextUrl.toString());
+  } catch {
+    // Ignore SecurityError in opaque/sandboxed origins
+  }
+}
+
+function showWebsite(opts = {}) {
+  const fromHistory = Boolean(opts && typeof opts === 'object' && opts.fromHistory === true);
   document.getElementById('siteShell').classList.remove('hidden');
   document.getElementById('appShell').classList.add('hidden');
+  if (
+    !fromHistory &&
+    typeof window !== 'undefined' &&
+    window.history &&
+    typeof window.history.pushState === 'function' &&
+    window.location.hash
+  ) {
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.hash = '';
+      window.history.pushState({ view: null, appOpen: false }, '', nextUrl.toString());
+    } catch {
+      // Non-fatal in opaque origins
+    }
+  }
   ensureHeroScene().then((scene) => scene?.setPaused(false));
   window.scrollTo({ top: 0, behavior: 'instant' });
   window.dispatchEvent(new Event('resize'));
@@ -871,31 +932,39 @@ function switchView(viewName, opts = {}) {
   document.querySelectorAll('.view-pane').forEach((pane) => {
     pane.classList.toggle('active', pane.id === `view-${mapped}`);
   });
+  syncViewHistory(mapped, opts);
   if (mapped === 'portfolio') {
     const explicitPrincipal = Number(opts?.principalUsd);
     const principalUsd =
       Number.isFinite(explicitPrincipal) && explicitPrincipal >= 100
         ? Math.round(explicitPrincipal)
         : getScannedPortfolioUsd();
-    window.dispatchEvent(
-      new CustomEvent('turgalium:open-portfolio', {
-        detail: {
-          principalUsd,
-          source: opts?.source || 'tab',
-        },
-      })
-    );
-    if (!isOpeningPortfolioStudio && typeof window.TurgaliumPortfolioStudio?.open === 'function') {
-      isOpeningPortfolioStudio = true;
-      try {
-        window.TurgaliumPortfolioStudio.open(
-          principalUsd ? { principalUsd, fromSwitchView: true } : { fromSwitchView: true }
-        );
-      } catch {
-        // Non-fatal if studio finishes initializing asynchronously
-      } finally {
-        isOpeningPortfolioStudio = false;
+    const portfolioOpts = {
+      ...(principalUsd ? { principalUsd } : {}),
+      source: opts?.source || 'tab',
+      fromSwitchView: true,
+    };
+    if (typeof window.TurgaliumPortfolioStudio?.open === 'function') {
+      if (window.__turgaliumPendingPortfolioOpts) {
+        delete window.__turgaliumPendingPortfolioOpts;
       }
+      if (!isOpeningPortfolioStudio) {
+        isOpeningPortfolioStudio = true;
+        try {
+          window.TurgaliumPortfolioStudio.open(portfolioOpts);
+        } catch {
+          // Non-fatal if studio finishes initializing asynchronously
+        } finally {
+          isOpeningPortfolioStudio = false;
+        }
+      }
+    } else {
+      window.__turgaliumPendingPortfolioOpts = portfolioOpts;
+      window.dispatchEvent(
+        new CustomEvent('turgalium:open-portfolio', {
+          detail: portfolioOpts,
+        })
+      );
     }
   }
   if (mapped === 'sol-yield') {
@@ -1171,7 +1240,9 @@ function updateFamilyChrome() {
   const meta = familyMetas[activeFamily];
   document.querySelectorAll('.family-pill[data-family]').forEach((btn) => {
     const fam = btn.dataset.family;
-    btn.classList.toggle('active', fam === activeFamily);
+    const isActive = fam === activeFamily;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
     const fMeta = fam ? familyMetas[fam] : null;
     const countEl = btn.querySelector('.family-count');
     if (countEl && fMeta && Array.isArray(fMeta.chains) && fMeta.chains.length > 0) {
@@ -6259,7 +6330,9 @@ function renderActiveContract() {
   document.getElementById('contractStats').textContent =
     `Solidity ${contractData.solidityVersion} · ${lines} lines · ${feePct}% Fee (MIT) · Domain ${contractData.solanaCctpDomain} → Solana`;
   document.querySelectorAll('.contract-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.contractId === activeContractId);
+    const isMatch = btn.dataset.contractId === activeContractId;
+    btn.classList.toggle('active', isMatch);
+    btn.setAttribute('aria-selected', String(isMatch));
   });
 }
 
@@ -6402,7 +6475,9 @@ function renderWalletModalContent() {
   }
 
   document.querySelectorAll('.wallet-tab').forEach((t) => {
-    t.classList.toggle('active', t.dataset.walletTab === activeWalletModalTab);
+    const isMatch = t.dataset.walletTab === activeWalletModalTab;
+    t.classList.toggle('active', isMatch);
+    t.setAttribute('aria-selected', String(isMatch));
   });
 
   const isEvm = activeWalletModalTab === 'evm';
@@ -7056,7 +7131,7 @@ function openWalletModal(kind = 'evm') {
 
 function wireEvents() {
   document.getElementById('navLaunchBtn').addEventListener('click', () => openApp('scanner'));
-  document.getElementById('backToSiteBtn').addEventListener('click', showWebsite);
+  document.getElementById('backToSiteBtn').addEventListener('click', () => showWebsite());
 
   // Event delegation for [data-open-app], [data-jump-view], and .app-tab so static and
   // dynamically rendered navigation buttons (including Portfolio Simulator CTAs) always work cleanly.
@@ -7098,11 +7173,32 @@ function wireEvents() {
     }
   });
 
-  window.addEventListener('hashchange', () => {
-    const hashView = String(window.location?.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
-    if (hashView && VALID_VIEWS.has(hashView)) {
-      openApp(hashView, { source: 'hashchange' });
+  function handleHistoryNavigation(source, stateObj = null) {
+    const hashView = parseHashView(window.location?.hash || '');
+    const appShell = document.getElementById('appShell');
+    const appVisible = Boolean(appShell && !appShell.classList.contains('hidden'));
+    if (hashView) {
+      if (appVisible && activeView === hashView) return;
+      openApp(hashView, { source, fromHistory: true });
+      return;
     }
+    const stateView = stateObj?.view ? parseHashView(`#${stateObj.view}`) : null;
+    if (stateObj?.appOpen && stateView) {
+      if (appVisible && activeView === stateView) return;
+      openApp(stateView, { source, fromHistory: true });
+      return;
+    }
+    if (source === 'popstate' && appVisible && !window.location?.hash) {
+      showWebsite({ fromHistory: true });
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    handleHistoryNavigation('hashchange', window.history?.state || null);
+  });
+
+  window.addEventListener('popstate', (ev) => {
+    handleHistoryNavigation('popstate', ev?.state || null);
   });
 
   document.querySelectorAll('.ui-mode-btn[data-ui-mode]').forEach((btn) => {
@@ -9578,10 +9674,10 @@ function renderAgentHandoffBanner({ agentName, wallet, note }) {
 
 function hydrateFromReviewLink() {
   if (typeof window === 'undefined') return;
-  const rawHashView = String(window.location?.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  const hashView = parseHashView(window.location?.hash || '');
   if (!window.location?.search) {
-    if (rawHashView && VALID_VIEWS.has(rawHashView)) {
-      openApp(rawHashView, { source: 'hash-boot' });
+    if (hashView) {
+      openApp(hashView, { source: 'hash-boot', replaceHistory: true });
     }
     return;
   }
@@ -9604,12 +9700,18 @@ function hydrateFromReviewLink() {
     openApp('portfolio', {
       principalUsd: Number.isFinite(rawPrincipal) && rawPrincipal >= 100 ? rawPrincipal : undefined,
       source: 'query-param',
+      replaceHistory: true,
+      preserveCurrentUrl: true,
     });
     return;
   }
 
   if (viewParam === 'sol-yield') {
-    openApp('sol-yield', { source: 'query-param' });
+    openApp('sol-yield', {
+      source: 'query-param',
+      replaceHistory: true,
+      preserveCurrentUrl: true,
+    });
     return;
   }
 
@@ -9622,14 +9724,18 @@ function hydrateFromReviewLink() {
       const aiD = document.getElementById('aiSolDestInput');
       if (aiD) aiD.value = rawDest;
     }
-    openApp('ai');
+    openApp('ai', {
+      source: 'query-param',
+      replaceHistory: true,
+      preserveCurrentUrl: true,
+    });
     renderZeroKeyAiPrompt();
     return;
   }
 
   if (!rawWallet) {
-    if (rawHashView && VALID_VIEWS.has(rawHashView)) {
-      openApp(rawHashView, { source: 'hash-boot' });
+    if (hashView) {
+      openApp(hashView, { source: 'hash-boot', replaceHistory: true });
     }
     return;
   }
