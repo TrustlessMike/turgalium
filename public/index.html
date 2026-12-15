@@ -186,28 +186,28 @@
           </div>
 
           <nav class="app-tabs" role="tablist" aria-label="Workspace views">
-            <button type="button" class="app-tab active" data-view="scanner" role="tab">
+            <button type="button" class="app-tab active" data-view="scanner" role="tab" aria-selected="true">
               Sweep
               <span class="tab-count" id="tabLegCount">0</span>
             </button>
-            <button type="button" class="app-tab" data-view="portfolio" role="tab" id="appTabPortfolio">
+            <button type="button" class="app-tab" data-view="portfolio" role="tab" aria-selected="false" id="appTabPortfolio">
               Portfolio Simulator
             </button>
-            <button type="button" class="app-tab" data-view="sol-yield" role="tab" id="appTabSolYield">
+            <button type="button" class="app-tab" data-view="sol-yield" role="tab" aria-selected="false" id="appTabSolYield">
               SOL Yield
             </button>
-            <button type="button" class="app-tab" data-view="activity" role="tab">
+            <button type="button" class="app-tab" data-view="activity" role="tab" aria-selected="false">
               Activity
               <span class="tab-count muted" id="tabBurnCount">0</span>
             </button>
-            <button type="button" class="app-tab" data-view="ai" role="tab">
+            <button type="button" class="app-tab" data-view="ai" role="tab" aria-selected="false">
               AI
             </button>
-            <button type="button" class="app-tab pro-only" data-view="agents" role="tab">
+            <button type="button" class="app-tab pro-only" data-view="agents" role="tab" aria-selected="false">
               Agents &amp; AI
               <span class="tab-count muted" id="tabApprovalCount">0</span>
             </button>
-            <button type="button" class="app-tab pro-only" data-view="contract" role="tab">Contracts</button>
+            <button type="button" class="app-tab pro-only" data-view="contract" role="tab" aria-selected="false">Contracts</button>
           </nav>
 
           <div class="app-top-right">
@@ -236,33 +236,33 @@
         <section class="view-pane active" id="view-scanner">
           <!-- Compact Single-Line Ecosystem Selector (7 Ecosystems -> Solana) -->
           <div class="family-bar" id="familyBar" role="tablist" aria-label="Select source blockchain ecosystem">
-            <button type="button" class="family-pill active" data-family="evm" role="tab">
+            <button type="button" class="family-pill active" data-family="evm" role="tab" aria-selected="true">
               <img src="/logos/ethereum.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>EVM</span>
               <span class="family-count pro-only">19</span>
             </button>
-            <button type="button" class="family-pill" data-family="cosmos" role="tab">
+            <button type="button" class="family-pill" data-family="cosmos" role="tab" aria-selected="false">
               <img src="/logos/cosmos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>Cosmos</span>
               <span class="family-count pro-only">6</span>
             </button>
-            <button type="button" class="family-pill" data-family="sui" role="tab">
+            <button type="button" class="family-pill" data-family="sui" role="tab" aria-selected="false">
               <img src="/logos/sui.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>Sui</span>
             </button>
-            <button type="button" class="family-pill" data-family="aptos" role="tab">
+            <button type="button" class="family-pill" data-family="aptos" role="tab" aria-selected="false">
               <img src="/logos/aptos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>Aptos</span>
             </button>
-            <button type="button" class="family-pill" data-family="ton" role="tab">
+            <button type="button" class="family-pill" data-family="ton" role="tab" aria-selected="false">
               <img src="/logos/ton.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>TON</span>
             </button>
-            <button type="button" class="family-pill" data-family="tron" role="tab">
+            <button type="button" class="family-pill" data-family="tron" role="tab" aria-selected="false">
               <img src="/logos/tron.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>Tron</span>
             </button>
-            <button type="button" class="family-pill" data-family="btc" role="tab">
+            <button type="button" class="family-pill" data-family="btc" role="tab" aria-selected="false">
               <img src="/logos/btc.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>Bitcoin</span>
             </button>
@@ -1054,10 +1054,10 @@
             </div>
             <div class="btn-row">
               <div class="seg-output" role="tablist" aria-label="Smart contract selector">
-                <button type="button" class="seg-opt contract-tab active" data-contract-id="router">TurgaliumRouter.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="delegate">TurgaliumSweepDelegate.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="agent">TurgaliumAgentVault.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="vault">TurgaliumFeeVault.sol</button>
+                <button type="button" class="seg-opt contract-tab active" data-contract-id="router" role="tab" aria-selected="true">TurgaliumRouter.sol</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="delegate" role="tab" aria-selected="false">TurgaliumSweepDelegate.sol</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="agent" role="tab" aria-selected="false">TurgaliumAgentVault.sol</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="vault" role="tab" aria-selected="false">TurgaliumFeeVault.sol</button>
               </div>
               <button type="button" class="btn-outline-sm" id="copyContractBtn">Copy Solidity Source</button>
             </div>
@@ -1256,12 +1256,12 @@
           </div>
           <button type="button" class="wallet-modal-close" id="walletModalCloseBtn" aria-label="Close wallet modal">×</button>
         </div>
-        <div class="wallet-modal-tabs" role="tablist">
-          <button type="button" class="wallet-tab active" data-wallet-tab="evm" id="walletTabEvm">
+        <div class="wallet-modal-tabs" role="tablist" aria-label="Wallet connection type">
+          <button type="button" class="wallet-tab active" data-wallet-tab="evm" id="walletTabEvm" role="tab" aria-selected="true">
             EVM Source
             <span class="wallet-tab-dot hidden" id="walletTabEvmDot"></span>
           </button>
-          <button type="button" class="wallet-tab" data-wallet-tab="solana" id="walletTabSol">
+          <button type="button" class="wallet-tab" data-wallet-tab="solana" id="walletTabSol" role="tab" aria-selected="false">
             Solana Destination
             <span class="wallet-tab-dot hidden" id="walletTabSolDot"></span>
           </button>
