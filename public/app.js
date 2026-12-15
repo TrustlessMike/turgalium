@@ -1,4 +1,4 @@
-import { renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=6';
+import { renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=7';
 import {
   claimCctpOnSolana,
   connectCoinbaseSmartWallet,
@@ -755,7 +755,7 @@ function ensurePreservationLoaded() {
   if (typeof document !== 'undefined' && !document.querySelector('link[data-turgalium-preservation-css]')) {
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/preservation.css?v=9';
+    link.href = '/preservation.css?v=11';
     link.dataset.turgaliumPreservationCss = '1';
     document.head.appendChild(link);
   }
@@ -790,7 +790,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=16')
+  preservationToolsPromise = import('./preservation-tools.js?v=17')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -815,7 +815,9 @@ function ensurePreservationToolsLoaded() {
 function parseHashView(rawHash) {
   const cleaned = String(rawHash || '').replace(/^#\/?/, '').trim().toLowerCase();
   if (!cleaned) return null;
+  if (cleaned === 'sweep') return 'scanner';
   if (cleaned === 'burns' || cleaned === 'pipeline') return 'activity';
+  if (cleaned === 'sol_yield' || cleaned === 'solyield') return 'sol-yield';
   if (cleaned === 'portfolio-simulator' || cleaned === 'simulator' || cleaned === 'monte-carlo') {
     return 'portfolio';
   }
@@ -885,9 +887,170 @@ function showWebsite(opts = {}) {
 
 function normalizeViewName(rawView) {
   const v = String(rawView || 'scanner').trim().toLowerCase();
+  if (v === 'sweep') return 'scanner';
   if (v === 'burns' || v === 'pipeline') return 'activity';
+  if (v === 'sol_yield' || v === 'solyield') return 'sol-yield';
   if (v === 'portfolio-simulator' || v === 'simulator' || v === 'monte-carlo') return 'portfolio';
   return VALID_VIEWS.has(v) ? v : 'scanner';
+}
+
+const WALLET_SLEEVE_KEYS = ['stable_yield', 'sol_staking', 'jlp_fees', 'sol_loop'];
+const STABLE_SLEEVE_SYMBOL_RE =
+  /^(A(?:ETH|BASE|ARB|OPT|POL|AVAX|BNB|GNOSIS|LIN|SCR|MAN|BAS|SON)?|C|JL|KM|K|S|V|Y|W|PT-|YT-)?(USDC|USDT|DAI|USDS|PYUSD|USDE|FRAX|LUSD|GHO|CRVUSD|USDG|FDUSD|TUSD|BUSD|USDBC|EURC|USDY|OUSG|BUIDL|RLUSD|USD1|HYUSD|UXD|USDP|MUSD|USX)(\.E|V[23])?$/i;
+const STABLE_SLEEVE_NAME_RE = /\b(USDC|USDT|DAI|USDS|PYUSD|USDE|FRAX|LUSD|GHO|CRVUSD|EURC|STABLE|DOLLAR)\b/i;
+const JLP_LP_SLEEVE_SYMBOL_RE = /^(JLP|FLP|GLP|KLP|SLP|UNI-V[23]|CLMM|DLMM|ORCA-LP|RAY-LP|LP-)/i;
+const LOOP_SLEEVE_HINT_RE = /\b(MULTIPLY|LOOP|LEVERAG|PERP\s*(?:LONG|SHORT)|BORROW)\b/i;
+const LP_TYPE_HINT_RE = /\b(LP|LIQUIDITY|CLMM|DLMM|WHIRLPOOL|PERPS?\s*POOL|AMM\s*POOL)\b/i;
+
+function roundSleevesToHundred(rawBuckets) {
+  const total = WALLET_SLEEVE_KEYS.reduce((acc, k) => acc + Math.max(0, safeNum(rawBuckets[k])), 0);
+  if (!Number.isFinite(total) || total <= 0) return null;
+
+  const scaled = WALLET_SLEEVE_KEYS.map((key) => {
+    const exact = (Math.max(0, safeNum(rawBuckets[key])) / total) * 100;
+    const floored = Math.floor(exact);
+    return { key, floored, frac: exact - floored };
+  });
+  let remainder = 100 - scaled.reduce((acc, item) => acc + item.floored, 0);
+  const byFrac = [...scaled].sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < byFrac.length && remainder > 0; i += 1) {
+    byFrac[i].floored += 1;
+    remainder -= 1;
+  }
+
+  const out = { stable_yield: 0, sol_staking: 0, jlp_fees: 0, sol_loop: 0 };
+  for (const item of scaled) {
+    out[item.key] = item.floored;
+  }
+  return out;
+}
+
+function normalizeWalletWeightsCandidate(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const buckets = { stable_yield: 0, sol_staking: 0, jlp_fees: 0, sol_loop: 0 };
+  let positiveSum = 0;
+  for (const key of WALLET_SLEEVE_KEYS) {
+    const val = Number(raw[key]);
+    if (Number.isFinite(val) && val > 0) {
+      buckets[key] = val;
+      positiveSum += val;
+    }
+  }
+  return positiveSum > 0 ? roundSleevesToHundred(buckets) : null;
+}
+
+function classifyHoldingToSleeve(item) {
+  if (!item || typeof item !== 'object') return 'sol_staking';
+  const symbol = String(item.symbol || '').trim();
+  const underlyingSymbol = String(item.underlyingSymbol || '').trim();
+  const name = String(item.name || '').trim();
+  const category = String(item.category || '').trim().toLowerCase();
+  const defiType = String(item.defiPositionType || '').trim();
+  const hasDebt =
+    safeNum(item.debtUsd) > 0 ||
+    safeNum(item.aaveDebtUsd) > 0 ||
+    safeNum(item.compoundDebtUsd) > 0 ||
+    safeNum(item.defiDebtUsd) > 0 ||
+    safeNum(item.ltvPct) > 0;
+
+  if (hasDebt || LOOP_SLEEVE_HINT_RE.test(`${defiType} ${name} ${symbol}`)) {
+    return 'sol_loop';
+  }
+
+  if (
+    category === 'liquidity' ||
+    Boolean(item.lpToken0Symbol || item.lpToken1Symbol || item.balancerPoolId) ||
+    JLP_LP_SLEEVE_SYMBOL_RE.test(symbol) ||
+    /\bJLP\b/i.test(name) ||
+    LP_TYPE_HINT_RE.test(defiType)
+  ) {
+    return 'jlp_fees';
+  }
+
+  if (
+    category === 'stablecoin' ||
+    STABLE_SLEEVE_SYMBOL_RE.test(symbol) ||
+    (underlyingSymbol && STABLE_SLEEVE_SYMBOL_RE.test(underlyingSymbol)) ||
+    (category === 'lending' && STABLE_SLEEVE_NAME_RE.test(`${symbol} ${name}`))
+  ) {
+    return 'stable_yield';
+  }
+
+  return 'sol_staking';
+}
+
+function computeScannedWalletSleeves() {
+  const buckets = { stable_yield: 0, sol_staking: 0, jlp_fees: 0, sol_loop: 0 };
+  let totalClassifiedUsd = 0;
+
+  const addHoldingUsd = (sleeve, usd) => {
+    if (!Number.isFinite(usd) || usd <= 0) return;
+    buckets[sleeve] += usd;
+    totalClassifiedUsd += usd;
+  };
+
+  if (currentScan && Array.isArray(currentScan.assets)) {
+    for (const asset of currentScan.assets) {
+      if (!asset || typeof asset !== 'object') continue;
+      if (
+        asset.kind === 'dead_token' ||
+        asset.honeypotSafe === false ||
+        asset.action === 'BURN_ZERO_LIQUIDITY' ||
+        asset.action === 'SKIP_HONEYPOT'
+      ) {
+        continue;
+      }
+      const hasDefiNet =
+        asset.defiNetUsd !== null &&
+        asset.defiNetUsd !== undefined &&
+        Number.isFinite(Number(asset.defiNetUsd));
+      const usd = hasDefiNet ? Math.max(0, Number(asset.defiNetUsd)) : Math.max(0, safeNum(asset.grossUsd));
+      if (usd <= 0) continue;
+      addHoldingUsd(classifyHoldingToSleeve(asset), usd);
+    }
+  }
+
+  const monData = window.__turgaliumPreservationTools?.getState?.()?.monitorData || null;
+  const solPositions =
+    Array.isArray(monData?.positions) && monData.positions.length > 0
+      ? monData.positions
+      : Array.isArray(latestSolanaOverview?.monitor?.positions)
+      ? latestSolanaOverview.monitor.positions
+      : [];
+
+  let solClassifiedUsd = 0;
+  for (const pos of solPositions) {
+    if (!pos || typeof pos !== 'object' || pos.frozen) continue;
+    const hasNet =
+      pos.netUsdValue !== null &&
+      pos.netUsdValue !== undefined &&
+      Number.isFinite(Number(pos.netUsdValue));
+    const usd = hasNet ? Math.max(0, Number(pos.netUsdValue)) : Math.max(0, safeNum(pos.usdValue));
+    if (usd <= 0) continue;
+    addHoldingUsd(classifyHoldingToSleeve(pos), usd);
+    solClassifiedUsd += usd;
+  }
+
+  if (solClassifiedUsd <= 0 && solanaBalances && typeof solanaBalances === 'object') {
+    const usdcBal = Math.max(0, safeNum(solanaBalances.usdcBalance));
+    if (usdcBal > 0) {
+      addHoldingUsd('stable_yield', usdcBal);
+    }
+    const solBal = Math.max(0, safeNum(solanaBalances.solBalance));
+    const solPrice =
+      safeNum(solanaBalances.solPriceUsd) ||
+      safeNum(monData?.summary?.solPriceUsd) ||
+      safeNum(latestSolanaOverview?.summary?.solPriceUsd) ||
+      safeNum(latestSolanaOverview?.balances?.solPriceUsd);
+    if (solBal > 0 && solPrice > 0) {
+      addHoldingUsd('sol_staking', solBal * solPrice);
+    }
+  }
+
+  if (!Number.isFinite(totalClassifiedUsd) || totalClassifiedUsd <= 0) {
+    return null;
+  }
+  return roundSleevesToHundred(buckets);
 }
 
 function getScannedPortfolioUsd() {
@@ -922,6 +1085,7 @@ function openApp(viewName = 'scanner', opts = {}) {
 }
 
 function switchView(viewName, opts = {}) {
+  const prevView = activeView;
   const mapped = normalizeViewName(viewName);
   activeView = mapped;
   document.querySelectorAll('.app-tab').forEach((btn) => {
@@ -939,8 +1103,11 @@ function switchView(viewName, opts = {}) {
       Number.isFinite(explicitPrincipal) && explicitPrincipal >= 100
         ? Math.round(explicitPrincipal)
         : getScannedPortfolioUsd();
+    const explicitWeights = normalizeWalletWeightsCandidate(opts?.walletWeights);
+    const walletWeights = explicitWeights || computeScannedWalletSleeves();
     const portfolioOpts = {
       ...(principalUsd ? { principalUsd } : {}),
+      ...(walletWeights ? { walletWeights } : {}),
       source: opts?.source || 'tab',
       fromSwitchView: true,
     };
@@ -977,6 +1144,13 @@ function switchView(viewName, opts = {}) {
   if (mapped === 'ai') syncZeroKeyAiFromAppState();
   if (mapped === 'contract' && !contractData) loadContract();
   if (mapped === 'agents') loadAgentsAndPlugins();
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('turgalium:view-changed', {
+        detail: { view: mapped, previousView: prevView, source: opts?.source || 'tab' },
+      })
+    );
+  }
   renderBackgroundAgentUI();
   syncMobileStickySweepBar();
 }
@@ -986,6 +1160,7 @@ window.openApp = openApp;
 window.switchView = switchView;
 window.setUiMode = setUiMode;
 window.getScannedPortfolioUsd = getScannedPortfolioUsd;
+window.computeScannedWalletSleeves = computeScannedWalletSleeves;
 
 function getEffectivePlanFinancials() {
   const t = currentPlan?.totals;
@@ -7144,8 +7319,22 @@ function wireEvents() {
       const destView = jumpBtn.getAttribute('data-jump-view');
       if (destView) {
         ev.preventDefault();
-        openApp(destView, {
-          principalUsd: getScannedPortfolioUsd(),
+        const mappedDest = normalizeViewName(destView);
+        const isPortfolioDest = mappedDest === 'portfolio';
+        const attrPrincipal = Number(jumpBtn.getAttribute('data-jump-principal'));
+        const principalUsd = isPortfolioDest
+          ? Number.isFinite(attrPrincipal) && attrPrincipal >= 100
+            ? Math.round(attrPrincipal)
+            : getScannedPortfolioUsd()
+          : undefined;
+        const walletWeights = isPortfolioDest ? computeScannedWalletSleeves() : null;
+        openApp(mappedDest, {
+          ...(isPortfolioDest
+            ? {
+                ...(principalUsd ? { principalUsd } : {}),
+                ...(walletWeights ? { walletWeights } : {}),
+              }
+            : {}),
           source: jumpBtn.getAttribute('data-jump-source') || activeView,
         });
       }
@@ -7156,8 +7345,16 @@ function wireEvents() {
     if (openBtn) {
       const destView = openBtn.getAttribute('data-open-app');
       if (destView) {
-        openApp(destView, {
-          principalUsd: destView === 'portfolio' ? getScannedPortfolioUsd() : undefined,
+        const mappedDest = normalizeViewName(destView);
+        const isPortfolioDest = mappedDest === 'portfolio';
+        const walletWeights = isPortfolioDest ? computeScannedWalletSleeves() : null;
+        openApp(mappedDest, {
+          ...(isPortfolioDest
+            ? {
+                principalUsd: getScannedPortfolioUsd(),
+                ...(walletWeights ? { walletWeights } : {}),
+              }
+            : {}),
           source: 'site-nav',
         });
       }

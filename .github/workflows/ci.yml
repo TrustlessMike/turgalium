@@ -23,10 +23,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node --check public/app.js && node --check public/wallets.js && node --check public/preservation.js && node --check public/preservation-tools.js && node --check public/turgalium-svg.js && node --check public/sw.js
+      - run: node --check public/app.js && node --check public/portfolio-monte-carlo-ui.js && node --check public/wallets.js && node --check public/step-hooks.js && node --check public/preservation.js && node --check public/preservation-tools.js && node --check public/turgalium-svg.js && node --check public/sw.js && node --check scripts/run-100-rounds.mjs
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
+      - run: REQUIRE_PORTFOLIO_MC=1 npm test
 
   playwright-e2e:
     runs-on: ubuntu-latest

@@ -47,6 +47,9 @@
     "build": "tsc -p tsconfig.build.json && node scripts/build-rust-intel.mjs --copy-only && npm run build:vendor",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
+    "test:mc": "REQUIRE_PORTFOLIO_MC=1 tsx --test tests/portfolio-monte-carlo-core.test.ts tests/monte-carlo-1000-unit.test.ts tests/rounds-quant-25.test.ts",
+    "test:readability": "python3 tests/ui-readability-audit.py --strict-14px",
+    "test:100": "node scripts/run-100-rounds.mjs",
     "test:e2e": "python3 tests/e2e-playwright.py"
   },
   "dependencies": {
