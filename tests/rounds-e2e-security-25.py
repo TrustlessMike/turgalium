@@ -2077,9 +2077,23 @@ def round_99_persona_mobile_commuter(base_url: str) -> Dict[str, Any]:
 
 
 def round_100_persona_power_pro_trader(base_url: str, port: int) -> Dict[str, Any]:
-    # Pre-fetch deterministic veteran scan fixture from local server so scan step never flakes on upstream RPCs
+    # Pre-fetch deterministic veteran scan & hydrate fixtures from local server so scan step never flakes on upstream RPCs
     st_scan, _, vet_scan = post_json(port, "/api/scan", {"presetId": "veteran_defi"})
     assert st_scan == 200 and isinstance(vet_scan, dict) and vet_scan.get("assets"), "Failed to get veteran_defi preset"
+    st_hyd, _, vet_hydrate = post_json(
+        port,
+        "/api/workspace/hydrate",
+        {"presetId": "veteran_defi", "includePreservation": False},
+    )
+    assert (
+        st_hyd == 200
+        and isinstance(vet_hydrate, dict)
+        and isinstance(vet_hydrate.get("scan"), dict)
+        and isinstance(vet_hydrate.get("plan"), dict)
+    ), "Failed to get veteran_defi hydrate preset"
+    vet_hydrate["cached"] = False
+    vet_hydrate["cacheStatus"] = "miss"
+    vet_hydrate["stale"] = False
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -2090,7 +2104,11 @@ def round_100_persona_power_pro_trader(base_url: str, port: int) -> Dict[str, An
             page.on("pageerror", lambda e: errs.append(f"pageerror: {e}"))
             page.on("console", lambda m: errs.append(f"console: {m.text}") if m.type == "error" else None)
 
-            # Deterministic scan route for scanned address to avoid external RPC flakiness while testing real UI flow
+            # Deterministic scan & hydrate routes for scanned address to avoid external RPC flakiness while testing real UI flow
+            page.route(
+                "**/api/workspace/hydrate",
+                lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(vet_hydrate)),
+            )
             page.route(
                 "**/api/scan",
                 lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(vet_scan)),

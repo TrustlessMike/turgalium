@@ -1033,7 +1033,39 @@ def round_56(browser: Browser, base_url: str) -> Dict[str, Any]:
     wallet_state: Dict[str, Any] = {}
 
     try:
-        # Stub heavy external RPC endpoints so connected-wallet scan & Solana monitor stay fast & deterministic
+        # Pre-fetch deterministic offline preset hydrate payload from local server so connected-wallet
+        # POST /api/workspace/hydrate never hits live mainnet RPCs.
+        hydrate_req = urllib.request.Request(
+            f"{base_url}/api/workspace/hydrate",
+            data=json.dumps({"presetId": "veteran_defi", "includePreservation": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(hydrate_req, timeout=10) as hresp:
+            hydrate_stub = json.loads(hresp.read().decode("utf-8"))
+        if isinstance(hydrate_stub, dict) and isinstance(hydrate_stub.get("scan"), dict):
+            hydrate_stub["scan"]["walletAddress"] = MOCK_EVM_ADDR
+        hydrate_stub["cached"] = False
+        hydrate_stub["cacheStatus"] = "miss"
+        hydrate_stub["stale"] = False
+        hydrate_stub["solanaBalances"] = {
+            "ok": True,
+            "address": MOCK_SOL_ADDR,
+            "solBalance": 42.5,
+            "usdcBalance": 3200.0,
+            "solPriceUsd": 180.0,
+            "hasUsdcAta": True,
+        }
+
+        # Stub heavy external RPC endpoints so connected-wallet scan/hydrate & Solana monitor stay fast & deterministic
+        page.route(
+            "**/api/workspace/hydrate**",
+            lambda route: route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(hydrate_stub),
+            ),
+        )
         page.route(
             "**/api/scan**",
             lambda route: route.fulfill(

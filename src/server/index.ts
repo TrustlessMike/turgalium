@@ -1,3 +1,4 @@
+import { configureSafeGlobalHttpDispatcher } from '../lib/http.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTurgaliumServer } from './app.js';
@@ -93,6 +94,7 @@ export function parsePollersEnabled(raw?: string): boolean {
 }
 
 export function startTurgaliumProcess(env: NodeJS.ProcessEnv = process.env) {
+  configureSafeGlobalHttpDispatcher();
   const port = parseServerPort(env.PORT);
   const host = env.HOST?.trim() || '127.0.0.1';
   const enableBackgroundPollers = parsePollersEnabled(env.TURGALIUM_ENABLE_POLLERS);

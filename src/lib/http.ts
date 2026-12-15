@@ -1,7 +1,226 @@
 /**
- * Shared HTTP timeout, JSON fetch, and bounded-concurrency utilities.
+ * Shared HTTP timeout, JSON fetch, bounded-concurrency, and runtime dispatcher safety utilities.
  * Consolidates repeated AbortController + setTimeout + worker-pool boilerplate across `src/`.
  */
+
+const UNDICI_GLOBAL_DISPATCHER_V2 = Symbol.for('undici.globalDispatcher.2');
+const UNDICI_GLOBAL_DISPATCHER_V1 = Symbol.for('undici.globalDispatcher.1');
+const SAFE_HTTP_DISPATCHER_MARKER = Symbol.for('turgalium.undici.h2Disabled');
+
+interface UndiciDispatcherLike {
+  constructor?: (new (options?: Record<string, unknown>) => UndiciDispatcherLike) & { name?: string };
+  closed?: boolean;
+  destroyed?: boolean;
+  close?: () => Promise<void> | void;
+  [key: symbol]: unknown;
+}
+
+export interface SafeHttpDispatcherResult {
+  configured: boolean;
+  alreadyConfigured: boolean;
+  allowH2: boolean | null;
+  dispatcherSymbol: string | null;
+  reason:
+    | 'configured'
+    | 'already_configured'
+    | 'no_undici_dispatcher'
+    | 'custom_dispatcher'
+    | 'error';
+  constructorName?: string;
+  error?: string;
+}
+
+function isObjectRecord(value: unknown): value is Record<PropertyKey, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function findOwnSymbolValue(target: object, description: string): unknown {
+  for (const sym of Object.getOwnPropertySymbols(target)) {
+    if (sym.description === description) {
+      return (target as Record<symbol, unknown>)[sym];
+    }
+  }
+  return undefined;
+}
+
+function readAgentOptions(dispatcher: object): Record<string, unknown> | undefined {
+  const opts = findOwnSymbolValue(dispatcher, 'options');
+  return isObjectRecord(opts) ? (opts as Record<string, unknown>) : undefined;
+}
+
+function isH2AlreadyDisabled(dispatcher: UndiciDispatcherLike): boolean {
+  if (dispatcher[SAFE_HTTP_DISPATCHER_MARKER] === true) return true;
+  const opts = readAgentOptions(dispatcher);
+  return opts?.allowH2 === false;
+}
+
+/**
+ * Mitigates a Node 26 (`undici 8.x` + `nghttp2 1.70`) runtime deadlock where concurrent outbound
+ * `fetch()` requests with `AbortController` timeouts can enter an infinite native HTTP/2 write
+ * loop (`Http2Session::SendPendingData -> nghttp2_session_mem_send2`), ballooning RSS to 7–14 GB
+ * and permanently freezing the server event loop.
+ *
+ * Idempotently replaces Node's built-in default `undici` global `Agent` dispatcher with an
+ * instance of the exact same `Agent` constructor configured with `{ allowH2: false }` (HTTP/1.1
+ * only) — zero external dependencies, preserves existing safe Agent options/factory, never
+ * clobbers custom dispatchers (e.g. `MockAgent`/`ProxyAgent`), and never throws.
+ */
+export function configureSafeGlobalHttpDispatcher(opts?: {
+  globalObject?: Record<PropertyKey, unknown>;
+}): SafeHttpDispatcherResult {
+  try {
+    const globalObj = (opts?.globalObject ?? globalThis) as Record<PropertyKey, unknown>;
+    const usingRealGlobal = globalObj === (globalThis as unknown as Record<PropertyKey, unknown>);
+
+    // Node lazily initializes undici's globalDispatcher symbols on first Web Fetch global usage.
+    // Instantiating a local Request object materializes them synchronously with zero network I/O.
+    if (
+      usingRealGlobal &&
+      globalObj[UNDICI_GLOBAL_DISPATCHER_V2] === undefined &&
+      globalObj[UNDICI_GLOBAL_DISPATCHER_V1] === undefined &&
+      typeof globalThis.Request === 'function' &&
+      typeof globalThis.fetch === 'function'
+    ) {
+      try {
+        void new globalThis.Request('http://127.0.0.1');
+      } catch {
+        // Ignore non-Node Request implementations
+      }
+    }
+
+    const v2 = globalObj[UNDICI_GLOBAL_DISPATCHER_V2];
+    const v1 = globalObj[UNDICI_GLOBAL_DISPATCHER_V1];
+    const targetSymbol =
+      v2 !== undefined
+        ? UNDICI_GLOBAL_DISPATCHER_V2
+        : v1 !== undefined
+          ? UNDICI_GLOBAL_DISPATCHER_V1
+          : null;
+
+    if (!targetSymbol) {
+      return {
+        configured: false,
+        alreadyConfigured: false,
+        allowH2: null,
+        dispatcherSymbol: null,
+        reason: 'no_undici_dispatcher',
+      };
+    }
+
+    const current = globalObj[targetSymbol];
+    if (!isObjectRecord(current)) {
+      return {
+        configured: false,
+        alreadyConfigured: false,
+        allowH2: null,
+        dispatcherSymbol: targetSymbol.description ?? null,
+        reason: 'no_undici_dispatcher',
+      };
+    }
+
+    const dispatcher = current as unknown as UndiciDispatcherLike;
+    if (isH2AlreadyDisabled(dispatcher)) {
+      return {
+        configured: true,
+        alreadyConfigured: true,
+        allowH2: false,
+        dispatcherSymbol: targetSymbol.description ?? null,
+        reason: 'already_configured',
+        constructorName: dispatcher.constructor?.name,
+      };
+    }
+
+    const AgentCtor = dispatcher.constructor;
+    const ctorName = typeof AgentCtor === 'function' ? AgentCtor.name : '';
+    if (typeof AgentCtor !== 'function' || ctorName !== 'Agent') {
+      return {
+        configured: false,
+        alreadyConfigured: false,
+        allowH2: null,
+        dispatcherSymbol: targetSymbol.description ?? null,
+        reason: 'custom_dispatcher',
+        constructorName: ctorName || 'unknown',
+      };
+    }
+
+    const existingOpts = readAgentOptions(dispatcher);
+    const existingFactory = findOwnSymbolValue(dispatcher, 'factory');
+    const nextOptions: Record<string, unknown> = {
+      ...(existingOpts ?? {}),
+      ...(typeof existingFactory === 'function' ? { factory: existingFactory } : {}),
+      allowH2: false,
+    };
+
+    if (
+      nextOptions.connect &&
+      typeof nextOptions.connect === 'object' &&
+      typeof nextOptions.connect !== 'function'
+    ) {
+      nextOptions.connect = {
+        ...(nextOptions.connect as Record<string, unknown>),
+        allowH2: false,
+      };
+    }
+
+    const replacement = new AgentCtor(nextOptions);
+    Object.defineProperty(replacement, SAFE_HTTP_DISPATCHER_MARKER, {
+      value: true,
+      configurable: true,
+    });
+
+    globalObj[targetSymbol] = replacement;
+
+    // Keep Node 26's legacy Dispatcher1Wrapper (undici.globalDispatcher.1) synchronized with v2
+    // so legacy undici v1 consumers never dispatch against the gracefully closed old Agent.
+    if (targetSymbol === UNDICI_GLOBAL_DISPATCHER_V2 && isObjectRecord(v1)) {
+      const v1Ctor = v1.constructor;
+      if (
+        typeof v1Ctor === 'function' &&
+        typeof v1Ctor.name === 'string' &&
+        v1Ctor.name.includes('Dispatcher1Wrapper')
+      ) {
+        try {
+          globalObj[UNDICI_GLOBAL_DISPATCHER_V1] = new (v1Ctor as new (
+            inner: unknown
+          ) => unknown)(replacement);
+        } catch {
+          // Non-fatal: v2 global dispatcher (used by globalThis.fetch) is already hardened.
+        }
+      }
+    }
+
+    // Gracefully close the replaced default dispatcher (drains any in-flight work; immediate if idle).
+    if (typeof dispatcher.close === 'function' && !dispatcher.closed && !dispatcher.destroyed) {
+      try {
+        void Promise.resolve(dispatcher.close()).catch(() => {});
+      } catch {
+        // Never fail startup on cleanup of replaced dispatcher
+      }
+    }
+
+    return {
+      configured: true,
+      alreadyConfigured: false,
+      allowH2: false,
+      dispatcherSymbol: targetSymbol.description ?? null,
+      reason: 'configured',
+      constructorName: ctorName,
+    };
+  } catch (err) {
+    return {
+      configured: false,
+      alreadyConfigured: false,
+      allowH2: null,
+      dispatcherSymbol: null,
+      reason: 'error',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+// Auto-harden Node's global undici dispatcher immediately when any module imports `src/lib/http.ts`
+// (covers `src/server/index.ts`, Vercel `api/index.mjs` via `dist/src/server/app.js`, MCP, and tests).
+configureSafeGlobalHttpDispatcher();
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
