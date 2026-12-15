@@ -3709,6 +3709,66 @@ function fmtSignedPct(val, decimals = 2) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(decimals)}%`;
 }
 
+function formatSolSignalPlainEnglish(sig) {
+  if (!sig) return '';
+  const jup = Number(sig.jupSolApyPct);
+  const bor = Number(sig.kaminoBorrowApyPct);
+  const spread = Number(sig.spotSpreadPct ?? sig.emaSpreadPct);
+  const jupStr = Number.isFinite(jup) ? `${jup.toFixed(2)}%` : '—';
+  const borStr = Number.isFinite(bor) ? `${bor.toFixed(2)}%` : '—';
+  const spreadStr = Number.isFinite(spread) ? fmtSignedPct(spread, 2) : '—';
+  if (sig.mode === 'LOOP_7_5X') {
+    return `Staking yield (${jupStr}) is comfortably above Kamino's borrow cost (${borStr}), leaving a ${spreadStr} net spread — the 7.5x staked SOL loop is active.`;
+  }
+  return `Kamino's borrow cost (${borStr}) is too close to staking yield (${jupStr}) for leverage to pay off — staying in safe 1x staked SOL mode until the spread widens.`;
+}
+
+function formatSolLoopPlainSummary(w) {
+  const apy = Number(w?.simulation?.realizedMeanSolApyPct);
+  const dd = Number(w?.simulation?.maxSolDrawdownP95Pct);
+  const lossPct = Number(w?.simulation?.probLoseSolPct);
+  const apyStr = Number.isFinite(apy) ? fmtSignedPct(apy, 2) : '—';
+  const ddPhrase =
+    Number.isFinite(dd) && dd <= 0.05
+      ? '0% historical drop risk'
+      : Number.isFinite(dd)
+      ? `${dd.toFixed(1)}% worst-case drop`
+      : 'low historical drop risk';
+  const lossStr = Number.isFinite(lossPct) ? `${lossPct.toFixed(1)}%` : 'low';
+  if (w?.condensation?.role === 'defensive_floor' || w?.spec?.kind === 'zero_lev_flip' || w?.spec?.kind === 'spot_1x') {
+    return `Zero borrowing and zero liquidation risk — earns ${apyStr} expected SOL yield with ${ddPhrase}.`;
+  }
+  if (w?.condensation?.role === 'balanced_carry') {
+    return `Automatically picks the lower borrow venue and steps down if borrow rates spike — targets ${apyStr} expected SOL yield (${ddPhrase}).`;
+  }
+  return `Top-rated SOL loop targeting ${apyStr} expected SOL yield — ${ddPhrase} and ${lossStr} chance of SOL loss.`;
+}
+
+function formatJlpLoopPlainSummary(w) {
+  const med = Number(w?.simulation?.medianUsdReturnPct);
+  const liqPct = Number(w?.simulation?.liquidationRatePct);
+  const crashBuf = w?.liveMetrics?.crashToLiquidationPct;
+  const medStr = Number.isFinite(med) ? fmtSignedPct(med, 1) : '—';
+  if (w?.spec?.kind === 'spot_1x' || w?.condensation?.role === 'spot_jlp_baseline') {
+    return `Unlevered JLP fee harvest with zero liquidation risk — typical 1-year return of ${medStr} USD driven by trading fees.`;
+  }
+  const bufPhrase =
+    crashBuf !== null && crashBuf !== undefined
+      ? `survives up to a ${crashBuf}% JLP drop`
+      : 'includes liquidation protection';
+  const liqStr = Number.isFinite(liqPct) ? `${liqPct.toFixed(1)}% liquidation risk` : 'monitored liquidation risk';
+  return `Top-rated leveraged JLP strategy targeting ${medStr} typical 1-year USD return — ${bufPhrase} (${liqStr}).`;
+}
+
+function humanizeLoopRationale(raw) {
+  return String(raw || '')
+    .replace(/\bP95 Max DD\b/gi, 'worst-case drop')
+    .replace(/\bP95 (?:SOL |USD )?drawdown\b/gi, 'worst-case drop')
+    .replace(/\bSharpe\b/g, 'risk-adjusted ratio')
+    .replace(/\bliq rate\b/gi, 'liquidation risk')
+    .replace(/\bP05\b/g, 'bad-market floor');
+}
+
 function renderSolLoopCondensedPanel() {
   if (!state.solLoopsData && !state.solLoopsLoading && !state.solLoopsError) {
     queueMicrotask(() => {
@@ -3835,8 +3895,9 @@ function renderSolLoopCondensedPanel() {
     const fmtDays = (v) => (isNum(v) ? `${Math.round(Number(v))}d` : '—');
     const fmtSol2 = (v) => (isNum(v) ? `${Number(v).toFixed(2)} SOL` : '—');
 
-    if (sig.recommendedAction) {
-      syCard.appendChild(el('p', 'sol-aw-action', sig.recommendedAction));
+    const plainSignalAction = formatSolSignalPlainEnglish(sig);
+    if (plainSignalAction) {
+      syCard.appendChild(el('p', 'sol-aw-action', plainSignalAction));
     }
 
     const sigMetrics = el(
@@ -4012,11 +4073,11 @@ function renderSolLoopCondensedPanel() {
     heroNums.appendChild(floorCol);
     card.appendChild(heroNums);
 
-    card.appendChild(el('p', 'sol-loop-rationale', w.condensation?.rationale || w.spec.description));
+    card.appendChild(el('p', 'sol-loop-rationale', formatSolLoopPlainSummary(w)));
 
     const stats = el('div', 'sol-loop-stat-row tabular-nums');
     stats.appendChild(el('span', '', `Current Headline APY: ${Number(w.liveMetrics.headlineInstantApyPct).toFixed(2)}%`));
-    stats.appendChild(el('span', '', `Risk-Adjusted Ratio: ${Number(w.simulation.solSharpe).toFixed(2)}`));
+    stats.appendChild(el('span', '', `Sharpe Ratio: ${Number(w.simulation.solSharpe).toFixed(2)}`));
     stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxSolDrawdownP95Pct).toFixed(2)}%`));
     stats.appendChild(el('span', '', `Chance of SOL Loss: ${Number(w.simulation.probLoseSolPct).toFixed(1)}%`));
     card.appendChild(createMoreDetails('Risk & model details', [stats]));
@@ -4225,7 +4286,7 @@ function renderSolLoopCondensedPanel() {
       tr.appendChild(el('td', 'mono tabular-nums', `#${s.condensation.rank}`));
       const nameTd = el('td', '');
       nameTd.appendChild(el('div', 'sol-loop-tbl-name', s.spec.shortLabel));
-      nameTd.appendChild(el('div', 'sol-loop-tbl-sub', s.condensation.rationale));
+      nameTd.appendChild(el('div', 'sol-loop-tbl-sub', humanizeLoopRationale(s.condensation.rationale)));
       tr.appendChild(nameTd);
       tr.appendChild(el('td', 'mono tabular-nums', `${Number(s.liveMetrics.headlineInstantApyPct).toFixed(2)}%`));
       tr.appendChild(
@@ -4351,11 +4412,11 @@ function renderSolLoopCondensedPanel() {
       nums.appendChild(floorCol);
       card.appendChild(nums);
 
-      card.appendChild(el('p', 'sol-loop-rationale', w.condensation?.rationale || w.spec.description));
+      card.appendChild(el('p', 'sol-loop-rationale', formatJlpLoopPlainSummary(w)));
 
       const stats = el('div', 'sol-loop-stat-row tabular-nums');
       stats.appendChild(el('span', '', `Headline Fee APY: ${Number(w.liveMetrics.headlineFeeApyPct).toFixed(1)}%`));
-      stats.appendChild(el('span', '', `Risk-Adjusted Ratio: ${Number(w.simulation.usdSharpe).toFixed(2)}`));
+      stats.appendChild(el('span', '', `Sharpe Ratio: ${Number(w.simulation.usdSharpe).toFixed(2)}`));
       stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxUsdDrawdownP95Pct).toFixed(1)}%`));
       stats.appendChild(el('span', '', `Liquidation Chance: ${Number(w.simulation.liquidationRatePct).toFixed(1)}%`));
       card.appendChild(createMoreDetails('Risk & model details', [stats]));
@@ -4399,7 +4460,7 @@ function renderSolLoopCondensedPanel() {
         tr.appendChild(el('td', 'mono tabular-nums', `#${s.condensation.rank}`));
         const tdName = el('td', '');
         tdName.appendChild(el('div', 'sol-loop-tbl-name', s.spec.shortLabel));
-        tdName.appendChild(el('div', 'sol-loop-tbl-sub', s.condensation.rationale));
+        tdName.appendChild(el('div', 'sol-loop-tbl-sub', humanizeLoopRationale(s.condensation.rationale)));
         tr.appendChild(tdName);
         tr.appendChild(el('td', 'mono tabular-nums', `${Number(s.liveMetrics.headlineFeeApyPct).toFixed(1)}%`));
         tr.appendChild(el('td', 'mono tabular-nums is-emerald', fmtSignedPct(s.simulation.medianUsdReturnPct, 1)));
