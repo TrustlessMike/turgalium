@@ -62,6 +62,12 @@ import {
   fetchRealSolHistoricalSeries,
   runSolHistoricalBacktest,
 } from '../solana/sol-historical-backtest.js';
+import {
+  runLivePortfolioMonteCarlo,
+  type CustomPortfolioWeights,
+  type PortfolioRegimeId,
+  type PortfolioRiskProfile,
+} from '../solana/portfolio-monte-carlo.js';
 import type { InFlightCoalescer } from './cache.js';
 
 const MAX_SOLANA_JSON_BODY_BYTES = 32_768; // 32 KiB strict cap for Solana rent/yield/dust/intelligence endpoints
@@ -1784,6 +1790,262 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
     } catch (err) {
       reply(502, {
         error: err instanceof Error ? err.message : 'Failed to run historical SOL backtest.',
+      });
+    }
+    return true;
+  }
+
+  if ((method === 'GET' || method === 'POST') && pathname === '/api/solana/portfolio-monte-carlo') {
+    const validRiskProfiles = new Set<PortfolioRiskProfile>([
+      'balanced',
+      'preserve',
+      'growth',
+      'aggressive',
+      'custom',
+    ]);
+    const validRegimes = new Set<PortfolioRegimeId>([
+      'all_weather',
+      'bull',
+      'sideways',
+      'bear',
+      'stress',
+    ]);
+
+    let principalUsd: number | undefined;
+    let horizonDays: number | undefined;
+    let targetReturnPct: number | undefined;
+    let maxDrawdownTolerancePct: number | undefined;
+    let monthlyContributionUsd: number | undefined;
+    let riskProfile: PortfolioRiskProfile | undefined;
+    let regimeFocus: PortfolioRegimeId | undefined;
+    let paths: number | undefined;
+    let seed: number | undefined;
+    let customWeights: CustomPortfolioWeights | undefined;
+    let useLiveRates = false;
+
+    const parseFiniteOptional = (raw: unknown): { present: boolean; value?: number; valid: boolean } => {
+      if (raw === undefined || raw === null || raw === '') return { present: false, valid: true };
+      const num = typeof raw === 'number' ? raw : Number(raw);
+      if (!Number.isFinite(num)) return { present: true, valid: false };
+      return { present: true, value: num, valid: true };
+    };
+
+    if (method === 'GET') {
+      const sp = url.searchParams;
+      const pParsed = parseFiniteOptional(sp.get('principalUsd') ?? sp.get('amountUsd'));
+      if (!pParsed.valid || (pParsed.present && (pParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'principalUsd must be a positive finite number.' });
+        return true;
+      }
+      if (pParsed.present) principalUsd = pParsed.value;
+
+      const hParsed = parseFiniteOptional(sp.get('horizonDays'));
+      if (!hParsed.valid || (hParsed.present && (hParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'horizonDays must be a positive finite number.' });
+        return true;
+      }
+      if (hParsed.present) horizonDays = hParsed.value;
+
+      const tParsed = parseFiniteOptional(sp.get('targetReturnPct'));
+      if (!tParsed.valid) {
+        reply(400, { ok: false, error: 'targetReturnPct must be a finite number.' });
+        return true;
+      }
+      if (tParsed.present) targetReturnPct = tParsed.value;
+
+      const dParsed = parseFiniteOptional(sp.get('maxDrawdownTolerancePct'));
+      if (!dParsed.valid) {
+        reply(400, { ok: false, error: 'maxDrawdownTolerancePct must be a finite number.' });
+        return true;
+      }
+      if (dParsed.present) maxDrawdownTolerancePct = dParsed.value;
+
+      const mParsed = parseFiniteOptional(sp.get('monthlyContributionUsd'));
+      if (!mParsed.valid) {
+        reply(400, { ok: false, error: 'monthlyContributionUsd must be a finite number.' });
+        return true;
+      }
+      if (mParsed.present) monthlyContributionUsd = mParsed.value;
+
+      const pathsParsed = parseFiniteOptional(sp.get('paths') ?? sp.get('numPaths'));
+      if (!pathsParsed.valid) {
+        reply(400, { ok: false, error: 'paths must be a finite number.' });
+        return true;
+      }
+      if (pathsParsed.present) paths = pathsParsed.value;
+
+      const seedParsed = parseFiniteOptional(sp.get('seed'));
+      if (!seedParsed.valid) {
+        reply(400, { ok: false, error: 'seed must be a finite number.' });
+        return true;
+      }
+      if (seedParsed.present) seed = seedParsed.value;
+
+      const rawRisk = (sp.get('riskProfile') ?? '').trim().toLowerCase() as PortfolioRiskProfile;
+      if (rawRisk && validRiskProfiles.has(rawRisk)) {
+        riskProfile = rawRisk;
+      }
+
+      const rawRegime = (sp.get('regimeFocus') ?? '').trim().toLowerCase() as PortfolioRegimeId;
+      if (rawRegime && validRegimes.has(rawRegime)) {
+        regimeFocus = rawRegime;
+      }
+
+      const rawWeightsJson = sp.get('customWeights');
+      if (rawWeightsJson && rawWeightsJson.trim()) {
+        try {
+          const parsedW = JSON.parse(rawWeightsJson) as unknown;
+          if (isPlainRecord(parsedW)) {
+            customWeights = {
+              stable_yield: Number(parsedW.stable_yield),
+              sol_staking: Number(parsedW.sol_staking),
+              jlp_fees: Number(parsedW.jlp_fees),
+              sol_loop: Number(parsedW.sol_loop),
+            };
+          }
+        } catch {
+          reply(400, { ok: false, error: 'customWeights query parameter must be valid JSON.' });
+          return true;
+        }
+      } else {
+        const wStable = sp.get('stable_yield');
+        const wSol = sp.get('sol_staking');
+        const wJlp = sp.get('jlp_fees');
+        const wLoop = sp.get('sol_loop');
+        if (wStable !== null || wSol !== null || wJlp !== null || wLoop !== null) {
+          customWeights = {
+            stable_yield: wStable !== null ? Number(wStable) : 0,
+            sol_staking: wSol !== null ? Number(wSol) : 0,
+            jlp_fees: wJlp !== null ? Number(wJlp) : 0,
+            sol_loop: wLoop !== null ? Number(wLoop) : 0,
+          };
+        }
+      }
+
+      const liveParam = (sp.get('live') ?? sp.get('useLiveRates') ?? '').trim().toLowerCase();
+      useLiveRates = liveParam === '1' || liveParam === 'true';
+    } else {
+      let rawBody: unknown;
+      try {
+        rawBody = await readJsonBody<unknown>(req, MAX_SOLANA_JSON_BODY_BYTES);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid JSON request body.';
+        const status =
+          err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+            ? (err as { status: number }).status
+            : msg.toLowerCase().includes('too large')
+            ? 413
+            : 400;
+        reply(status, { ok: false, error: msg });
+        return true;
+      }
+      if (!isPlainRecord(rawBody)) {
+        reply(400, { ok: false, error: 'Request body must be a JSON object.' });
+        return true;
+      }
+
+      const rawPrincipal = rawBody.principalUsd !== undefined ? rawBody.principalUsd : rawBody.amountUsd;
+      const pParsed = parseFiniteOptional(rawPrincipal);
+      if (!pParsed.valid || (pParsed.present && (pParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'principalUsd must be a positive finite number.' });
+        return true;
+      }
+      if (pParsed.present) principalUsd = pParsed.value;
+
+      const hParsed = parseFiniteOptional(rawBody.horizonDays);
+      if (!hParsed.valid || (hParsed.present && (hParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'horizonDays must be a positive finite number.' });
+        return true;
+      }
+      if (hParsed.present) horizonDays = hParsed.value;
+
+      const tParsed = parseFiniteOptional(rawBody.targetReturnPct);
+      if (!tParsed.valid) {
+        reply(400, { ok: false, error: 'targetReturnPct must be a finite number.' });
+        return true;
+      }
+      if (tParsed.present) targetReturnPct = tParsed.value;
+
+      const dParsed = parseFiniteOptional(rawBody.maxDrawdownTolerancePct);
+      if (!dParsed.valid) {
+        reply(400, { ok: false, error: 'maxDrawdownTolerancePct must be a finite number.' });
+        return true;
+      }
+      if (dParsed.present) maxDrawdownTolerancePct = dParsed.value;
+
+      const mParsed = parseFiniteOptional(rawBody.monthlyContributionUsd);
+      if (!mParsed.valid) {
+        reply(400, { ok: false, error: 'monthlyContributionUsd must be a finite number.' });
+        return true;
+      }
+      if (mParsed.present) monthlyContributionUsd = mParsed.value;
+
+      const pathsParsed = parseFiniteOptional(
+        rawBody.paths !== undefined ? rawBody.paths : rawBody.numPaths
+      );
+      if (!pathsParsed.valid) {
+        reply(400, { ok: false, error: 'paths must be a finite number.' });
+        return true;
+      }
+      if (pathsParsed.present) paths = pathsParsed.value;
+
+      const seedParsed = parseFiniteOptional(rawBody.seed);
+      if (!seedParsed.valid) {
+        reply(400, { ok: false, error: 'seed must be a finite number.' });
+        return true;
+      }
+      if (seedParsed.present) seed = seedParsed.value;
+
+      if (typeof rawBody.riskProfile === 'string') {
+        const rp = rawBody.riskProfile.trim().toLowerCase() as PortfolioRiskProfile;
+        if (validRiskProfiles.has(rp)) riskProfile = rp;
+      }
+
+      if (typeof rawBody.regimeFocus === 'string') {
+        const rf = rawBody.regimeFocus.trim().toLowerCase() as PortfolioRegimeId;
+        if (validRegimes.has(rf)) regimeFocus = rf;
+      }
+
+      if (rawBody.customWeights !== undefined && rawBody.customWeights !== null) {
+        if (!isPlainRecord(rawBody.customWeights)) {
+          reply(400, { ok: false, error: 'customWeights must be an object with sleeve weights.' });
+          return true;
+        }
+        customWeights = {
+          stable_yield: Number(rawBody.customWeights.stable_yield),
+          sol_staking: Number(rawBody.customWeights.sol_staking),
+          jlp_fees: Number(rawBody.customWeights.jlp_fees),
+          sol_loop: Number(rawBody.customWeights.sol_loop),
+        };
+      }
+
+      if (rawBody.useLiveRates === true || rawBody.live === true) {
+        useLiveRates = true;
+      }
+    }
+
+    try {
+      const result = await runLivePortfolioMonteCarlo({
+        principalUsd,
+        horizonDays,
+        targetReturnPct,
+        maxDrawdownTolerancePct,
+        monthlyContributionUsd,
+        riskProfile,
+        regimeFocus,
+        paths,
+        seed,
+        customWeights,
+        useLiveRates,
+      });
+      reply(200, result);
+    } catch (err) {
+      reply(400, {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to run Portfolio Monte Carlo simulation.',
       });
     }
     return true;
