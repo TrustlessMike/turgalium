@@ -40,6 +40,32 @@ import {
   SOLANA_YIELD_STRATEGIES,
   type SolanaYieldStrategyId,
 } from '../solana/yield-park.js';
+import {
+  DEFAULT_PORTFOLIO_MC_HORIZON_DAYS,
+  DEFAULT_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+  DEFAULT_PORTFOLIO_MC_MONTHLY_CONTRIBUTION_USD,
+  DEFAULT_PORTFOLIO_MC_PATHS,
+  DEFAULT_PORTFOLIO_MC_PRINCIPAL_USD,
+  DEFAULT_PORTFOLIO_MC_TARGET_RETURN_PCT,
+  MAX_PORTFOLIO_MC_HORIZON_DAYS,
+  MAX_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+  MAX_PORTFOLIO_MC_MONTHLY_CONTRIBUTION_USD,
+  MAX_PORTFOLIO_MC_PATHS,
+  MAX_PORTFOLIO_MC_PRINCIPAL_USD,
+  MAX_PORTFOLIO_MC_TARGET_RETURN_PCT,
+  MIN_PORTFOLIO_MC_HORIZON_DAYS,
+  MIN_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+  MIN_PORTFOLIO_MC_PATHS,
+  MIN_PORTFOLIO_MC_PRINCIPAL_USD,
+  MIN_PORTFOLIO_MC_TARGET_RETURN_PCT,
+  optimizeLivePortfolioMix,
+  PORTFOLIO_ALLOCATION_KEYS,
+  runLivePortfolioMonteCarlo,
+  type CustomPortfolioWeights,
+  type LivePortfolioMonteCarloInput,
+  type PortfolioRegimeId,
+  type PortfolioRiskProfile,
+} from '../solana/portfolio-monte-carlo.js';
 
 export interface ScanCacheLike {
   get(key: string): ScanReport | undefined;
@@ -57,6 +83,7 @@ export interface McpToolContext {
   gasPriceFetcher?: (chain: EvmChainId) => Promise<number | null>;
   solanaRentScanner?: typeof scanReclaimableSolanaRent;
   solanaYieldPlanner?: typeof buildSolanaYieldParkPlan;
+  portfolioLiveFetchFn?: typeof fetch;
   /** Optional public base URL for non-custodial review links */
   publicBaseUrl?: string;
   nowMs?: () => number;
@@ -73,6 +100,8 @@ const MCP_TOOL_REQUIRED_SCOPE: Record<string, string> = {
   turgalium_solana_rent_scan: 'scan:read',
   turgalium_solana_yield_preview: 'scan:read',
   turgalium_build_review_link: 'scan:read',
+  simulate_portfolio_monte_carlo: 'scan:read',
+  optimize_portfolio_mix: 'scan:read',
 };
 
 export interface JsonRpcRequest {
@@ -89,7 +118,105 @@ const ZERO_EVM_ADDRESS = '0x0000000000000000000000000000000000000000';
 const VALID_FAMILIES = new Set<string>(['evm', 'cosmos', 'sui', 'aptos', 'ton', 'tron', 'btc']);
 const VALID_ACTIONS = new Set<string>(['dust_convert', 'defi_withdraw', 'bridge_solana', 'burn_zero_liq']);
 const VALID_YIELD_STRATEGIES = new Set<string>(Object.keys(SOLANA_YIELD_STRATEGIES));
+const VALID_PORTFOLIO_RISK_PROFILES = new Set<PortfolioRiskProfile>([
+  'balanced',
+  'preserve',
+  'growth',
+  'aggressive',
+  'custom',
+]);
+const VALID_PORTFOLIO_REGIMES = new Set<PortfolioRegimeId>([
+  'all_weather',
+  'bull',
+  'sideways',
+  'bear',
+  'stress',
+]);
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
+
+const PORTFOLIO_SLEEVE_WEIGHTS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    stable_yield: { type: 'number', minimum: 0, maximum: 100 },
+    sol_staking: { type: 'number', minimum: 0, maximum: 100 },
+    jlp_fees: { type: 'number', minimum: 0, maximum: 100 },
+    sol_loop: { type: 'number', minimum: 0, maximum: 100 },
+  },
+};
+
+const PORTFOLIO_MC_INPUT_PROPERTIES = {
+  principalUsd: {
+    type: 'number',
+    exclusiveMinimum: 0,
+    minimum: MIN_PORTFOLIO_MC_PRINCIPAL_USD,
+    maximum: MAX_PORTFOLIO_MC_PRINCIPAL_USD,
+    default: DEFAULT_PORTFOLIO_MC_PRINCIPAL_USD,
+    description: 'Starting portfolio balance in USD.',
+  },
+  horizonDays: {
+    type: 'integer',
+    minimum: MIN_PORTFOLIO_MC_HORIZON_DAYS,
+    maximum: MAX_PORTFOLIO_MC_HORIZON_DAYS,
+    default: DEFAULT_PORTFOLIO_MC_HORIZON_DAYS,
+    description: 'Simulation horizon in days (7 to 1825).',
+  },
+  targetReturnPct: {
+    type: 'number',
+    minimum: MIN_PORTFOLIO_MC_TARGET_RETURN_PCT,
+    maximum: MAX_PORTFOLIO_MC_TARGET_RETURN_PCT,
+    default: DEFAULT_PORTFOLIO_MC_TARGET_RETURN_PCT,
+    description: 'Target percentage return on starting principal.',
+  },
+  maxDrawdownTolerancePct: {
+    type: 'number',
+    minimum: MIN_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+    maximum: MAX_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+    default: DEFAULT_PORTFOLIO_MC_MAX_DRAWDOWN_PCT,
+    description: 'Maximum comfortable peak-to-trough drawdown percentage.',
+  },
+  monthlyContributionUsd: {
+    type: 'number',
+    minimum: 0,
+    maximum: MAX_PORTFOLIO_MC_MONTHLY_CONTRIBUTION_USD,
+    default: DEFAULT_PORTFOLIO_MC_MONTHLY_CONTRIBUTION_USD,
+    description: 'Recurring monthly USD deposit (DCA).',
+  },
+  riskProfile: {
+    type: 'string',
+    enum: ['balanced', 'preserve', 'growth', 'aggressive', 'custom'],
+    default: 'balanced',
+  },
+  regimeFocus: {
+    type: 'string',
+    enum: ['all_weather', 'bull', 'sideways', 'bear', 'stress'],
+    default: 'all_weather',
+  },
+  paths: {
+    type: 'integer',
+    minimum: MIN_PORTFOLIO_MC_PATHS,
+    maximum: MAX_PORTFOLIO_MC_PATHS,
+    default: DEFAULT_PORTFOLIO_MC_PATHS,
+  },
+  seed: {
+    type: 'integer',
+    minimum: 0,
+    maximum: 0xffffffff,
+    description: 'Optional deterministic 32-bit unsigned PRNG seed.',
+  },
+  customWeights: PORTFOLIO_SLEEVE_WEIGHTS_SCHEMA,
+  currentWalletWeights: PORTFOLIO_SLEEVE_WEIGHTS_SCHEMA,
+  useLiveRates: {
+    type: 'boolean',
+    default: false,
+    description: 'Fetch live Solana vault APYs with <=1500ms timeout and safe baseline fallback.',
+  },
+  liveTimeoutMs: {
+    type: 'integer',
+    minimum: 40,
+    maximum: 1500,
+  },
+};
 
 export const TURGALIUM_MCP_TOOLS = [
   {
@@ -426,6 +553,38 @@ export const TURGALIUM_MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'simulate_portfolio_monte_carlo',
+    description:
+      'Run Turgalium multi-asset Solana Portfolio Monte Carlo scenario engine (correlated Student-t(5) + GARCH(1,1) + regime-switching) across 6 portfolios and 5 market regimes, with optional currentWalletWeights benchmark and bounded live Solana vault rate calibration. Read-only.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: PORTFOLIO_MC_INPUT_PROPERTIES,
+    },
+  },
+  {
+    name: 'optimize_portfolio_mix',
+    description:
+      'Run Turgalium Reverse Monte Carlo Goal Optimizer using Common Random Numbers and coarse-to-fine 4-sleeve simplex search to maximize joint clean-win probability (reaching target return inside drawdown tolerance), returning optimal weights, baseline comparison, and full Monte Carlo simulation. Read-only.',
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: PORTFOLIO_MC_INPUT_PROPERTIES,
+    },
+  },
 ];
 
 function jsonRpcError(id: string | number | null, code: number, message: string): Record<string, unknown> {
@@ -451,6 +610,130 @@ function parseStrictFiniteNumber(raw: unknown): number | null {
     return Number.isFinite(n) ? n : null;
   }
   return null;
+}
+
+function parseMcpPortfolioWeights(
+  raw: unknown,
+  field: 'customWeights' | 'currentWalletWeights'
+): { ok: true; value: CustomPortfolioWeights } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: `Invalid params: ${field} must be a JSON object with sleeve weights.` };
+  }
+  const obj = raw as Record<string, unknown>;
+  const out: CustomPortfolioWeights = {
+    stable_yield: 0,
+    sol_staking: 0,
+    jlp_fees: 0,
+    sol_loop: 0,
+  };
+  for (const key of PORTFOLIO_ALLOCATION_KEYS) {
+    if (!Object.hasOwn(obj, key) || obj[key] === undefined || obj[key] === null) continue;
+    const parsed = parseStrictFiniteNumber(obj[key]);
+    if (parsed === null || parsed < 0) {
+      return { ok: false, error: `Invalid params: ${field}.${key} must be a non-negative finite number.` };
+    }
+    out[key] = parsed;
+  }
+  return { ok: true, value: out };
+}
+
+function parseMcpPortfolioMcArgs(
+  args: Record<string, unknown>
+): { ok: true; value: LivePortfolioMonteCarloInput } | { ok: false; error: string } {
+  const input: LivePortfolioMonteCarloInput = {};
+
+  if (args.principalUsd !== undefined) {
+    const n = parseStrictFiniteNumber(args.principalUsd);
+    if (n === null || n <= 0) {
+      return { ok: false, error: 'Invalid params: principalUsd must be a positive finite number.' };
+    }
+    input.principalUsd = n;
+  }
+  if (args.horizonDays !== undefined) {
+    const n = parseStrictFiniteNumber(args.horizonDays);
+    if (n === null || n <= 0) {
+      return { ok: false, error: 'Invalid params: horizonDays must be a positive finite number.' };
+    }
+    input.horizonDays = n;
+  }
+  if (args.targetReturnPct !== undefined) {
+    const n = parseStrictFiniteNumber(args.targetReturnPct);
+    if (n === null) {
+      return { ok: false, error: 'Invalid params: targetReturnPct must be a finite number.' };
+    }
+    input.targetReturnPct = n;
+  }
+  if (args.maxDrawdownTolerancePct !== undefined) {
+    const n = parseStrictFiniteNumber(args.maxDrawdownTolerancePct);
+    if (n === null) {
+      return { ok: false, error: 'Invalid params: maxDrawdownTolerancePct must be a finite number.' };
+    }
+    input.maxDrawdownTolerancePct = n;
+  }
+  if (args.monthlyContributionUsd !== undefined) {
+    const n = parseStrictFiniteNumber(args.monthlyContributionUsd);
+    if (n === null || n < 0) {
+      return { ok: false, error: 'Invalid params: monthlyContributionUsd must be a non-negative finite number.' };
+    }
+    input.monthlyContributionUsd = n;
+  }
+  if (args.paths !== undefined) {
+    const n = parseStrictFiniteNumber(args.paths);
+    if (n === null || n <= 0) {
+      return { ok: false, error: 'Invalid params: paths must be a positive finite number.' };
+    }
+    input.paths = n;
+  }
+  if (args.seed !== undefined) {
+    const n = parseStrictFiniteNumber(args.seed);
+    if (n === null || n < 0) {
+      return { ok: false, error: 'Invalid params: seed must be a non-negative finite number.' };
+    }
+    input.seed = n;
+  }
+  if (args.riskProfile !== undefined) {
+    if (typeof args.riskProfile !== 'string' || !VALID_PORTFOLIO_RISK_PROFILES.has(args.riskProfile as PortfolioRiskProfile)) {
+      return {
+        ok: false,
+        error: `Invalid params: riskProfile must be one of ${Array.from(VALID_PORTFOLIO_RISK_PROFILES).join(', ')}.`,
+      };
+    }
+    input.riskProfile = args.riskProfile as PortfolioRiskProfile;
+  }
+  if (args.regimeFocus !== undefined) {
+    if (typeof args.regimeFocus !== 'string' || !VALID_PORTFOLIO_REGIMES.has(args.regimeFocus as PortfolioRegimeId)) {
+      return {
+        ok: false,
+        error: `Invalid params: regimeFocus must be one of ${Array.from(VALID_PORTFOLIO_REGIMES).join(', ')}.`,
+      };
+    }
+    input.regimeFocus = args.regimeFocus as PortfolioRegimeId;
+  }
+  if (args.customWeights !== undefined && args.customWeights !== null) {
+    const parsed = parseMcpPortfolioWeights(args.customWeights, 'customWeights');
+    if (!parsed.ok) return parsed;
+    input.customWeights = parsed.value;
+  }
+  if (args.currentWalletWeights !== undefined && args.currentWalletWeights !== null) {
+    const parsed = parseMcpPortfolioWeights(args.currentWalletWeights, 'currentWalletWeights');
+    if (!parsed.ok) return parsed;
+    input.currentWalletWeights = parsed.value;
+  }
+  if (args.useLiveRates !== undefined) {
+    if (typeof args.useLiveRates !== 'boolean') {
+      return { ok: false, error: 'Invalid params: useLiveRates must be a boolean.' };
+    }
+    input.useLiveRates = args.useLiveRates;
+  }
+  if (args.liveTimeoutMs !== undefined) {
+    const n = parseStrictFiniteNumber(args.liveTimeoutMs);
+    if (n === null || n <= 0) {
+      return { ok: false, error: 'Invalid params: liveTimeoutMs must be a positive finite number.' };
+    }
+    input.liveTimeoutMs = n;
+  }
+
+  return { ok: true, value: input };
 }
 
 function assertValidEvmAddressStrict(raw: unknown, field: string): { ok: true; value: string } | { ok: false; error: string } {
@@ -1216,6 +1499,24 @@ export async function handleMcpJsonRpc(
             : undefined,
           agentName: typeof args.agentName === 'string' ? args.agentName : 'Claude MCP',
           note: typeof args.note === 'string' ? args.note : undefined,
+        });
+      } else if (toolName === 'simulate_portfolio_monte_carlo') {
+        const parsed = parseMcpPortfolioMcArgs(args);
+        if (!parsed.ok) {
+          return jsonRpcError(id, -32602, parsed.error);
+        }
+        result = await runLivePortfolioMonteCarlo({
+          ...parsed.value,
+          fetchFn: ctx.portfolioLiveFetchFn,
+        });
+      } else if (toolName === 'optimize_portfolio_mix') {
+        const parsed = parseMcpPortfolioMcArgs(args);
+        if (!parsed.ok) {
+          return jsonRpcError(id, -32602, parsed.error);
+        }
+        result = await optimizeLivePortfolioMix({
+          ...parsed.value,
+          fetchFn: ctx.portfolioLiveFetchFn,
         });
       }
 

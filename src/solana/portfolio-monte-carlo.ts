@@ -116,6 +116,7 @@ export interface PortfolioAllocationItem {
 
 export interface PortfolioMetrics {
   successScore: number;
+  cleanWinProbPct: number;
   goalSuccessProbPct: number;
   profitProbPct: number;
   safeDrawdownProbPct: number;
@@ -246,6 +247,36 @@ export interface PortfolioMonteCarloNormalizedInputs {
   regimeFocus: PortfolioRegimeId;
 }
 
+export interface WalletHoldingSleeveInput {
+  symbol?: string;
+  name?: string;
+  protocol?: string;
+  kind?: string;
+  usdValue?: number;
+  grossUsd?: number;
+  valueUsd?: number;
+  netUsdcSingle?: number;
+}
+
+export interface PortfolioCurrentWalletComparison {
+  weights: Record<PortfolioAllocationKey, number>;
+  metrics: PortfolioMetrics;
+  vsRecommended: {
+    deltaGoalSuccessProbPct: number;
+    deltaCleanWinProbPct: number;
+    deltaMedianEndUsd: number;
+    deltaMaxDrawdownPct: number;
+    headline: string;
+  };
+}
+
+export interface PortfolioLiveRatesSummary {
+  source: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
+  fetchedAt: string | null;
+  ratesCount: number;
+  note: string;
+}
+
 export interface PortfolioMonteCarloInput {
   principalUsd?: number;
   horizonDays?: number;
@@ -257,6 +288,7 @@ export interface PortfolioMonteCarloInput {
   paths?: number;
   seed?: number;
   customWeights?: CustomPortfolioWeights;
+  currentWalletWeights?: CustomPortfolioWeights;
   marketYields?: Partial<PortfolioMarketYieldCalibration>;
   dataSource?: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
 }
@@ -276,12 +308,33 @@ export interface PortfolioMonteCarloResponse {
   totalSimulatedPaths: number;
   computeMs: number;
   dataSource: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
+  liveRatesSummary?: PortfolioLiveRatesSummary;
   inputs: PortfolioMonteCarloNormalizedInputs;
   bestRecommendation: PortfolioBestRecommendation;
   portfolios: PortfolioEvaluation[];
   regimes: PortfolioRegimeMeta[];
   winningLevers: PortfolioWinningLever[];
   bestScenarioByGoal: PortfolioBestScenarioByGoal[];
+  currentWalletComparison?: PortfolioCurrentWalletComparison;
+}
+
+export interface PortfolioOptimizeResponse {
+  ok: true;
+  version: string;
+  computeMs: number;
+  candidatesEvaluated: number;
+  optimizedWeights: Record<PortfolioAllocationKey, number>;
+  baselineBestPortfolioId: PortfolioArchetypeId;
+  baselineBestPortfolioName: string;
+  baselineCleanWinProbPct: number;
+  optimizedCleanWinProbPct: number;
+  deltaCleanWinProbPct: number;
+  baselineGoalSuccessProbPct: number;
+  optimizedGoalSuccessProbPct: number;
+  deltaGoalSuccessProbPct: number;
+  headline: string;
+  explanation: string;
+  simulation: PortfolioMonteCarloResponse;
 }
 
 export interface PortfolioPresetSpec {
@@ -630,6 +683,95 @@ export function normalizeCustomWeights(
   return out;
 }
 
+/**
+ * Normalizes optional current-wallet weights; returns `null` when absent or no positive finite
+ * sleeve weight is supplied (unlike `normalizeCustomWeights`, never invents a fallback allocation).
+ */
+function normalizeOptionalWalletWeights(
+  raw?: CustomPortfolioWeights | null
+): Record<PortfolioAllocationKey, number> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  let hasPositive = false;
+  for (const key of PORTFOLIO_ALLOCATION_KEYS) {
+    if (!Object.hasOwn(raw, key)) continue;
+    const rawVal: unknown = raw[key];
+    const v =
+      typeof rawVal === 'number'
+        ? rawVal
+        : typeof rawVal === 'string' && rawVal.trim() !== ''
+        ? Number(rawVal)
+        : Number.NaN;
+    if (Number.isFinite(v) && v > 0) {
+      hasPositive = true;
+      break;
+    }
+  }
+  if (!hasPositive) return null;
+  return normalizeCustomWeights(raw);
+}
+
+const LOOP_HOLDING_RE =
+  /\b(LOOP|KLOOP|MULTIPLY|LEVERAG\w*|LOOPS?)\b|SOL[\s/_-]*LOOP|JLP[\s/_-]*LOOP|KAMINO\s+MULTIPLY|DRIFT\s+SUPER/i;
+const JLP_HOLDING_RE =
+  /\b(JLP|GLP|GMX|FLP|ALP|MLP|HLP|TGVOL)\b|JUPITER\s+PERP|PERP(?:S|ETUAL)?\s*(?:LP|FEE|POOL)|FEE\s+HARVEST/i;
+const STABLE_SYMBOL_RE =
+  /(?:USDC|USDT|USDS|SUSDS|SDAI|USDE|SUSDE|FDUSD|PYUSD|USDB|FRAX|SFRAX|CRVUSD|LUSD|GHO|EURC|EURS|TUSD|BUSD|USDG|USDD|USDY|OUSG|USD0|RLUSD|JLUSDC|KUSDC|AUSDC|CUSDC|AUSDT|ADAI|USDP|GUSD|HYUSD|CUSD|USDBC|AXLUSDC|USD\+|USD\*|MIM|\bDAI\b|AETHDAI|AARBDAI|CDAI)/i;
+const STABLE_NAME_RE = /\b(STABLECOIN|USD\s+YIELD|DOLLAR\s+VAULT|T-?BILL|TREASURY\s+BILL)\b/i;
+
+/**
+ * Classifies scanned wallet holdings into Turgalium's 4 portfolio sleeves
+ * (`stable_yield`, `sol_staking`, `jlp_fees`, `sol_loop`) summing to exact 100.0%.
+ * Returns `null` when holdings are empty or total classified USD <= 0.
+ */
+export function classifyWalletHoldingsToSleeves(
+  holdings?: readonly WalletHoldingSleeveInput[] | null
+): Record<PortfolioAllocationKey, number> | null {
+  if (!Array.isArray(holdings) || holdings.length === 0) return null;
+
+  const usdBySleeve: Record<PortfolioAllocationKey, number> = {
+    stable_yield: 0,
+    sol_staking: 0,
+    jlp_fees: 0,
+    sol_loop: 0,
+  };
+  let totalUsd = 0;
+
+  for (const item of holdings) {
+    if (!item || typeof item !== 'object') continue;
+    const rawCandidates = [item.usdValue, item.grossUsd, item.valueUsd, item.netUsdcSingle];
+    let usd = 0;
+    for (const c of rawCandidates) {
+      if (typeof c === 'number' && Number.isFinite(c) && c > 0) {
+        usd = c;
+        break;
+      }
+    }
+    if (usd <= 0) continue;
+
+    const sym = typeof item.symbol === 'string' ? item.symbol.trim() : '';
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    const protocol = typeof item.protocol === 'string' ? item.protocol.trim() : '';
+    const combined = `${sym} ${name} ${protocol}`;
+
+    let sleeve: PortfolioAllocationKey;
+    if (LOOP_HOLDING_RE.test(combined)) {
+      sleeve = 'sol_loop';
+    } else if (JLP_HOLDING_RE.test(combined)) {
+      sleeve = 'jlp_fees';
+    } else if (STABLE_SYMBOL_RE.test(sym) || STABLE_NAME_RE.test(name)) {
+      sleeve = 'stable_yield';
+    } else {
+      sleeve = 'sol_staking';
+    }
+
+    usdBySleeve[sleeve] += usd;
+    totalUsd += usd;
+  }
+
+  if (totalUsd <= 0 || !Number.isFinite(totalUsd)) return null;
+  return normalizeCustomWeights(usdBySleeve);
+}
+
 function classifyCustomRiskLevel(
   weights: Record<PortfolioAllocationKey, number>
 ): PortfolioRiskLevel {
@@ -726,6 +868,7 @@ interface ResolvedConfig {
   paths: number;
   seed: number;
   customWeights: Record<PortfolioAllocationKey, number>;
+  currentWalletWeights: Record<PortfolioAllocationKey, number> | null;
   yields: PortfolioMarketYieldCalibration;
   dataSource: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
 }
@@ -815,6 +958,7 @@ export function normalizePortfolioMonteCarloInput(
     paths,
     seed,
     customWeights: normalizeCustomWeights(input?.customWeights),
+    currentWalletWeights: normalizeOptionalWalletWeights(input?.currentWalletWeights),
     yields: normalizeYieldCalibration(input?.marketYields),
     dataSource: input?.dataSource ?? 'calibrated_baseline',
   };
@@ -1372,6 +1516,7 @@ function evaluatePortfolioOnGrid(
   let goalHits = 0;
   let profitHits = 0;
   let safeDdHits = 0;
+  let cleanWinHits = 0;
   let survivalHits = 0;
   let sumEnd = 0;
   let sumDd = 0;
@@ -1413,9 +1558,12 @@ function evaluatePortfolioOnGrid(
     sumEnd += wealth;
     sumDd += clampedDd;
 
-    if (wealth >= params.targetValueUsd) goalHits += 1;
+    const hitGoal = wealth >= params.targetValueUsd;
+    const safeDd = clampedDd <= params.maxDrawdownTolerancePct;
+    if (hitGoal) goalHits += 1;
     if (wealth >= params.totalContributedUsd) profitHits += 1;
-    if (clampedDd <= params.maxDrawdownTolerancePct) safeDdHits += 1;
+    if (safeDd) safeDdHits += 1;
+    if (hitGoal && safeDd) cleanWinHits += 1;
 
     const severeLoopWipeout = w3 >= 0.4 && loopLiquidated[p] === 1 && clampedDd > 55;
     if (!severeLoopWipeout && wealth >= survivalFloorUsd) {
@@ -1447,6 +1595,7 @@ function evaluatePortfolioOnGrid(
   const medianProfitUsd = round2(medianEndUsd - params.totalContributedUsd);
   const medianReturnPct = round2((medianProfitUsd / Math.max(1, params.totalContributedUsd)) * 100);
 
+  const cleanWinProbPct = round1(clamp((cleanWinHits / paths) * 100, 0, 100));
   const goalSuccessProbPct = round1(clamp((goalHits / paths) * 100, 0, 100));
   const profitProbPct = round1(clamp((profitHits / paths) * 100, 0, 100));
   const safeDrawdownProbPct = round1(clamp((safeDdHits / paths) * 100, 0, 100));
@@ -1504,6 +1653,7 @@ function evaluatePortfolioOnGrid(
 
   const metrics: PortfolioMetrics = {
     successScore: scoreObj.rounded,
+    cleanWinProbPct,
     goalSuccessProbPct,
     profitProbPct,
     safeDrawdownProbPct,
@@ -2101,18 +2251,72 @@ function buildBestRecommendation(
   };
 }
 
+function buildCurrentWalletComparison(
+  walletWeights: Record<PortfolioAllocationKey, number>,
+  mainGrid: SleeveReturnGrid,
+  cfg: ResolvedConfig,
+  winner: PortfolioEvaluation
+): PortfolioCurrentWalletComparison {
+  const walletSim = evaluatePortfolioOnGrid(walletWeights, mainGrid, {
+    principalUsd: cfg.principalUsd,
+    horizonDays: cfg.horizonDays,
+    monthlyContributionUsd: cfg.monthlyContributionUsd,
+    totalContributedUsd: cfg.totalContributedUsd,
+    targetValueUsd: cfg.targetValueUsd,
+    maxDrawdownTolerancePct: cfg.maxDrawdownTolerancePct,
+    riskProfile: cfg.riskProfile,
+    computeFanAndHistogram: false,
+  });
+
+  const wm = walletSim.metrics;
+  const rm = winner.metrics;
+
+  // Standard benchmark delta convention (currentWallet - recommended):
+  // negative deltaGoalSuccess/deltaCleanWin/deltaMedianEnd means Recommended outperforms your current wallet;
+  // positive deltaMaxDrawdownPct means your current wallet has deeper typical dips than Recommended.
+  const deltaGoalSuccessProbPct = round1(wm.goalSuccessProbPct - rm.goalSuccessProbPct);
+  const deltaCleanWinProbPct = round1(wm.cleanWinProbPct - rm.cleanWinProbPct);
+  const deltaMedianEndUsd = round2(wm.medianEndUsd - rm.medianEndUsd);
+  const deltaMaxDrawdownPct = round1(wm.expectedMaxDrawdownPct - rm.expectedMaxDrawdownPct);
+
+  let headline: string;
+  if (deltaCleanWinProbPct < -0.5 || deltaGoalSuccessProbPct < -0.5) {
+    const cleanLift = round1(Math.max(0, -deltaCleanWinProbPct));
+    const goalLift = round1(Math.max(0, -deltaGoalSuccessProbPct));
+    const ddCut = round1(Math.max(0, deltaMaxDrawdownPct));
+    headline =
+      cleanLift > 0
+        ? `Switching from your current wallet to ${winner.name} lifts clean-win odds by +${cleanLift}% (${wm.cleanWinProbPct}% → ${rm.cleanWinProbPct}%)${ddCut >= 0.5 ? ` and trims typical dips by ${ddCut}%` : ''}.`
+        : `Switching from your current wallet to ${winner.name} lifts goal odds by +${goalLift}% (${wm.goalSuccessProbPct}% → ${rm.goalSuccessProbPct}%)${ddCut >= 0.5 ? ` with ${ddCut}% smaller typical dips` : ''}.`;
+  } else if (deltaCleanWinProbPct > 0.5 || deltaGoalSuccessProbPct > 0.5) {
+    const leadMetric = deltaCleanWinProbPct > 0.5 ? 'clean-win' : 'goal';
+    const leadVal = round1(deltaCleanWinProbPct > 0.5 ? deltaCleanWinProbPct : deltaGoalSuccessProbPct);
+    headline = `Your current wallet leads ${winner.name} by +${leadVal}% on ${leadMetric} odds${deltaMaxDrawdownPct > 1 ? `, with +${deltaMaxDrawdownPct}% deeper typical dips` : ' with comparable downside risk'}.`;
+  } else {
+    headline = `Your current wallet is closely aligned with ${winner.name} (${wm.cleanWinProbPct}% vs ${rm.cleanWinProbPct}% clean-win odds, typical balance ${formatUsdShort(wm.medianEndUsd)}).`;
+  }
+
+  return {
+    weights: walletWeights,
+    metrics: wm,
+    vsRecommended: {
+      deltaGoalSuccessProbPct,
+      deltaCleanWinProbPct,
+      deltaMedianEndUsd,
+      deltaMaxDrawdownPct,
+      headline,
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Public Pure Synchronous Engine
 // ---------------------------------------------------------------------------
 
-/**
- * Deterministic, fast, multi-asset Portfolio Monte Carlo Scenario Engine.
- * Runs correlated fat-tailed Student-t(5) + GARCH(1,1) + regime-switching simulations
- * across 6 portfolios and 5 market regimes, ranks the winning strategy, and computes
- * best-by-goal picks and interactive simulated "what-if" levers.
- */
-export function runPortfolioMonteCarlo(
-  input?: PortfolioMonteCarloInput
+function runPortfolioMonteCarloInternal(
+  input?: PortfolioMonteCarloInput,
+  precomputedMainGrid?: SleeveReturnGrid,
+  liveRatesSummary?: PortfolioLiveRatesSummary
 ): PortfolioMonteCarloResponse {
   const t0 = performance.now();
   const cfg = normalizePortfolioMonteCarloInput(input);
@@ -2131,14 +2335,20 @@ export function runPortfolioMonteCarlo(
     return { spec: customSpec, weights: cfg.customWeights };
   });
 
-  // 1. Generate shared correlated sleeve return grid for the focused regime at full `cfg.paths`
-  const mainGrid = generateSleeveReturnGrid(
-    cfg.regimeFocus,
-    cfg.paths,
-    schedule,
-    cfg.yields,
-    cfg.seed
-  );
+  // 1. Generate (or reuse CRN) shared correlated sleeve return grid for the focused regime at full `cfg.paths`
+  const mainGrid =
+    precomputedMainGrid &&
+    precomputedMainGrid.regime === cfg.regimeFocus &&
+    precomputedMainGrid.paths === cfg.paths &&
+    precomputedMainGrid.numSteps === schedule.numSteps
+      ? precomputedMainGrid
+      : generateSleeveReturnGrid(
+          cfg.regimeFocus,
+          cfg.paths,
+          schedule,
+          cfg.yields,
+          cfg.seed
+        );
 
   // 2. Generate grids for the other 4 regimes (full paths up to 1,200; capped at 1,000 for huge runs to stay sub-150ms)
   const breakdownPaths = cfg.paths <= 1_200 ? cfg.paths : 1_000;
@@ -2246,13 +2456,24 @@ export function runPortfolioMonteCarlo(
   const bestScenarioByGoal = buildBestScenarioByGoal(bundles, cfg);
   const winningLevers = buildWinningLevers(cfg, mainGrid, specsWithWeights, winnerPortfolio);
 
+  const currentWalletComparison = cfg.currentWalletWeights
+    ? buildCurrentWalletComparison(cfg.currentWalletWeights, mainGrid, cfg, winnerPortfolio)
+    : undefined;
+
   const totalSimulatedPaths =
     cfg.paths * portfolios.length +
     breakdownPaths * portfolios.length * (PORTFOLIO_REGIMES.length - 1);
 
   const computeMs = round2(Math.max(0.1, performance.now() - t0));
 
-  return {
+  const resolvedLiveRatesSummary: PortfolioLiveRatesSummary = liveRatesSummary ?? {
+    source: cfg.dataSource,
+    fetchedAt: null,
+    ratesCount: 0,
+    note: 'Using deterministic calibrated Solana DeFi baseline rates.',
+  };
+
+  const response: PortfolioMonteCarloResponse = {
     ok: true,
     version: PORTFOLIO_MONTE_CARLO_VERSION,
     generatedAt: new Date().toISOString(),
@@ -2261,6 +2482,7 @@ export function runPortfolioMonteCarlo(
     totalSimulatedPaths,
     computeMs,
     dataSource: cfg.dataSource,
+    liveRatesSummary: resolvedLiveRatesSummary,
     inputs: {
       principalUsd: cfg.principalUsd,
       horizonDays: cfg.horizonDays,
@@ -2278,16 +2500,528 @@ export function runPortfolioMonteCarlo(
     winningLevers,
     bestScenarioByGoal,
   };
+
+  if (currentWalletComparison) {
+    response.currentWalletComparison = currentWalletComparison;
+  }
+
+  return response;
+}
+
+/**
+ * Deterministic, fast, multi-asset Portfolio Monte Carlo Scenario Engine.
+ * Runs correlated fat-tailed Student-t(5) + GARCH(1,1) + regime-switching simulations
+ * across 6 portfolios and 5 market regimes, ranks the winning strategy, and computes
+ * best-by-goal picks and interactive simulated "what-if" levers.
+ */
+export function runPortfolioMonteCarlo(
+  input?: PortfolioMonteCarloInput
+): PortfolioMonteCarloResponse {
+  return runPortfolioMonteCarloInternal(input);
+}
+
+// ---------------------------------------------------------------------------
+// Reverse Monte Carlo Goal Optimizer (Common Random Numbers + Coarse-to-Fine)
+// ---------------------------------------------------------------------------
+
+interface CandidateObjectiveEval {
+  key: string;
+  weights: Record<PortfolioAllocationKey, number>;
+  cleanWinProbPct: number;
+  cleanWinRate: number;
+  goalSuccessProbPct: number;
+  safeDrawdownProbPct: number;
+  survivalProbPct: number;
+  sharpeRatio: number;
+  meanEndUsd: number;
+  tieBreakScore: number;
+}
+
+function weightTupleKey(w: Record<PortfolioAllocationKey, number>): string {
+  return `${w.stable_yield}|${w.sol_staking}|${w.jlp_fees}|${w.sol_loop}`;
+}
+
+function compareCandidateObjectiveDesc(
+  a: CandidateObjectiveEval,
+  b: CandidateObjectiveEval
+): number {
+  if (a.cleanWinProbPct !== b.cleanWinProbPct) {
+    return b.cleanWinProbPct - a.cleanWinProbPct;
+  }
+  if (Math.abs(a.cleanWinRate - b.cleanWinRate) > 1e-9) {
+    return b.cleanWinRate - a.cleanWinRate;
+  }
+  if (Math.abs(a.tieBreakScore - b.tieBreakScore) > 1e-6) {
+    return b.tieBreakScore - a.tieBreakScore;
+  }
+  if (a.goalSuccessProbPct !== b.goalSuccessProbPct) {
+    return b.goalSuccessProbPct - a.goalSuccessProbPct;
+  }
+  if (a.safeDrawdownProbPct !== b.safeDrawdownProbPct) {
+    return b.safeDrawdownProbPct - a.safeDrawdownProbPct;
+  }
+  if (a.survivalProbPct !== b.survivalProbPct) {
+    return b.survivalProbPct - a.survivalProbPct;
+  }
+  if (a.sharpeRatio !== b.sharpeRatio) {
+    return b.sharpeRatio - a.sharpeRatio;
+  }
+  if (Math.abs(a.meanEndUsd - b.meanEndUsd) > 1e-4) {
+    return b.meanEndUsd - a.meanEndUsd;
+  }
+  if (a.weights.stable_yield !== b.weights.stable_yield) {
+    return b.weights.stable_yield - a.weights.stable_yield;
+  }
+  if (a.weights.jlp_fees !== b.weights.jlp_fees) {
+    return b.weights.jlp_fees - a.weights.jlp_fees;
+  }
+  return b.weights.sol_staking - a.weights.sol_staking;
+}
+
+function buildStepContribsForConfig(
+  schedule: SimSchedule,
+  cfg: ResolvedConfig
+): Float64Array {
+  const numSteps = schedule.numSteps;
+  const stepContribs = new Float64Array(numSteps);
+  const totalDca = Math.max(0, cfg.totalContributedUsd - cfg.principalUsd);
+  let runningContrib = cfg.principalUsd;
+  for (let s = 0; s < numSteps; s++) {
+    const stepC =
+      s === numSteps - 1
+        ? Math.max(0, cfg.totalContributedUsd - runningContrib)
+        : totalDca * ((schedule.stepDays[s] ?? 0) / cfg.horizonDays);
+    stepContribs[s] = stepC;
+    runningContrib += stepC;
+  }
+  return stepContribs;
+}
+
+function evaluateCandidateFastOnGrid(
+  weights: Record<PortfolioAllocationKey, number>,
+  grid: SleeveReturnGrid,
+  evalPaths: number,
+  stepContribs: Float64Array,
+  cfg: ResolvedConfig,
+  annScratch: Float64Array
+): CandidateObjectiveEval {
+  const paths = Math.min(evalPaths, grid.paths);
+  const { numSteps, rStable, rSol, rJlp, rLoop, loopLiquidated } = grid;
+  const w0 = weights.stable_yield / 100;
+  const w1 = weights.sol_staking / 100;
+  const w2 = weights.jlp_fees / 100;
+  const w3 = weights.sol_loop / 100;
+
+  const totalDca = Math.max(0, cfg.totalContributedUsd - cfg.principalUsd);
+  const avgInvestedCapital = Math.max(1, cfg.principalUsd + 0.5 * totalDca);
+  const survivalFloorUsd = 0.75 * cfg.totalContributedUsd;
+  const annPow = 365 / cfg.horizonDays;
+
+  let goalHits = 0;
+  let safeDdHits = 0;
+  let cleanWinHits = 0;
+  let survivalHits = 0;
+  let sumEnd = 0;
+  let sumAnn = 0;
+
+  for (let p = 0; p < paths; p++) {
+    const rowOff = p * numSteps;
+    let wealth = cfg.principalUsd;
+    let nav = 1.0;
+    let peakNav = 1.0;
+    let maxDdPct = 0;
+
+    for (let s = 0; s < numSteps; s++) {
+      const idx = rowOff + s;
+      const portRet =
+        w0 * rStable[idx]! + w1 * rSol[idx]! + w2 * rJlp[idx]! + w3 * rLoop[idx]!;
+      const growth = Math.max(0.02, 1 + portRet);
+      const contrib = stepContribs[s]!;
+      wealth = Math.max(0.01, (wealth + 0.5 * contrib) * growth + 0.5 * contrib);
+
+      nav = Math.max(0.001, nav * growth);
+      if (nav > peakNav) peakNav = nav;
+      const ddPct = peakNav > 0 ? ((peakNav - nav) / peakNav) * 100 : 0;
+      if (ddPct > maxDdPct) maxDdPct = ddPct;
+    }
+
+    const clampedDd = clamp(maxDdPct, 0, 99.9);
+    sumEnd += wealth;
+
+    const hitGoal = wealth >= cfg.targetValueUsd;
+    const safeDd = clampedDd <= cfg.maxDrawdownTolerancePct;
+    if (hitGoal) goalHits += 1;
+    if (safeDd) safeDdHits += 1;
+    if (hitGoal && safeDd) cleanWinHits += 1;
+
+    const severeLoopWipeout = w3 >= 0.4 && loopLiquidated[p] === 1 && clampedDd > 55;
+    if (!severeLoopWipeout && wealth >= survivalFloorUsd) {
+      survivalHits += 1;
+    }
+
+    const dietzRet = (wealth - cfg.totalContributedUsd) / avgInvestedCapital;
+    const annRetPct = clamp(
+      (Math.pow(Math.max(0.02, 1 + dietzRet), annPow) - 1) * 100,
+      -99,
+      500
+    );
+    annScratch[p] = annRetPct;
+    sumAnn += annRetPct;
+  }
+
+  const meanAnn = sumAnn / paths;
+  let varAnn = 0;
+  for (let p = 0; p < paths; p++) {
+    const dMean = annScratch[p]! - meanAnn;
+    varAnn += dMean * dMean;
+  }
+  const stdAnn = Math.sqrt(varAnn / Math.max(1, paths - 1));
+  const sharpeRatio = round2(
+    stdAnn > 0.25 ? clamp((meanAnn - RISK_FREE_PCT) / stdAnn, -10, 10) : meanAnn > RISK_FREE_PCT ? 4.0 : 0
+  );
+
+  const cleanWinRate = cleanWinHits / paths;
+  const cleanWinProbPct = round1(clamp(cleanWinRate * 100, 0, 100));
+  const goalSuccessProbPct = round1(clamp((goalHits / paths) * 100, 0, 100));
+  const safeDrawdownProbPct = round1(clamp((safeDdHits / paths) * 100, 0, 100));
+  const survivalProbPct = round1(clamp((survivalHits / paths) * 100, 0, 100));
+  const sharpeNorm = clamp(((sharpeRatio + 0.5) / 3.0) * 100, 0, 100);
+  const tieBreakScore =
+    0.45 * goalSuccessProbPct +
+    0.30 * safeDrawdownProbPct +
+    0.15 * survivalProbPct +
+    0.10 * sharpeNorm;
+
+  return {
+    key: weightTupleKey(weights),
+    weights,
+    cleanWinProbPct,
+    cleanWinRate,
+    goalSuccessProbPct,
+    safeDrawdownProbPct,
+    survivalProbPct,
+    sharpeRatio,
+    meanEndUsd: sumEnd / paths,
+    tieBreakScore,
+  };
+}
+
+const BASELINE_ARCHETYPE_SPECS: readonly PortfolioPresetSpec[] = PORTFOLIO_PRESET_SPECS.filter(
+  (s) => !s.isCustom
+);
+
+const EXTRA_STAGE1_ANCHORS: ReadonlyArray<Record<PortfolioAllocationKey, number>> = [
+  { stable_yield: 90, sol_staking: 0, jlp_fees: 10, sol_loop: 0 },
+  { stable_yield: 90, sol_staking: 10, jlp_fees: 0, sol_loop: 0 },
+  { stable_yield: 70, sol_staking: 0, jlp_fees: 30, sol_loop: 0 },
+  { stable_yield: 70, sol_staking: 10, jlp_fees: 20, sol_loop: 0 },
+  { stable_yield: 50, sol_staking: 0, jlp_fees: 50, sol_loop: 0 },
+  { stable_yield: 50, sol_staking: 10, jlp_fees: 40, sol_loop: 0 },
+  { stable_yield: 50, sol_staking: 20, jlp_fees: 30, sol_loop: 0 },
+  { stable_yield: 30, sol_staking: 0, jlp_fees: 70, sol_loop: 0 },
+  { stable_yield: 30, sol_staking: 10, jlp_fees: 50, sol_loop: 10 },
+  { stable_yield: 10, sol_staking: 0, jlp_fees: 90, sol_loop: 0 },
+  { stable_yield: 10, sol_staking: 10, jlp_fees: 70, sol_loop: 10 },
+  { stable_yield: 10, sol_staking: 0, jlp_fees: 70, sol_loop: 20 },
+  { stable_yield: 0, sol_staking: 10, jlp_fees: 70, sol_loop: 20 },
+  { stable_yield: 0, sol_staking: 0, jlp_fees: 50, sol_loop: 50 },
+];
+
+function generateStage1SimplexCandidates(): Array<Record<PortfolioAllocationKey, number>> {
+  const seen = new Set<string>();
+  const out: Array<Record<PortfolioAllocationKey, number>> = [];
+  const add = (w: Record<PortfolioAllocationKey, number>) => {
+    const k = weightTupleKey(w);
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(w);
+    }
+  };
+
+  // 20%-step 4-simplex grid: C(5+3, 3) = 56 points
+  for (let s0 = 0; s0 <= 100; s0 += 20) {
+    for (let s1 = 0; s1 <= 100 - s0; s1 += 20) {
+      for (let s2 = 0; s2 <= 100 - s0 - s1; s2 += 20) {
+        const s3 = 100 - s0 - s1 - s2;
+        add({ stable_yield: s0, sol_staking: s1, jlp_fees: s2, sol_loop: s3 });
+      }
+    }
+  }
+  for (const spec of BASELINE_ARCHETYPE_SPECS) {
+    add({ ...spec.weights });
+  }
+  for (const anchor of EXTRA_STAGE1_ANCHORS) {
+    add({ ...anchor });
+  }
+  return out;
+}
+
+const STAGE1_CANDIDATES = generateStage1SimplexCandidates();
+
+function generateLocal5PctNeighbors(
+  center: Record<PortfolioAllocationKey, number>,
+  include10Pct: boolean
+): Array<Record<PortfolioAllocationKey, number>> {
+  const vals = [center.stable_yield, center.sol_staking, center.jlp_fees, center.sol_loop];
+  const out: Array<Record<PortfolioAllocationKey, number>> = [];
+  const steps = include10Pct ? [5, 10] : [5];
+
+  for (const step of steps) {
+    for (let i = 0; i < 4; i++) {
+      if (vals[i]! + step > 100) continue;
+      for (let j = 0; j < 4; j++) {
+        if (i === j || vals[j]! - step < 0) continue;
+        const next = [vals[0]!, vals[1]!, vals[2]!, vals[3]!];
+        next[i] = next[i]! + step;
+        next[j] = next[j]! - step;
+        out.push({
+          stable_yield: next[0]!,
+          sol_staking: next[1]!,
+          jlp_fees: next[2]!,
+          sol_loop: next[3]!,
+        });
+      }
+    }
+  }
+
+  // Balanced 2-pair 5% transfers (+5, +5, -5, -5)
+  const pairSplits: ReadonlyArray<readonly [number, number, number, number]> = [
+    [0, 1, 2, 3],
+    [0, 2, 1, 3],
+    [0, 3, 1, 2],
+    [1, 2, 0, 3],
+    [1, 3, 0, 2],
+    [2, 3, 0, 1],
+  ];
+  for (const [p1, p2, m1, m2] of pairSplits) {
+    if (vals[p1]! <= 95 && vals[p2]! <= 95 && vals[m1]! >= 5 && vals[m2]! >= 5) {
+      const next = [vals[0]!, vals[1]!, vals[2]!, vals[3]!];
+      next[p1] = next[p1]! + 5;
+      next[p2] = next[p2]! + 5;
+      next[m1] = next[m1]! - 5;
+      next[m2] = next[m2]! - 5;
+      out.push({
+        stable_yield: next[0]!,
+        sol_staking: next[1]!,
+        jlp_fees: next[2]!,
+        sol_loop: next[3]!,
+      });
+    }
+  }
+
+  return out;
+}
+
+function formatWeightsSummary(w: Record<PortfolioAllocationKey, number>): string {
+  const parts: string[] = [];
+  if (w.stable_yield > 0) parts.push(`${w.stable_yield}% USD Vaults`);
+  if (w.sol_staking > 0) parts.push(`${w.sol_staking}% SOL Staking`);
+  if (w.jlp_fees > 0) parts.push(`${w.jlp_fees}% JLP Fees`);
+  if (w.sol_loop > 0) parts.push(`${w.sol_loop}% Growth Loops`);
+  return parts.join(' / ');
+}
+
+function optimizePortfolioMixInternal(
+  input?: PortfolioMonteCarloInput,
+  liveRatesSummary?: PortfolioLiveRatesSummary
+): PortfolioOptimizeResponse {
+  const t0 = performance.now();
+  const cfg = normalizePortfolioMonteCarloInput(input);
+  const schedule = buildSimSchedule(cfg.horizonDays);
+  const stepContribs = buildStepContribsForConfig(schedule, cfg);
+
+  // Common Random Numbers (CRN): generate ONE correlated market grid at max(cfg.paths, 500).
+  // Because `generateSleeveReturnGrid` fills paths sequentially in antithetic pairs, the first
+  // 300, 500, and `cfg.paths` rows are bit-for-bit identical to separate grids with the same seed.
+  const gridPaths = Math.max(cfg.paths, 500);
+  const crnGrid = generateSleeveReturnGrid(
+    cfg.regimeFocus,
+    gridPaths,
+    schedule,
+    cfg.yields,
+    cfg.seed
+  );
+  const annScratch = new Float64Array(gridPaths);
+
+  let candidatesEvaluated = 0;
+
+  // Stage 1: Coarse simplex grid (~74 candidates) at fast paths = 300
+  const stage1Paths = Math.min(300, gridPaths);
+  const stage1Results: CandidateObjectiveEval[] = [];
+  for (const w of STAGE1_CANDIDATES) {
+    stage1Results.push(
+      evaluateCandidateFastOnGrid(w, crnGrid, stage1Paths, stepContribs, cfg, annScratch)
+    );
+    candidatesEvaluated += 1;
+  }
+  stage1Results.sort(compareCandidateObjectiveDesc);
+  const topStage1 = stage1Results.slice(0, 4);
+
+  // Stage 2: Local 5%-step refinement around top 4 candidates (+ all 5 baselines) at paths = 500
+  const stage2Paths = Math.min(500, gridPaths);
+  const stage2Map = new Map<string, Record<PortfolioAllocationKey, number>>();
+  const addStage2 = (w: Record<PortfolioAllocationKey, number>) => {
+    const k = weightTupleKey(w);
+    if (!stage2Map.has(k)) stage2Map.set(k, w);
+  };
+  for (const top of topStage1) {
+    addStage2(top.weights);
+    for (const n of generateLocal5PctNeighbors(top.weights, true)) {
+      addStage2(n);
+    }
+  }
+  for (const spec of BASELINE_ARCHETYPE_SPECS) {
+    addStage2({ ...spec.weights });
+  }
+
+  const stage2Evaluated = new Map<string, CandidateObjectiveEval>();
+  for (const [k, w] of stage2Map) {
+    const res = evaluateCandidateFastOnGrid(w, crnGrid, stage2Paths, stepContribs, cfg, annScratch);
+    stage2Evaluated.set(k, res);
+    candidatesEvaluated += 1;
+  }
+
+  // Quick 5%-step coordinate hill-climb (up to 2 passes) from Stage 2 leader
+  let stage2List = Array.from(stage2Evaluated.values()).sort(compareCandidateObjectiveDesc);
+  let stage2Leader = stage2List[0]!;
+  for (let pass = 0; pass < 2; pass++) {
+    let improved = false;
+    for (const n of generateLocal5PctNeighbors(stage2Leader.weights, false)) {
+      const k = weightTupleKey(n);
+      if (stage2Evaluated.has(k)) continue;
+      const res = evaluateCandidateFastOnGrid(n, crnGrid, stage2Paths, stepContribs, cfg, annScratch);
+      stage2Evaluated.set(k, res);
+      candidatesEvaluated += 1;
+      if (compareCandidateObjectiveDesc(res, stage2Leader) < 0) {
+        stage2Leader = res;
+        improved = true;
+      }
+    }
+    if (!improved) break;
+  }
+
+  stage2List = Array.from(stage2Evaluated.values()).sort(compareCandidateObjectiveDesc);
+
+  // Stage 3: Exact CRN finalist comparison on full `cfg.paths` (guarantees dominance over all 5 baselines!)
+  const finalistMap = new Map<string, Record<PortfolioAllocationKey, number>>();
+  for (const top of stage2List.slice(0, 6)) {
+    finalistMap.set(top.key, top.weights);
+  }
+  for (const spec of BASELINE_ARCHETYPE_SPECS) {
+    const w = { ...spec.weights };
+    finalistMap.set(weightTupleKey(w), w);
+  }
+
+  const finalistResults = new Map<string, CandidateObjectiveEval>();
+  for (const [k, w] of finalistMap) {
+    const res = evaluateCandidateFastOnGrid(w, crnGrid, cfg.paths, stepContribs, cfg, annScratch);
+    finalistResults.set(k, res);
+    candidatesEvaluated += 1;
+  }
+
+  // Pick strict best baseline archetype under exact clean-win objective
+  let bestBaselineSpec = BASELINE_ARCHETYPE_SPECS[0]!;
+  let bestBaselineEval = finalistResults.get(weightTupleKey(bestBaselineSpec.weights))!;
+  for (let i = 1; i < BASELINE_ARCHETYPE_SPECS.length; i++) {
+    const spec = BASELINE_ARCHETYPE_SPECS[i]!;
+    const ev = finalistResults.get(weightTupleKey(spec.weights))!;
+    if (compareCandidateObjectiveDesc(ev, bestBaselineEval) < 0) {
+      bestBaselineSpec = spec;
+      bestBaselineEval = ev;
+    }
+  }
+
+  // Pick strict overall winner across all finalists (including baselines)
+  const rankedFinalists = Array.from(finalistResults.values()).sort(compareCandidateObjectiveDesc);
+  const winnerEval = rankedFinalists[0]!;
+  const optimizedWeights = normalizeCustomWeights(winnerEval.weights);
+
+  // Final exact full simulation with `riskProfile: 'custom'` and `customWeights = optimizedWeights`
+  const reusableMainGrid = crnGrid.paths === cfg.paths ? crnGrid : undefined;
+  const simulation = runPortfolioMonteCarloInternal(
+    {
+      ...input,
+      riskProfile: 'custom',
+      customWeights: optimizedWeights,
+      dataSource: cfg.dataSource,
+      marketYields: cfg.yields,
+    },
+    reusableMainGrid,
+    liveRatesSummary
+  );
+
+  const customPortfolio = simulation.portfolios.find((p) => p.id === 'custom')!;
+  const baselinePortfolio = simulation.portfolios.find((p) => p.id === bestBaselineSpec.id)!;
+
+  const baselineCleanWinProbPct = baselinePortfolio.metrics.cleanWinProbPct;
+  const optimizedCleanWinProbPct = customPortfolio.metrics.cleanWinProbPct;
+  const deltaCleanWinProbPct = round1(optimizedCleanWinProbPct - baselineCleanWinProbPct);
+
+  const baselineGoalSuccessProbPct = baselinePortfolio.metrics.goalSuccessProbPct;
+  const optimizedGoalSuccessProbPct = customPortfolio.metrics.goalSuccessProbPct;
+  const deltaGoalSuccessProbPct = round1(optimizedGoalSuccessProbPct - baselineGoalSuccessProbPct);
+
+  const regimeLabel = REGIME_LABEL_MAP[cfg.regimeFocus];
+  const mixText = formatWeightsSummary(optimizedWeights);
+  const matchesBaselineWeights =
+    weightTupleKey(optimizedWeights) === weightTupleKey(bestBaselineSpec.weights);
+
+  const headline =
+    deltaCleanWinProbPct > 0
+      ? `Optimized mix boosts clean-win odds to ${optimizedCleanWinProbPct}% (+${deltaCleanWinProbPct}% vs ${bestBaselineSpec.name}) for your +${cfg.targetReturnPct}% goal within a ${cfg.maxDrawdownTolerancePct}% dip limit.`
+      : matchesBaselineWeights
+      ? `${bestBaselineSpec.name} is already at the efficient frontier (${optimizedCleanWinProbPct}% clean-win odds) for your +${cfg.targetReturnPct}% goal in ${regimeLabel}.`
+      : `Optimized mix matches top clean-win odds (${optimizedCleanWinProbPct}%) while refining risk-adjusted balance vs ${bestBaselineSpec.name}.`;
+
+  const explanation =
+    `Searched ${candidatesEvaluated} portfolio mixes across the 4-sleeve Solana simplex using Common Random Numbers (${cfg.paths.toLocaleString('en-US')} paths, ${regimeLabel}). ` +
+    `Optimal allocation: ${mixText} — achieving ${optimizedCleanWinProbPct}% joint clean-win probability (${optimizedGoalSuccessProbPct}% goal odds, ${customPortfolio.metrics.safeDrawdownProbPct}% drawdown comfort, ${formatUsdShort(customPortfolio.metrics.medianEndUsd)} typical ending balance) vs ${bestBaselineSpec.name} (${baselineCleanWinProbPct}% clean-win, ${baselineGoalSuccessProbPct}% goal odds).`;
+
+  const computeMs = round2(Math.max(0.1, performance.now() - t0));
+
+  return {
+    ok: true,
+    version: PORTFOLIO_MONTE_CARLO_VERSION,
+    computeMs,
+    candidatesEvaluated,
+    optimizedWeights,
+    baselineBestPortfolioId: bestBaselineSpec.id,
+    baselineBestPortfolioName: bestBaselineSpec.name,
+    baselineCleanWinProbPct,
+    optimizedCleanWinProbPct,
+    deltaCleanWinProbPct,
+    baselineGoalSuccessProbPct,
+    optimizedGoalSuccessProbPct,
+    deltaGoalSuccessProbPct,
+    headline,
+    explanation,
+    simulation,
+  };
+}
+
+/**
+ * Reverse Monte Carlo Goal Optimizer.
+ * Finds the 4-sleeve allocation maximizing joint clean-win probability
+ * (`goalSuccess` AND `maxDrawdown <= maxDrawdownTolerancePct`) with smart
+ * tie-breaking across `goalSuccessProbPct`, `safeDrawdownProbPct`,
+ * `survivalProbPct`, and `sharpeRatio`.
+ */
+export function optimizePortfolioMix(
+  input?: PortfolioMonteCarloInput
+): PortfolioOptimizeResponse {
+  return optimizePortfolioMixInternal(input);
 }
 
 // ---------------------------------------------------------------------------
 // Optional Live Vault Rate Calibration Wrapper (Fast Timeout + Safe Fallback)
 // ---------------------------------------------------------------------------
 
-function extractLiveMarketYields(
+function extractLiveMarketYieldsWithStats(
   vaults: SolanaVaultItem[]
-): Partial<PortfolioMarketYieldCalibration> | null {
-  if (!Array.isArray(vaults) || vaults.length === 0) return null;
+): { yields: Partial<PortfolioMarketYieldCalibration> | null; ratesCount: number } {
+  if (!Array.isArray(vaults) || vaults.length === 0) {
+    return { yields: null, ratesCount: 0 };
+  }
 
   const stableApys: number[] = [];
   const solApys: number[] = [];
@@ -2315,8 +3049,9 @@ function extractLiveMarketYields(
   const stableMed = medianOf(stableApys);
   const solMed = medianOf(solApys);
   const jlpMed = medianOf(jlpApys);
+  const ratesCount = stableApys.length + solApys.length + jlpApys.length;
   if (stableMed === undefined && solMed === undefined && jlpMed === undefined) {
-    return null;
+    return { yields: null, ratesCount: 0 };
   }
 
   const overrides: Partial<PortfolioMarketYieldCalibration> = {};
@@ -2328,27 +3063,32 @@ function extractLiveMarketYields(
     overrides.jlpFeeApyPct = round2(blendedJlp);
     overrides.solLoopNetApyPct = round2(clamp(blendedJlp * 1.22, 18.0, 46.0));
   }
-  return overrides;
+  return { yields: overrides, ratesCount };
 }
 
-/**
- * Async wrapper for HTTP API routes.
- * Defaults to instant, 100% deterministic calibrated baselines (<60ms) unless
- * `useLiveRates: true` is passed, in which case it attempts a tightly bounded live
- * Solana vault calibration and falls back gracefully if live RPC/APIs are slow or unavailable.
- */
-export async function runLivePortfolioMonteCarlo(
-  input?: LivePortfolioMonteCarloInput
-): Promise<PortfolioMonteCarloResponse> {
+async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput): Promise<{
+  marketYields: Partial<PortfolioMarketYieldCalibration> | undefined;
+  dataSource: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
+  liveRatesSummary: PortfolioLiveRatesSummary;
+}> {
   if (!input?.useLiveRates) {
-    return runPortfolioMonteCarlo({
-      ...input,
-      dataSource: input?.dataSource ?? 'calibrated_baseline',
-    });
+    const source = input?.dataSource ?? 'calibrated_baseline';
+    return {
+      marketYields: input?.marketYields,
+      dataSource: source,
+      liveRatesSummary: {
+        source,
+        fetchedAt: null,
+        ratesCount: 0,
+        note: 'Using deterministic calibrated Solana DeFi baseline rates.',
+      },
+    };
   }
 
-  const timeoutMs = clamp(input.liveTimeoutMs ?? 120, 40, 2_000);
+  const timeoutMs = clamp(input.liveTimeoutMs ?? 1_200, 40, 1_500);
   let liveYields: Partial<PortfolioMarketYieldCalibration> | null = null;
+  let ratesCount = 0;
+  let fetchedAt: string | null = null;
 
   try {
     const liveVaultsPromise = fetchSolanaVaults({
@@ -2361,15 +3101,79 @@ export async function runLivePortfolioMonteCarlo(
     });
     const result = await Promise.race([liveVaultsPromise, timeoutPromise]);
     if (result && Array.isArray(result.vaults) && result.vaults.length > 0) {
-      liveYields = extractLiveMarketYields(result.vaults);
+      const extracted = extractLiveMarketYieldsWithStats(result.vaults);
+      liveYields = extracted.yields;
+      ratesCount = extracted.ratesCount;
+      if (liveYields) {
+        fetchedAt = typeof result.fetchedAt === 'string' && result.fetchedAt ? result.fetchedAt : new Date().toISOString();
+      }
     }
   } catch {
     liveYields = null;
+    ratesCount = 0;
   }
 
-  return runPortfolioMonteCarlo({
-    ...input,
-    marketYields: liveYields ? { ...liveYields, ...input.marketYields } : input.marketYields,
-    dataSource: liveYields ? 'live_solana_vaults' : 'calibrated_baseline_fallback',
-  });
+  if (liveYields) {
+    return {
+      marketYields: { ...liveYields, ...input.marketYields },
+      dataSource: 'live_solana_vaults',
+      liveRatesSummary: {
+        source: 'live_solana_vaults',
+        fetchedAt,
+        ratesCount,
+        note: `Calibrated from ${ratesCount} live Solana vault rate${ratesCount === 1 ? '' : 's'}.`,
+      },
+    };
+  }
+
+  return {
+    marketYields: input.marketYields,
+    dataSource: 'calibrated_baseline_fallback',
+    liveRatesSummary: {
+      source: 'calibrated_baseline_fallback',
+      fetchedAt: null,
+      ratesCount: 0,
+      note: 'Live Solana vault rates unavailable or timed out; using calibrated baseline rates.',
+    },
+  };
+}
+
+/**
+ * Async wrapper for HTTP API routes & MCP tools.
+ * Defaults to instant, 100% deterministic calibrated baselines (<60ms) unless
+ * `useLiveRates: true` is passed, in which case it attempts a tightly bounded live
+ * Solana vault calibration (<= 1500ms) and falls back gracefully if live RPC/APIs
+ * are slow or unavailable.
+ */
+export async function runLivePortfolioMonteCarlo(
+  input?: LivePortfolioMonteCarloInput
+): Promise<PortfolioMonteCarloResponse> {
+  const resolved = await resolveLiveMarketCalibration(input);
+  return runPortfolioMonteCarloInternal(
+    {
+      ...input,
+      marketYields: resolved.marketYields,
+      dataSource: resolved.dataSource,
+    },
+    undefined,
+    resolved.liveRatesSummary
+  );
+}
+
+/**
+ * Async wrapper around `optimizePortfolioMix` supporting optional bounded live Solana vault
+ * rate calibration (`useLiveRates: true`, timeout <= 1500ms) with safe baseline fallback.
+ */
+export async function optimizeLivePortfolioMix(
+  input?: LivePortfolioMonteCarloInput
+): Promise<PortfolioOptimizeResponse> {
+  const resolved = await resolveLiveMarketCalibration(input);
+  return optimizePortfolioMixInternal(
+    {
+      ...input,
+      marketYields: resolved.marketYields,
+      dataSource: resolved.dataSource,
+    },
+    resolved.liveRatesSummary
+  );
 }
