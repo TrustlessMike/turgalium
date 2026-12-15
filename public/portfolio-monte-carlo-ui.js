@@ -786,6 +786,7 @@
     liveRatesToggle.addEventListener('click', () => {
       state.useLiveRates = !state.useLiveRates;
       state.seed = null;
+      clearOptimizationResult();
       syncLiveRatesUI();
       runSimulation();
     });
@@ -802,12 +803,13 @@
     copyLinkBtn.append(createLinkSvg(), copyLinkLabel);
     copyLinkBtn.addEventListener('click', () => {
       const shareUrl = buildShareUrl();
-      copyTextToClipboard(shareUrl).then(() => {
+      copyTextToClipboard(shareUrl).then((copied) => {
         clearTimeout(copyLinkTimer);
-        copyLinkBtn.classList.add('is-copied');
-        copyLinkLabel.textContent = 'Link Copied!';
+        copyLinkBtn.classList.toggle('is-copied', Boolean(copied));
+        copyLinkBtn.classList.toggle('is-copy-failed', !copied);
+        copyLinkLabel.textContent = copied ? 'Link Copied!' : 'Copy Failed';
         copyLinkTimer = setTimeout(() => {
-          copyLinkBtn.classList.remove('is-copied');
+          copyLinkBtn.classList.remove('is-copied', 'is-copy-failed');
           copyLinkLabel.textContent = 'Copy Plan Link';
         }, 2400);
       });
@@ -1230,6 +1232,7 @@
         state.principalUsd = Math.round(val);
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncHintsAndPresets();
         scheduleSimulation();
       },
@@ -1249,6 +1252,7 @@
         state.monthlyContributionUsd = Math.round(val);
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncHintsAndPresets();
         scheduleSimulation();
       },
@@ -1271,6 +1275,7 @@
         state.horizonDays = h.days;
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncControlsToDom();
         scheduleSimulation(80);
       });
@@ -1295,6 +1300,7 @@
         state.targetReturnPct = Math.round(val);
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncHintsAndPresets();
         scheduleSimulation();
       },
@@ -1315,6 +1321,7 @@
         state.maxDrawdownTolerancePct = Math.round(val);
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncHintsAndPresets();
         scheduleSimulation();
       },
@@ -1345,6 +1352,7 @@
         state.regimeFocus = r.id;
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncControlsToDom();
         runSimulation();
       });
@@ -1370,6 +1378,7 @@
       btn.addEventListener('click', () => {
         state.paths = d.paths;
         state.seed = null;
+        clearOptimizationResult();
         syncControlsToDom();
         runSimulation();
       });
@@ -1386,6 +1395,7 @@
     rerunBtn.append(createRefreshSvg(), el('span', null, 'Re-Run Monte Carlo'));
     rerunBtn.addEventListener('click', () => {
       state.seed = Math.floor(Math.random() * 899999) + 100000;
+      clearOptimizationResult();
       runSimulation();
     });
     panel.appendChild(rerunBtn);
@@ -1571,6 +1581,7 @@
       btn.type = 'button';
       btn.addEventListener('click', () => {
         state.customWeights = normalizeWeightsInteger(tpl.weights);
+        clearOptimizationResult();
         syncCustomMixToDom();
         if (state.selectedPortfolioId === 'custom') {
           scheduleSimulation(120);
@@ -1619,6 +1630,7 @@
       slider.setAttribute('aria-label', `${b.label} percentage`);
       slider.addEventListener('input', () => {
         state.customWeights = rebalanceCustomWeights(state.customWeights, b.key, slider.value);
+        clearOptimizationResult();
         syncCustomMixToDom();
         if (state.selectedPortfolioId === 'custom') {
           scheduleSimulation(180);
@@ -1760,6 +1772,12 @@
     dom.appliedBanner.classList.remove('hidden');
   }
 
+  function clearOptimizationResult() {
+    if (!state.optimizationResult) return;
+    state.optimizationResult = null;
+    syncOptimizeBanner();
+  }
+
   function syncOptimizeBanner() {
     if (!dom.optBanner) return;
     const res = state.optimizationResult;
@@ -1811,7 +1829,11 @@
           dom.rateSourceBadge.textContent = 'Checking Live Rates...';
         } else if (isLiveConfirmed) {
           dom.rateSourceBadge.classList.add('is-live');
-          dom.rateSourceBadge.textContent = 'Live On-Chain Rates';
+          const ratesCount = Number(state.data?.liveRatesSummary?.ratesCount);
+          dom.rateSourceBadge.textContent =
+            Number.isFinite(ratesCount) && ratesCount > 0
+              ? `Live · ${Math.round(ratesCount)} vaults`
+              : 'Live Rates Active';
         } else {
           dom.rateSourceBadge.classList.add('is-fallback');
           dom.rateSourceBadge.textContent = 'Baseline Rates (Live Unavailable)';
@@ -2761,14 +2783,15 @@
     dom.fanSub.textContent = `Simulated across ${safeNum(state.data?.pathsPerPortfolio, state.paths).toLocaleString()} ${getRegimeLabel(state.regimeFocus).toLowerCase()} runs. Hover or drag along the chart to inspect any checkpoint.`;
 
     const rectW = stage.getBoundingClientRect().width;
-    const width = Math.max(300, Math.round(rectW > 120 ? rectW : 680));
+    const width = Math.max(220, Math.round(rectW > 120 ? rectW : 680));
     const isNarrow = width < 480;
+    const isUltraNarrow = width < 320;
     const height = isNarrow ? 276 : 326;
     const pad = {
       top: 28,
-      right: isNarrow ? 16 : 24,
+      right: isUltraNarrow ? 10 : isNarrow ? 16 : 24,
       bottom: 42,
-      left: isNarrow ? 64 : 78,
+      left: isUltraNarrow ? 54 : isNarrow ? 64 : 78,
     };
     const plotW = Math.max(120, width - pad.left - pad.right);
     const plotH = Math.max(120, height - pad.top - pad.bottom);
@@ -2954,7 +2977,7 @@
       const goalLabel = `Goal ${fmtUsdCompact(targetValue)}`;
       const pillW = Math.max(102, goalLabel.length * 8.6 + 20);
       const pillH = 26;
-      const pillX = pad.left + 8;
+      const pillX = clamp(pad.left + 8, pad.left, Math.max(pad.left, width - pad.right - pillW));
       const pillY = gy - pillH - 6 < 4 ? gy + 6 : gy - pillH - 6;
 
       svg.appendChild(
@@ -3160,14 +3183,15 @@
     setDefaultHistSummary(goalOdds, profitOdds, portfolio.metrics?.medianEndUsd);
 
     const rectW = stage.getBoundingClientRect().width;
-    const width = Math.max(300, Math.round(rectW > 120 ? rectW : 680));
+    const width = Math.max(220, Math.round(rectW > 120 ? rectW : 680));
     const isNarrow = width < 480;
+    const isUltraNarrow = width < 320;
     const height = isNarrow ? 228 : 258;
     const pad = {
       top: 30,
-      right: isNarrow ? 16 : 24,
+      right: isUltraNarrow ? 10 : isNarrow ? 16 : 24,
       bottom: 42,
-      left: isNarrow ? 50 : 58,
+      left: isUltraNarrow ? 44 : isNarrow ? 50 : 58,
     };
     const plotW = Math.max(120, width - pad.left - pad.right);
     const plotH = Math.max(100, height - pad.top - pad.bottom);
@@ -3445,6 +3469,7 @@
           prevSnapshot,
         };
         state.activePresetId = null;
+        clearOptimizationResult();
         if (lever.patch && typeof lever.patch === 'object') {
           applyInputPatch(lever.patch);
           if (!lever.patch.portfolioId) {
@@ -3643,6 +3668,7 @@
         state.regimeFocus = reg.id;
         state.activePresetId = null;
         state.seed = null;
+        clearOptimizationResult();
         syncControlsToDom();
         runSimulation();
       });
@@ -3692,6 +3718,7 @@
               state.regimeFocus = reg.id;
               state.activePresetId = null;
               state.seed = null;
+              clearOptimizationResult();
               syncControlsToDom();
               runSimulation();
             } else {
@@ -3815,12 +3842,13 @@
         getSelectedPortfolio(state.data);
       if (!targetPort) return;
       const summaryText = buildActionPlanCopyText(targetPort);
-      copyTextToClipboard(summaryText).then(() => {
+      copyTextToClipboard(summaryText).then((copied) => {
         clearTimeout(copyActionPlanTimer);
-        copyBtn.classList.add('is-copied');
-        copyBtnLabel.textContent = 'Copied!';
+        copyBtn.classList.toggle('is-copied', Boolean(copied));
+        copyBtn.classList.toggle('is-copy-failed', !copied);
+        copyBtnLabel.textContent = copied ? 'Copied!' : 'Copy Failed';
         copyActionPlanTimer = setTimeout(() => {
-          copyBtn.classList.remove('is-copied');
+          copyBtn.classList.remove('is-copied', 'is-copy-failed');
           copyBtnLabel.textContent = 'Copy Action Plan';
         }, 2400);
       });
