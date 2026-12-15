@@ -48,9 +48,9 @@
 
   font-family: var(--pmc-font-sans);
   font-size: 16px;
-  line-height: 1.55;
+  line-height: 1.5;
   color: var(--pmc-ink-0);
-  padding: 18px 0 64px;
+  padding: 6px 0 56px;
   max-width: 100%;
   min-width: 0;
 }
@@ -72,29 +72,29 @@
 .pmc-header {
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  padding-bottom: 26px;
-  margin-bottom: 28px;
+  gap: 12px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--pmc-border);
 }
 
 .pmc-header-top {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px 24px;
+  gap: 10px 24px;
 }
 
 .pmc-title-block {
-  max-width: 68ch;
+  max-width: 78ch;
   min-width: 0;
 }
 
 .pmc-h1 {
-  margin: 0 0 8px;
+  margin: 0 0 3px;
   font-family: var(--pmc-font-display);
-  font-size: clamp(28px, 3vw, 36px);
+  font-size: clamp(25px, 2.4vw, 30px);
   font-weight: 800;
   line-height: 1.15;
   letter-spacing: -0.03em;
@@ -187,8 +187,8 @@
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 14px 16px;
+  gap: 2px;
+  padding: 9px 13px;
   border-radius: var(--pmc-radius-lg);
   background: var(--pmc-surface);
   border: 1px solid var(--pmc-border);
@@ -339,12 +339,16 @@
   background: var(--pmc-well);
   border: 1px solid var(--pmc-border);
   border-radius: var(--pmc-radius-xl);
-  padding: 24px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 15px;
   position: sticky;
-  top: 76px;
+  top: 72px;
+  max-height: calc(100vh - 88px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   min-width: 0;
 }
 
@@ -383,7 +387,7 @@
 .pmc-control-group {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .pmc-control-row {
@@ -563,7 +567,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 11px 13px;
+  padding: 9px 12px;
   border-radius: var(--pmc-radius-md);
   background: var(--pmc-surface);
   border: 1px solid var(--pmc-border);
@@ -655,7 +659,7 @@
 .pmc-stage {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 18px;
   min-width: 0;
   transition: opacity 150ms ease;
 }
@@ -716,11 +720,11 @@
   border: 1px solid var(--pmc-border);
   border-top: 4px solid var(--pmc-emerald);
   border-radius: var(--pmc-radius-xl);
-  padding: 28px;
+  padding: 18px 22px;
   box-shadow: 0 1px 2px rgba(10, 10, 10, 0.03), 0 10px 28px rgba(10, 10, 10, 0.04);
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 13px;
 }
 
 .pmc-hero-card.is-moderate {
@@ -742,7 +746,7 @@
 .pmc-hero-heading {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
   min-width: 0;
   flex: 1 1 360px;
 }
@@ -808,18 +812,18 @@
 
 .pmc-hero-headline {
   margin: 0;
-  font-size: 16px;
-  line-height: 1.5;
+  font-size: 15px;
+  line-height: 1.45;
   color: var(--pmc-ink-1);
-  max-width: 62ch;
+  max-width: 78ch;
 }
 
 .pmc-hero-metrics-wrap {
   display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: 146px minmax(0, 1fr);
+  gap: 18px;
   align-items: center;
-  padding: 20px 0;
+  padding: 12px 0;
   border-top: 1px solid var(--pmc-border);
   border-bottom: 1px solid var(--pmc-border);
 }
@@ -828,12 +832,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
 }
 
 .pmc-gauge-svg {
-  width: 156px;
-  height: 156px;
+  width: 132px;
+  height: 132px;
   display: block;
 }
 
@@ -842,12 +846,13 @@
   font-weight: 600;
   color: var(--pmc-ink-2);
   text-align: center;
+  line-height: 1.3;
 }
 
 .pmc-kpi-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 24px;
+  gap: 12px 20px;
 }
 
 .pmc-kpi {
@@ -906,7 +911,7 @@
 .pmc-why-block {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .pmc-subhead {
@@ -923,15 +928,15 @@
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .pmc-why-item {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 9px;
   font-size: 15px;
-  line-height: 1.48;
+  line-height: 1.42;
   color: var(--pmc-ink-1);
 }
 
@@ -952,10 +957,10 @@
   background: var(--pmc-amber-bg);
   border: 1px solid var(--pmc-amber-border);
   border-radius: var(--pmc-radius-lg);
-  padding: 16px 18px;
+  padding: 13px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .pmc-watchout-title {
@@ -974,7 +979,7 @@
 /* Expandable Show Math Details Drawer */
 .pmc-math-details {
   border-top: 1px solid var(--pmc-border);
-  padding-top: 16px;
+  padding-top: 10px;
 }
 
 .pmc-math-summary {
@@ -1449,6 +1454,7 @@
 
 .pmc-portfolio-card.is-recommended {
   border-top: 4px solid var(--pmc-emerald);
+  padding-top: 19px;
 }
 
 .pmc-card-head {
@@ -1459,9 +1465,11 @@
 
 .pmc-card-badges {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
 }
 
 .pmc-card-name {
@@ -1478,6 +1486,7 @@
   font-size: 15px;
   line-height: 1.45;
   color: var(--pmc-ink-2);
+  min-height: 44px;
 }
 
 .pmc-card-stats {
@@ -1582,13 +1591,18 @@
 
 .pmc-card-footer {
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 14px;
   font-weight: 700;
   color: var(--pmc-teal);
+}
+
+.pmc-card-footer.is-active {
+  color: #065f46;
 }
 
 /* =====================================================================
@@ -1969,6 +1983,8 @@
 
   .pmc-controls-panel {
     position: static;
+    max-height: none;
+    overflow-y: visible;
   }
 
   .pmc-portfolio-grid,
@@ -1990,11 +2006,37 @@
 
 @media (max-width: 720px) {
   .pmc-studio {
-    padding: 12px 0 48px;
+    padding: 8px 0 44px;
+  }
+
+  .pmc-header {
+    gap: 12px;
+    padding-bottom: 14px;
+    margin-bottom: 16px;
   }
 
   .pmc-preset-grid {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .pmc-preset-btn {
+    padding: 10px 11px;
+    border-radius: 14px;
+    gap: 2px;
+  }
+
+  .pmc-preset-title {
+    font-size: 15px;
+  }
+
+  .pmc-preset-desc {
+    font-size: 14px;
+    line-height: 1.35;
+  }
+
+  .pmc-card-tagline {
+    min-height: 0;
   }
 
   .pmc-controls-panel,

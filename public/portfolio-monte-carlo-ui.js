@@ -100,25 +100,25 @@
       key: 'stable_yield',
       label: 'USD Yield Vaults',
       desc: 'Dollar-pegged lending vaults for steady income and minimal drops',
-      color: '#059669',
+      color: '#0F9D8A',
     },
     {
       key: 'sol_staking',
-      label: 'SOL Staking Shield',
+      label: 'SOL Staking (LSTs)',
       desc: 'Liquid-staked SOL earning native staking rewards with upside',
-      color: '#0369a1',
+      color: '#6366F1',
     },
     {
       key: 'jlp_fees',
       label: 'JLP Fee Harvester',
       desc: 'Perpetual exchange liquidity pool collecting live trader fees',
-      color: '#6d28d9',
+      color: '#2563EB',
     },
     {
       key: 'sol_loop',
       label: 'SOL/JLP Growth Loops',
       desc: 'Capped-leverage yield loops for stronger upside and sharper swings',
-      color: '#d97706',
+      color: '#D97706',
     },
   ];
 
@@ -142,10 +142,10 @@
   ];
 
   const BUCKET_COLOR_MAP = {
-    stable_yield: '#059669',
-    sol_staking: '#0369a1',
-    jlp_fees: '#6d28d9',
-    sol_loop: '#d97706',
+    stable_yield: '#0F9D8A',
+    sol_staking: '#6366F1',
+    jlp_fees: '#2563EB',
+    sol_loop: '#D97706',
   };
 
   const DEFAULT_STATE = {
@@ -380,14 +380,31 @@
     return found ? found.label : String(regimeId || 'All-Weather Blend');
   }
 
+  function isResponseSyncedWithInputs() {
+    const inp = state.data?.inputs;
+    if (!inp) return false;
+    return (
+      Math.round(safeNum(inp.principalUsd)) === Math.round(state.principalUsd) &&
+      Math.round(safeNum(inp.monthlyContributionUsd)) === Math.round(state.monthlyContributionUsd) &&
+      Math.round(safeNum(inp.horizonDays)) === Math.round(state.horizonDays) &&
+      Math.round(safeNum(inp.targetReturnPct)) === Math.round(state.targetReturnPct)
+    );
+  }
+
   function getEstimatedTotalContributed() {
-    const months = Math.max(0, Math.round(state.horizonDays / 30.4375));
-    return Math.round(state.principalUsd + state.monthlyContributionUsd * months);
+    if (isResponseSyncedWithInputs() && Number.isFinite(Number(state.data.inputs.totalContributedUsd))) {
+      return Math.round(Number(state.data.inputs.totalContributedUsd));
+    }
+    const totalDcaUsd = state.monthlyContributionUsd * ((state.horizonDays * 12) / 365);
+    return Math.round(state.principalUsd + totalDcaUsd);
   }
 
   function getEstimatedTargetValue() {
+    if (isResponseSyncedWithInputs() && Number.isFinite(Number(state.data.inputs.targetValueUsd))) {
+      return Math.round(Number(state.data.inputs.targetValueUsd));
+    }
     const contrib = getEstimatedTotalContributed();
-    return Math.round(contrib * (1 + state.targetReturnPct / 100));
+    return Math.round(contrib + state.principalUsd * (state.targetReturnPct / 100));
   }
 
   function getSelectedPortfolio(data) {
@@ -496,7 +513,7 @@
     const subtitle = el(
       'p',
       'pmc-subtitle',
-      'Stress-test your Solana portfolio plan across thousands of simulated market paths before committing capital. Adjust your goal, timeline, or risk comfort to see your real odds live.'
+      'Simulate thousands of Solana market paths to see your real goal odds before committing capital.'
     );
     titleBlock.append(h1, subtitle);
 
@@ -511,7 +528,6 @@
     headerTop.append(titleBlock, statusPill);
 
     const presetsWrap = el('div', 'pmc-presets-wrap');
-    const presetsLabel = el('span', 'pmc-presets-label', 'Quick Goal Presets');
     const presetGrid = el('div', 'pmc-preset-grid');
     presetGrid.setAttribute('role', 'group');
     presetGrid.setAttribute('aria-label', 'Quick portfolio goal presets');
@@ -531,7 +547,7 @@
       presetGrid.appendChild(btn);
     });
 
-    presetsWrap.append(presetsLabel, presetGrid);
+    presetsWrap.append(presetGrid);
     header.append(headerTop, presetsWrap);
 
     // 2. APPLIED LEVER BANNER + ERROR BANNER
@@ -656,7 +672,7 @@
       el(
         'p',
         'pmc-section-sub',
-        'Quickly jump to the highest-scoring mix for preservation, steady income, balanced growth, or aggressive upside.'
+        'Clean win rates count runs that both hit that goal and stay inside its drop comfort limit. Click any pick to inspect it above.'
       )
     );
     goalsHead.appendChild(goalsHeadCopy);
@@ -1527,6 +1543,7 @@
     dom.fanCard?.classList.remove('pmc-hidden');
     dom.histCard?.classList.remove('pmc-hidden');
 
+    syncHintsAndPresets();
     renderHeroSpotlight();
     syncChartSwitcherSelect();
     renderPortfolioDrivenViews();
@@ -1722,10 +1739,10 @@
 
   function buildOddsGauge(oddsPct) {
     const box = el('div', 'pmc-gauge-box');
-    const size = 156;
+    const size = 140;
     const cx = size / 2;
     const cy = size / 2;
-    const r = 62;
+    const r = 55;
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - clamp(oddsPct, 0, 100) / 100);
     const arcColor = oddsPct >= 65 ? '#059669' : oddsPct >= 40 ? '#0369a1' : '#b45309';
@@ -1744,7 +1761,7 @@
         r,
         fill: 'none',
         stroke: '#e4e6eb',
-        'stroke-width': 12,
+        'stroke-width': 11,
       })
     );
 
@@ -1755,7 +1772,7 @@
         r,
         fill: 'none',
         stroke: arcColor,
-        'stroke-width': 12,
+        'stroke-width': 11,
         'stroke-linecap': 'round',
         'stroke-dasharray': circ.toFixed(2),
         'stroke-dashoffset': offset.toFixed(2),
@@ -1773,7 +1790,7 @@
         'dominant-baseline': 'central',
         fill: '#0a0a0a',
         'font-family': "'Plus Jakarta Sans', 'Inter', sans-serif",
-        'font-size': 36,
+        'font-size': 34,
         'font-weight': 800,
       },
       `${Math.round(oddsPct)}%`
@@ -1785,7 +1802,7 @@
       'text',
       {
         x: cx,
-        y: cy + 23,
+        y: cy + 22,
         'text-anchor': 'middle',
         fill: '#52525b',
         'font-family': "'Inter', sans-serif",
@@ -2587,17 +2604,14 @@
         }
       });
 
-      // Head + Badges
+      // Head + Single-Row Aligned Badges (Risk left, Top Pick right)
       const head = el('div', 'pmc-card-head');
       const badges = el('div', 'pmc-card-badges');
-      if (p.isRecommended) {
-        badges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Recommended'));
-      }
-      if (isSelected) {
-        badges.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Showing in Charts'));
-      }
       if (p.riskLevel) {
         badges.appendChild(el('span', `pmc-pill ${riskPillClass(p.riskLevel)}`, formatRiskLabel(p.riskLevel)));
+      }
+      if (p.isRecommended) {
+        badges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Top Pick'));
       }
 
       const name = el('h3', 'pmc-card-name', p.name);
@@ -2670,8 +2684,12 @@
         notes.appendChild(l2);
       }
 
-      const footer = el('div', 'pmc-card-footer');
-      footer.textContent = isSelected ? 'Currently displayed in charts above' : 'Inspect in charts above';
+      const footer = el('div', isSelected ? 'pmc-card-footer is-active' : 'pmc-card-footer');
+      if (isSelected) {
+        footer.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Showing in charts'));
+      } else {
+        footer.textContent = 'Inspect in charts above';
+      }
 
       card.append(head, stats, allocWrap, notes, footer);
       grid.appendChild(card);
@@ -2728,7 +2746,11 @@
       const tr = el('tr');
       const nameTd = el('td');
       const nameDiv = el('div', 'pmc-matrix-port-name', p.name);
-      const subDiv = el('div', 'pmc-matrix-port-sub', p.isRecommended ? 'Top match right now' : p.riskLevel || '');
+      const subDiv = el(
+        'div',
+        'pmc-matrix-port-sub',
+        p.isRecommended ? 'Top match right now' : formatRiskLabel(p.riskLevel)
+      );
       nameTd.append(nameDiv, subDiv);
       tr.appendChild(nameTd);
 
@@ -2803,10 +2825,13 @@
       );
 
       const stats = el('div', 'pmc-goal-stats');
-      stats.append(
-        el('span', `pmc-rate-pill ${rateToneClass(g.winRatePct)}`, `${fmtPct(g.winRatePct, 0)} odds`),
-        el('span', 'pmc-goal-end', fmtUsdCompact(g.medianEndUsd))
+      const ratePill = el(
+        'span',
+        `pmc-rate-pill ${rateToneClass(g.winRatePct)}`,
+        `${fmtPct(g.winRatePct, 0)} clean win`
       );
+      ratePill.title = 'Runs that hit this goal while staying inside its temporary drop comfort limit';
+      stats.append(ratePill, el('span', 'pmc-goal-end', fmtUsdCompact(g.medianEndUsd)));
 
       const summary = el('p', 'pmc-goal-summary', g.summary || '');
 
