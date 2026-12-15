@@ -30,6 +30,45 @@ html[data-ui-mode="lite"] .preservation-strip {
   gap: 0;
 }
 
+html[data-ui-mode="pro"] .preservation-strip-host {
+  margin-bottom: 6px;
+}
+
+html[data-ui-mode="pro"] .preservation-strip {
+  padding: 6px 12px;
+  gap: 4px;
+  border-radius: 13px;
+}
+
+html[data-ui-mode="pro"] .preservation-main-row {
+  gap: 4px 10px;
+}
+
+html[data-ui-mode="pro"] .preservation-pill {
+  padding: 1px 8px;
+  line-height: 1.25;
+}
+
+html[data-ui-mode="pro"] .preservation-apply-btn {
+  padding: 4px 11px;
+  line-height: 1.25;
+}
+
+html[data-ui-mode="pro"] .preservation-sub-row {
+  padding-top: 4px;
+  gap: 4px 10px;
+}
+
+html[data-ui-mode="pro"] .preservation-gas-pill {
+  padding: 2px 10px;
+  line-height: 1.25;
+}
+
+html[data-ui-mode="pro"] .preservation-unlock-chip {
+  padding: 2px 9px;
+  line-height: 1.25;
+}
+
 .preservation-main-row {
   display: flex;
   flex-wrap: wrap;
@@ -362,33 +401,44 @@ html[data-ui-mode="lite"] .preservation-strip {
 
 @media (max-width: 560px) {
   .preservation-strip-host {
-    margin-bottom: 8px;
+    margin-bottom: 4px;
   }
-  .preservation-strip {
-    padding: 9px 12px;
+  .preservation-strip,
+  html[data-ui-mode="lite"] .preservation-strip {
+    padding: 5px 10px;
+    gap: 4px;
+    border-radius: 12px;
+  }
+  .preservation-main-row {
+    gap: 4px 8px;
   }
   .preservation-metrics {
     flex-basis: auto;
-    gap: 6px 8px;
+    gap: 4px 6px;
   }
   .preservation-score-badge {
     font-size: 14px;
+    line-height: 1.25;
   }
   .preservation-pill {
     font-size: 14px;
-    padding: 3px 9px;
+    padding: 1px 7px;
+    line-height: 1.2;
     white-space: normal;
   }
   .preservation-actions {
-    width: 100%;
+    width: auto;
   }
   .preservation-apply-btn {
-    width: 100%;
+    width: auto;
+    padding: 4px 10px;
+    line-height: 1.25;
     justify-content: center;
   }
   .preservation-gas-pill {
     width: 100%;
     border-radius: 10px;
+    padding: 3px 9px;
     white-space: normal;
   }
   .gas-watch-form {

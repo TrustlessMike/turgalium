@@ -961,14 +961,19 @@ select option {
 }
 
 .app-topbar-inner {
-  max-width: 1380px;
+  max-width: 1408px;
   margin: 0 auto;
   height: 58px;
-  padding: 0 20px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+html[data-ui-mode="pro"] .app-topbar-inner {
+  height: 54px;
+  gap: 10px;
 }
 
 .app-brand-group {
@@ -978,9 +983,18 @@ select option {
   flex-shrink: 0;
 }
 
+html[data-ui-mode="pro"] .app-brand-group {
+  gap: 8px;
+}
+
+html[data-ui-mode="pro"] .app-brand-group .brand-mark {
+  font-size: 18px;
+  gap: 7px;
+}
+
 .mode-badge {
   font-size: 14px;
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: var(--radius-tag);
   background: var(--bg-well);
   border: 1px solid var(--border);
@@ -1003,6 +1017,11 @@ select option {
   min-width: 0;
 }
 
+html[data-ui-mode="pro"] .app-tabs {
+  height: 54px;
+  gap: 0;
+}
+
 .app-tab {
   position: relative;
   display: inline-flex;
@@ -1017,6 +1036,12 @@ select option {
   white-space: nowrap;
   cursor: pointer;
   transition: color 150ms ease, background 150ms ease;
+}
+
+html[data-ui-mode="pro"] .app-tab {
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 14px;
 }
 
 .app-tab:hover {
@@ -1050,6 +1075,10 @@ select option {
   line-height: 1.3;
 }
 
+html[data-ui-mode="pro"] .tab-count {
+  padding: 0 6px;
+}
+
 .tab-count.muted {
   background: var(--bg-well);
   color: var(--ink-2);
@@ -1070,10 +1099,31 @@ select option {
   white-space: nowrap;
 }
 
+html[data-ui-mode="pro"] .app-top-right {
+  gap: 6px;
+}
+
+html[data-ui-mode="pro"] .app-top-right .btn-outline-sm,
+html[data-ui-mode="pro"] .app-top-right .btn-pill-dark.btn-sm {
+  padding: 6px 10px;
+  max-width: 172px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-ui-mode="pro"] .app-top-right .btn-outline-sm > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .app-container {
   max-width: 1340px;
   margin: 0 auto;
   padding: 14px 20px 56px;
+}
+
+html[data-ui-mode="pro"] .app-container {
+  padding-top: 8px;
 }
 
 .view-pane {
@@ -1588,6 +1638,130 @@ select option {
   padding: 13px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
+}
+
+html[data-ui-mode="pro"] .asset-list-head {
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 10px 14px;
+}
+
+html[data-ui-mode="pro"] .asset-list-head .filter-tabs {
+  gap: 4px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+html[data-ui-mode="pro"] .asset-list-head .filter-pill {
+  padding: 4px 9px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+html[data-ui-mode="pro"] .asset-list-head .btn-row {
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Pro-mode compact vertical rhythm so #runLiveQueueBtn stays comfortably above the fold (y <= 760px) even with preservation strip + connected wallets */
+html[data-ui-mode="pro"] .family-bar {
+  margin-bottom: 5px;
+  gap: 5px;
+}
+
+html[data-ui-mode="pro"] .family-pill {
+  padding: 3px 10px;
+}
+
+html[data-ui-mode="pro"] .source-strip {
+  padding: 4px 12px;
+  margin-bottom: 6px;
+}
+
+html[data-ui-mode="pro"] .source-input {
+  padding: 5px 0;
+}
+
+html[data-ui-mode="pro"] .sweep-right {
+  top: 62px;
+}
+
+html[data-ui-mode="pro"] .sweep-summary-card {
+  padding: 10px 13px;
+  gap: 5px;
+}
+
+html[data-ui-mode="pro"] .sweep-from-well {
+  padding: 5px 11px;
+}
+
+html[data-ui-mode="pro"] .sweep-transfer-divider {
+  width: 22px;
+  height: 22px;
+  margin: -7px auto;
+}
+
+html[data-ui-mode="pro"] .payout-hero {
+  padding: 7px 12px 6px;
+  gap: 2px;
+}
+
+html[data-ui-mode="pro"] .payout-val {
+  font-size: 26px;
+  line-height: 1.04;
+}
+
+html[data-ui-mode="pro"] .payout-sub {
+  line-height: 1.25;
+}
+
+html[data-ui-mode="pro"] .dest-box {
+  padding: 5px 11px;
+}
+
+html[data-ui-mode="pro"] .dest-box-row {
+  margin-bottom: 1px;
+}
+
+html[data-ui-mode="pro"] .dest-bal-line {
+  margin-top: 1px;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-ui-mode="pro"] .receipt-rows {
+  gap: 2px;
+  line-height: 1.3;
+}
+
+html[data-ui-mode="pro"] .receipt-select,
+html[data-ui-mode="pro"] .receipt-fee-btn {
+  padding: 2px 8px;
+  line-height: 1.25;
+}
+
+html[data-ui-mode="pro"] .mode-switch-bar {
+  padding: 2px;
+}
+
+html[data-ui-mode="pro"] .mode-opt {
+  padding: 3px 8px;
+  line-height: 1.2;
+}
+
+html[data-ui-mode="pro"] .cta-action-stack {
+  gap: 6px;
+}
+
+html[data-ui-mode="pro"] .sweep-cta-btn {
+  height: 44px;
+}
+
+html[data-ui-mode="pro"] .proof-trigger-btn {
+  padding: 7px 12px;
 }
 
 .asset-list-body {
@@ -3892,6 +4066,35 @@ html[data-ui-mode="pro"] .lite-only {
    RESPONSIVE BREAKPOINTS (MOBILE SWEEP CARD FIRST + 0PX OVERFLOW)
    ===================================================================== */
 
+@media (max-width: 1320px) {
+  html[data-ui-mode="pro"] .app-topbar-inner {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 14px;
+    gap: 6px 10px;
+  }
+  html[data-ui-mode="pro"] .app-tabs {
+    order: 3;
+    width: 100%;
+    height: 42px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    border-top: 1px solid var(--border);
+    gap: 4px;
+    padding-right: 24px;
+  }
+  html[data-ui-mode="pro"] .app-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  html[data-ui-mode="pro"] .asset-list-head {
+    flex-wrap: wrap;
+  }
+  html[data-ui-mode="pro"] .asset-list-head .filter-tabs {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 1220px) {
   .site-links {
     gap: 14px;
@@ -4090,17 +4293,17 @@ html[data-ui-mode="pro"] .lite-only {
     padding: 10px 13px;
   }
   .app-container {
-    padding: 5px 12px calc(76px + env(safe-area-inset-bottom));
+    padding: 4px 12px calc(76px + env(safe-area-inset-bottom));
   }
   .app-topbar-inner {
-    padding: 4px 12px;
-    gap: 3px 8px;
+    padding: 3px 10px;
+    gap: 2px 6px;
   }
   .app-tabs {
-    height: 38px;
+    height: 34px;
   }
   .app-tab {
-    min-height: 38px;
+    min-height: 34px;
   }
   .family-bar {
     flex-wrap: nowrap;
@@ -4109,7 +4312,7 @@ html[data-ui-mode="pro"] .lite-only {
     scrollbar-width: none;
     padding-bottom: 0;
     padding-right: 26px;
-    margin-bottom: 4px;
+    margin-bottom: 3px;
     -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
     mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
   }
@@ -4117,18 +4320,22 @@ html[data-ui-mode="pro"] .lite-only {
     display: none;
   }
   .family-pill {
-    padding: 4px 10px;
-    min-height: 34px;
+    padding: 3px 9px;
+    min-height: 30px;
     font-size: 14px;
   }
   .source-strip {
-    padding: 4px 10px;
-    margin-bottom: 4px;
-    gap: 4px;
+    padding: 3px 9px;
+    margin-bottom: 3px;
+    gap: 3px;
   }
   .source-strip-form {
     flex-wrap: nowrap;
     gap: 6px;
+  }
+  .source-strip-form .btn-outline-sm {
+    padding: 4px 10px;
+    min-height: 32px;
   }
   .source-input,
   .field-input,
@@ -4140,7 +4347,7 @@ html[data-ui-mode="pro"] .lite-only {
     font-size: 16px;
   }
   .source-input {
-    padding: 4px 0;
+    padding: 3px 0;
   }
   .source-strip-summary {
     font-size: 14px;
@@ -4162,8 +4369,8 @@ html[data-ui-mode="pro"] .lite-only {
     gap: 8px;
   }
   .ui-mode-btn {
-    padding: 5px 10px;
-    min-height: 32px;
+    padding: 3px 9px;
+    min-height: 28px;
     font-size: 14px;
   }
   .app-top-right {
@@ -4173,8 +4380,8 @@ html[data-ui-mode="pro"] .lite-only {
     gap: 6px;
   }
   .app-top-right .btn-outline-sm {
-    padding: 5px 10px;
-    min-height: 36px;
+    padding: 3px 8px;
+    min-height: 32px;
     font-size: 14px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -4216,31 +4423,48 @@ html[data-ui-mode="pro"] .lite-only {
     margin-top: 2px;
   }
   .payout-val {
-    font-size: 26px;
+    font-size: 23px;
+    line-height: 1.04;
+  }
+  .payout-sub {
+    line-height: 1.25;
   }
   .sweep-summary-card {
-    padding: 10px 12px;
-    gap: 6px;
+    padding: 7px 10px;
+    gap: 4px;
   }
   .sweep-from-well {
-    padding: 6px 10px;
+    padding: 4px 9px;
+  }
+  .sweep-transfer-divider {
+    width: 20px;
+    height: 20px;
+    margin: -6px auto;
   }
   .payout-hero {
-    padding: 8px 11px;
-    gap: 3px;
+    padding: 5px 10px;
+    gap: 1px;
   }
   .dest-box {
-    padding: 6px 10px;
+    padding: 4px 9px;
+  }
+  .dest-box-row {
+    margin-bottom: 0;
   }
   .receipt-rows {
-    gap: 3px;
+    gap: 1px;
+    line-height: 1.3;
   }
   .dest-bal-line {
     font-size: 14px;
-    margin-top: 1px;
+    margin-top: 0;
+    line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .sweep-cta-btn {
-    height: 44px;
+    height: 42px;
     font-size: 15px;
   }
   .portfolio-promo-banner {
@@ -4315,13 +4539,13 @@ html[data-ui-mode="pro"] .lite-only {
 
 @media (max-width: 480px) {
   .app-tabs {
-    padding-right: 28px;
+    padding-right: 44px;
     gap: 2px;
-    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 48px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 48px), transparent 100%);
   }
   .app-tab {
-    padding: 0 8px;
+    padding: 0 9px;
     font-size: 14px;
     gap: 5px;
   }

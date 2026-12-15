@@ -367,10 +367,161 @@ def wait_for_portfolio_change(page: Page, before_snap: str, timeout_ms: int = 40
     return False, snapshot_portfolio_dom(page)
 
 
-def exercise_portfolio_simulator_interactions(page: Page) -> Dict[str, Any]:
+def wait_for_portfolio_settled(page: Page, timeout_ms: int = 6000) -> None:
+    """Wait until any in-flight Portfolio Simulator fetch & SVG re-render has completely settled."""
+    try:
+        page.wait_for_function(
+            """() => {
+              const root = document.getElementById('view-portfolio');
+              if (!root) return false;
+              const rerun = root.querySelector('#pmcRerunBtn, .pmc-rerun-btn');
+              if (rerun && rerun.disabled) return false;
+              const stage = root.querySelector('.pmc-stage');
+              if (stage && (stage.classList.contains('is-updating') || stage.classList.contains('is-loading'))) {
+                return false;
+              }
+              const pill = root.querySelector('.pmc-status-pill');
+              if (pill && pill.classList.contains('is-loading')) return false;
+              const svgs = root.querySelectorAll('svg');
+              return svgs.length > 0;
+            }""",
+            timeout=timeout_ms,
+        )
+    except Exception:
+        pass
+    page.wait_for_timeout(240)
+
+
+def parse_usd_from_text(text: str, pattern: str) -> Optional[float]:
+    m = re.search(pattern, text or "", re.I)
+    if not m:
+        return None
+    raw = m.group(1).replace(",", "")
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def check_desktop_pro_topbar_clearance(page: Page) -> Dict[str, Any]:
+    """
+    Regression check: in Desktop Pro mode (1440px), all visible topbar `.app-tab` items
+    must have strictly positive horizontal clearance (> 0px) from `.app-top-right` wallet buttons
+    and from `.app-brand-group`, with 0px horizontal overflow.
+    """
+    open_view(page, "scanner")
+    prev_mode = page.evaluate("() => document.documentElement.dataset.uiMode || 'lite'")
+    page.evaluate(
+        """() => {
+          const proBtn = document.querySelector('.ui-mode-btn[data-ui-mode="pro"]');
+          if (proBtn) {
+            proBtn.click();
+          } else if (typeof window.setUiMode === 'function') {
+            window.setUiMode('pro');
+          }
+        }"""
+    )
+    page.wait_for_timeout(220)
+
+    metrics = page.evaluate(
+        """() => {
+          const mode = document.documentElement.dataset.uiMode || '';
+          const tabsNav = document.querySelector('.app-tabs');
+          const brand = document.querySelector('.app-brand-group');
+          const rightWrap = document.querySelector('.app-top-right');
+          const visibleRects = (els) =>
+            Array.from(els)
+              .map((el) => ({ el, r: el.getBoundingClientRect(), st: window.getComputedStyle(el) }))
+              .filter(({ r, st }) => st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0.5 && r.height > 0.5);
+
+          const tabs = tabsNav ? visibleRects(tabsNav.querySelectorAll('.app-tab')) : [];
+          const rightBtns = rightWrap ? visibleRects(rightWrap.querySelectorAll('button, a')) : [];
+          const brandRect = brand ? brand.getBoundingClientRect() : null;
+          const tabsNavRect = tabsNav ? tabsNav.getBoundingClientRect() : null;
+          const rightWrapRect = rightWrap ? rightWrap.getBoundingClientRect() : null;
+
+          let rightmostTab = null;
+          let leftmostTab = null;
+          for (const t of tabs) {
+            if (!rightmostTab || t.r.right > rightmostTab.r.right) rightmostTab = t;
+            if (!leftmostTab || t.r.left < leftmostTab.r.left) leftmostTab = t;
+          }
+          let leftmostRightBtn = null;
+          for (const b of rightBtns) {
+            if (!leftmostRightBtn || b.r.left < leftmostRightBtn.r.left) leftmostRightBtn = b;
+          }
+
+          const maxTabRight = rightmostTab ? rightmostTab.r.right : null;
+          const minTabLeft = leftmostTab ? leftmostTab.r.left : null;
+          const minRightLeft = leftmostRightBtn
+            ? leftmostRightBtn.r.left
+            : rightWrapRect
+              ? rightWrapRect.left
+              : null;
+          const brandRight = brandRect ? brandRect.right : null;
+
+          const rightClearancePx =
+            maxTabRight !== null && minRightLeft !== null
+              ? Math.round((minRightLeft - maxTabRight) * 10) / 10
+              : null;
+          const leftClearancePx =
+            minTabLeft !== null && brandRight !== null
+              ? Math.round((minTabLeft - brandRight) * 10) / 10
+              : null;
+
+          return {
+            uiMode: mode,
+            visibleTabCount: tabs.length,
+            rightmostTabLabel: rightmostTab ? (rightmostTab.el.innerText || '').trim().replace(/\\s+/g, ' ') : null,
+            leftmostRightBtnLabel: leftmostRightBtn ? (leftmostRightBtn.el.innerText || '').trim().replace(/\\s+/g, ' ') : null,
+            maxTabRight: maxTabRight !== null ? Math.round(maxTabRight * 10) / 10 : null,
+            minRightBtnLeft: minRightLeft !== null ? Math.round(minRightLeft * 10) / 10 : null,
+            rightClearancePx,
+            leftClearancePx,
+            tabsNavHeightPx: tabsNavRect ? Math.round(tabsNavRect.height * 10) / 10 : null,
+            overflowPx: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+          };
+        }"""
+    )
+
+    # Restore previous UI mode cleanly
+    if prev_mode != "pro":
+        page.evaluate(
+            """(mode) => {
+              const btn = document.querySelector(`.ui-mode-btn[data-ui-mode="${mode}"]`);
+              if (btn) btn.click();
+              else if (typeof window.setUiMode === 'function') window.setUiMode(mode);
+            }""",
+            prev_mode,
+        )
+        page.wait_for_timeout(120)
+
+    failures: List[str] = []
+    if metrics.get("uiMode") != "pro":
+        failures.append(f"failed to switch to Pro mode (uiMode={metrics.get('uiMode')})")
+    if (metrics.get("visibleTabCount") or 0) < 6:
+        failures.append(f"expected >=6 visible Pro tabs, got {metrics.get('visibleTabCount')}")
+    rc = metrics.get("rightClearancePx")
+    if rc is None or rc <= 0:
+        failures.append(
+            f"Pro topbar tab '{metrics.get('rightmostTabLabel')}' overlaps/touches "
+            f"'{metrics.get('leftmostRightBtnLabel')}' (rightClearancePx={rc})"
+        )
+    lc = metrics.get("leftClearancePx")
+    if lc is None or lc <= 0:
+        failures.append(f"Pro topbar tabs overlap brand group (leftClearancePx={lc})")
+    if (metrics.get("overflowPx") or 0) > 0:
+        failures.append(f"Pro mode horizontal overflow {metrics.get('overflowPx')}px")
+
+    return {"ok": len(failures) == 0, "failures": failures, **metrics}
+
+
+def exercise_portfolio_simulator_interactions(
+    page: Page, latest_api_holder: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """
     Exercises every interactive control on the Portfolio Monte Carlo Simulator
-    and asserts live DOM updates.
+    and asserts live DOM updates + target ending value consistency.
     """
     report: Dict[str, Any] = {
         "present": False,
@@ -382,6 +533,8 @@ def exercise_portfolio_simulator_interactions(page: Page) -> Dict[str, Any]:
     if not open_info.get("found") or not open_info.get("paneActive"):
         report["failures"].append(f"Portfolio Simulator view not found or inactive: {open_info}")
         return report
+
+    wait_for_portfolio_settled(page)
 
     root = page.locator("#portfolioMonteCarloRoot")
     if root.count() == 0 or len((root.inner_text() or "").strip()) < 40:
@@ -395,6 +548,55 @@ def exercise_portfolio_simulator_interactions(page: Page) -> Dict[str, Any]:
         report["checks"][name] = {"ok": ok, "detail": detail}
         if not ok:
             report["failures"].append(f"{name}: {detail}")
+
+    # 0. Regression check: Sidebar target ending value must match Hero & engine inputs.targetValueUsd
+    target_dom = page.evaluate(
+        """() => {
+          const panel = document.querySelector('#view-portfolio .pmc-controls-panel');
+          const hero = document.querySelector('#view-portfolio section[aria-label*="Recommended"], #view-portfolio .pmc-hero-card');
+          return {
+            sidebarText: panel ? (panel.innerText || '') : '',
+            heroText: hero ? (hero.textContent || '') : '',
+          };
+        }"""
+    )
+    sidebar_target = parse_usd_from_text(
+        target_dom.get("sidebarText", ""), r"Your target ending value:\s*\$([\d,]+(?:\.\d+)?)"
+    )
+    hero_target = parse_usd_from_text(
+        target_dom.get("heroText", ""), r"(?:Goal Target|reaching|Hits your|goal of)\s*\$([\d,]+(?:\.\d+)?)"
+    )
+    engine_target: Optional[float] = None
+    if latest_api_holder and isinstance(latest_api_holder.get("payload"), dict):
+        inp = latest_api_holder["payload"].get("inputs") or {}
+        if isinstance(inp.get("targetValueUsd"), (int, float)):
+            engine_target = float(inp["targetValueUsd"])
+
+    if sidebar_target is None:
+        record("target_value_consistency", False, "could not parse sidebar 'Your target ending value: $...'")
+    elif engine_target is not None:
+        diff_engine = abs(sidebar_target - engine_target)
+        diff_hero = abs(sidebar_target - hero_target) if hero_target is not None else 0.0
+        ok_target = diff_engine <= 2.0 and diff_hero <= 2.0
+        record(
+            "target_value_consistency",
+            ok_target,
+            f"sidebar=${sidebar_target:,.0f}, engine=${engine_target:,.0f}, "
+            f"hero={f'${hero_target:,.0f}' if hero_target is not None else 'n/a'}, diffEngine=${diff_engine:,.0f}",
+        )
+    elif hero_target is not None:
+        diff_hero = abs(sidebar_target - hero_target)
+        record(
+            "target_value_consistency",
+            diff_hero <= 2.0,
+            f"sidebar=${sidebar_target:,.0f}, hero=${hero_target:,.0f}, diffHero=${diff_hero:,.0f}",
+        )
+    else:
+        record(
+            "target_value_consistency",
+            False,
+            f"sidebar=${sidebar_target:,.0f}, but neither engine inputs.targetValueUsd nor hero target value found",
+        )
 
     # 1. Preset buttons
     presets = page.locator(
@@ -580,61 +782,73 @@ def exercise_portfolio_simulator_interactions(page: Page) -> Dict[str, Any]:
                 page.wait_for_timeout(100)
         finally:
             page.remove_listener("response", on_resp)
+        # Wait for JSON parsing + DOM/SVG re-render to settle cleanly before hovering the fan chart
+        wait_for_portfolio_settled(page)
         ok_rerun = bool(api_seen and all(code == 200 for code in api_seen))
         record("rerun_button", ok_rerun, f"apiStatuses={api_seen}")
     else:
         record("rerun_button", False, "no Re-Run Monte Carlo button found")
 
-    # 9. Fan chart hover tooltip
-    fan_svg = page.locator(
-        f"{root_sel} section[aria-label*='Projected portfolio'] svg, "
-        f"{root_sel} svg[data-chart='fan'], {root_sel} .pmc-fan-chart svg, {root_sel} [data-mc-fan-chart] svg"
-    )
-    if fan_svg.count() == 0:
-        # First large SVG (>= 220px wide) inside portfolio root
-        fan_svg = page.locator(f"{root_sel} svg").filter(has=page.locator("path"))
+    # 9. Fan chart hover tooltip (resilient against in-flight SVG replacement)
+    wait_for_portfolio_settled(page)
     tooltip_ok = False
     tooltip_detail = "no fan chart SVG found"
-    if fan_svg.count() >= 1:
-        box = None
-        for idx in range(fan_svg.count()):
-            b = fan_svg.nth(idx).bounding_box()
-            if b and b["width"] >= 220 and b["height"] >= 100:
-                fan_svg.nth(idx).scroll_into_view_if_needed()
-                b = fan_svg.nth(idx).bounding_box()
-                box = b
+    for attempt in range(2):
+        try:
+            fan_svg = page.locator(
+                f"{root_sel} section[aria-label*='Projected portfolio'] svg, "
+                f"{root_sel} svg[data-chart='fan'], {root_sel} .pmc-fan-chart svg, {root_sel} [data-mc-fan-chart] svg"
+            )
+            if fan_svg.count() == 0:
+                fan_svg = page.locator(f"{root_sel} svg").filter(has=page.locator("path"))
+            box = None
+            count = fan_svg.count()
+            for idx in range(count):
+                cand = fan_svg.nth(idx)
+                b = cand.bounding_box()
+                if b and b["width"] >= 220 and b["height"] >= 100:
+                    cand.scroll_into_view_if_needed(timeout=3000)
+                    page.wait_for_timeout(80)
+                    box = cand.bounding_box()
+                    if box and box["width"] >= 220 and box["height"] >= 100:
+                        break
+            if box:
+                samples: List[str] = []
+                for frac in (0.25, 0.55, 0.8):
+                    hx = box["x"] + box["width"] * frac
+                    hy = box["y"] + box["height"] * 0.5
+                    page.mouse.move(hx, hy)
+                    page.wait_for_timeout(150)
+                    tip_text = page.evaluate(
+                        """() => {
+                          const root = document.getElementById('view-portfolio');
+                          if (!root) return '';
+                          const tips = root.querySelectorAll('#pmcFanTooltip, [role="tooltip"], .pmc-tooltip, .pmc-fan-tooltip, [data-mc-tooltip], [data-tooltip-box]');
+                          for (const el of tips) {
+                            const st = window.getComputedStyle(el);
+                            const r = el.getBoundingClientRect();
+                            const visible = (el.classList.contains('is-visible') || parseFloat(st.opacity || '1') > 0.05) &&
+                              st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                            if (visible) {
+                              const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+                              if (txt) return txt;
+                            }
+                          }
+                          return '';
+                        }"""
+                    )
+                    if tip_text:
+                        samples.append(tip_text[:80])
+                tooltip_ok = len(samples) >= 1 and (len(set(samples)) >= 2 or len(samples[0]) >= 8)
+                tooltip_detail = f"hoverSamples={samples}"
                 break
-        if box:
-            samples: List[str] = []
-            for frac in (0.25, 0.55, 0.8):
-                hx = box["x"] + box["width"] * frac
-                hy = box["y"] + box["height"] * 0.5
-                page.mouse.move(hx, hy)
-                page.wait_for_timeout(150)
-                tip_text = page.evaluate(
-                    """() => {
-                      const root = document.getElementById('view-portfolio');
-                      if (!root) return '';
-                      const tips = root.querySelectorAll('#pmcFanTooltip, [role="tooltip"], .pmc-tooltip, .pmc-fan-tooltip, [data-mc-tooltip], [data-tooltip-box]');
-                      for (const el of tips) {
-                        const st = window.getComputedStyle(el);
-                        const r = el.getBoundingClientRect();
-                        const visible = (el.classList.contains('is-visible') || parseFloat(st.opacity || '1') > 0.05) &&
-                          st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
-                        if (visible) {
-                          const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-                          if (txt) return txt;
-                        }
-                      }
-                      return '';
-                    }"""
-                )
-                if tip_text:
-                    samples.append(tip_text[:80])
-            tooltip_ok = len(samples) >= 1 and (len(set(samples)) >= 2 or len(samples[0]) >= 8)
-            tooltip_detail = f"hoverSamples={samples}"
-        else:
-            tooltip_detail = "fan chart SVG bounding box too small or hidden"
+            else:
+                tooltip_detail = "fan chart SVG bounding box too small or hidden"
+        except Exception as exc:
+            tooltip_detail = f"attempt {attempt + 1} error: {exc}"
+            if attempt == 0:
+                wait_for_portfolio_settled(page)
+                continue
     record("fan_chart_hover_tooltip", tooltip_ok, tooltip_detail)
 
     return report
@@ -675,14 +889,18 @@ def run_audit(args: argparse.Namespace) -> Dict[str, Any]:
                         "pageerror",
                         lambda err, vp=vp_name: page_errors.append(f"[{vp}] {err}"),
                     )
-                    page.on(
-                        "response",
-                        lambda resp, vp=vp_name: http_5xx.append(
-                            {"viewport": vp, "status": resp.status, "url": resp.url}
-                        )
-                        if resp.status >= 500
-                        else None,
-                    )
+                    latest_mc_api: Dict[str, Any] = {"payload": None}
+
+                    def _on_response(resp: Any, vp: str = vp_name, holder: Dict[str, Any] = latest_mc_api) -> None:
+                        if resp.status >= 500:
+                            http_5xx.append({"viewport": vp, "status": resp.status, "url": resp.url})
+                        if resp.status == 200 and "/api/solana/portfolio-monte-carlo" in resp.url:
+                            try:
+                                holder["payload"] = resp.json()
+                            except Exception:
+                                pass
+
+                    page.on("response", _on_response)
 
                     page.goto(base_url, wait_until="domcontentloaded", timeout=15000)
                     page.wait_for_timeout(350)
@@ -717,9 +935,15 @@ def run_audit(args: argparse.Namespace) -> Dict[str, Any]:
 
                     view_results[vp_name] = vp_views
 
-                    # Exercise full Portfolio Simulator interactivity on Desktop
+                    # Exercise Desktop Pro topbar clearance & full Portfolio Simulator interactivity on Desktop
                     if vp_name == "desktop_1440x900":
-                        interactive = exercise_portfolio_simulator_interactions(page)
+                        pro_topbar = check_desktop_pro_topbar_clearance(page)
+                        view_results["desktop_pro_topbar"] = pro_topbar
+                        if not pro_topbar["ok"]:
+                            for fail in pro_topbar["failures"]:
+                                hard_failures.append(f"[desktop-pro-topbar] {fail}")
+
+                        interactive = exercise_portfolio_simulator_interactions(page, latest_mc_api)
                         view_results["portfolio_interactive"] = interactive
                         if interactive["failures"] and not (
                             args.allow_missing_portfolio and not interactive["present"]
@@ -791,6 +1015,13 @@ def main() -> int:
                     f"<14px(body/lbl)={entry['under14BodyOrLabelCount']:3d} "
                     f"overflow={entry['overflowPx']}px\n"
                 )
+    pro_tb = result["views"].get("desktop_pro_topbar", {})
+    if pro_tb:
+        sys.stderr.write(
+            f"  [desktop_pro_topbar] ok={pro_tb.get('ok')} tabs={pro_tb.get('visibleTabCount')} "
+            f"rightClearance={pro_tb.get('rightClearancePx')}px leftClearance={pro_tb.get('leftClearancePx')}px "
+            f"overflow={pro_tb.get('overflowPx')}px\n"
+        )
     inter = result["views"].get("portfolio_interactive", {})
     if inter:
         passed = sum(1 for c in inter.get("checks", {}).values() if c.get("ok"))
