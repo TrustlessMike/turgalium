@@ -379,8 +379,8 @@ export function renderConvergenceSvg(plan, scan) {
           <rect width="${col1W}" height="46" rx="10" fill="#FFFFFF" stroke="#E4E6EB" />
           <rect width="3.5" height="46" rx="1.75" fill="${bar}" />
           <image href="${escapeXml(chainLogoForSvg(leg.chain))}" x="13" y="13" width="20" height="20" />
-          <text x="41" y="20" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#0A0A0A">${escapeXml(leg.chainName)}</text>
-          <text x="41" y="36" font-family="JetBrains Mono, monospace" font-size="10.2" fill="#52525B">$${escapeXml(legBridgedStr)} · ${legItems} items</text>
+          <text x="41" y="20" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="#0A0A0A">${escapeXml(leg.chainName)}</text>
+          <text x="41" y="37" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">$${escapeXml(legBridgedStr)} · ${legItems} items</text>
         </g>
       `;
     })
@@ -393,8 +393,8 @@ export function renderConvergenceSvg(plan, scan) {
       <g transform="translate(${col2X}, ${l.y})">
         <rect width="${col2W}" height="52" rx="10" fill="${l.active ? '#FFFFFF' : '#F8F9FB'}" stroke="${l.active ? '#D1D5DB' : '#E4E6EB'}" />
         <rect width="3.5" height="52" rx="1.75" fill="${l.active ? l.bar : '#D1D5DB'}" />
-        <text x="14" y="22" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="${l.active ? '#0A0A0A' : '#71717A'}">${escapeXml(l.title)}</text>
-        <text x="14" y="40" font-family="JetBrains Mono, monospace" font-size="10.5" fill="${l.active ? '#52525B' : '#A1A1AA'}">${escapeXml(l.sub)}</text>
+        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${l.active ? '#0A0A0A' : '#647083'}">${escapeXml(l.title)}</text>
+        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${l.active ? '#4B5565' : '#647083'}">${escapeXml(l.sub)}</text>
       </g>
     `
     )
@@ -453,23 +453,23 @@ export function renderConvergenceSvg(plan, scan) {
       <g transform="translate(${col3X}, ${cctpY})">
         <rect width="${col3W}" height="58" rx="10" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.25" />
         <image href="${escapeXml(bridgeMeta.logo)}" x="12" y="18" width="22" height="22" />
-        <text x="42" y="24" font-family="Inter, sans-serif" font-size="12.5" font-weight="700" fill="#0A0A0A">${escapeXml(bridgeMeta.title)}</text>
-        <text x="42" y="42" font-family="JetBrains Mono, monospace" font-size="10.2" fill="#52525B">${escapeXml(bridgeMeta.sub)}</text>
+        <text x="42" y="24" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700" fill="#0A0A0A">${escapeXml(bridgeMeta.title)}</text>
+        <text x="42" y="43" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">${escapeXml(bridgeMeta.sub)}</text>
       </g>
 
       <!-- Burn Sink Receipt -->
       <g transform="translate(${col3X}, ${burnSinkY})">
         <rect width="${col3W}" height="52" rx="10" fill="${lanes[2].active ? '#FEF2F2' : '#F8F9FB'}" stroke="${lanes[2].active ? '#FECACA' : '#E4E6EB'}" />
-        <text x="14" y="22" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="${lanes[2].active ? '#991B1B' : '#71717A'}">0x000…dEaD</text>
-        <text x="14" y="40" font-family="JetBrains Mono, monospace" font-size="10" fill="${lanes[2].active ? '#DC2626' : '#A1A1AA'}">${tokensBurnedCount} burned · Receipt CSV</text>
+        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${lanes[2].active ? '#991B1B' : '#647083'}">0x000…dEaD</text>
+        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${lanes[2].active ? '#DC2626' : '#647083'}">${tokensBurnedCount} burned · Receipt CSV</text>
       </g>
 
       <!-- Stage 4A: Solana Destination -->
       <g transform="translate(${col4X}, ${solY})">
-        <rect width="${col4W}" height="64" rx="12" fill="#E8FAFF" stroke="#7DD3FC" stroke-width="1.5" />
+        <rect width="${col4W}" height="64" rx="12" fill="#EEF8FC" stroke="#BAE6FD" stroke-width="1.5" />
         <image href="/logos/solana.svg" x="12" y="12" width="18" height="18" />
-        <text x="36" y="25" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0369A1">Solana · ${escapeXml(shortSol(plan?.solanaDestination))}</text>
-        <text x="14" y="49" font-family="JetBrains Mono, monospace" font-size="13.2" font-weight="700" fill="#0A0A0A">${escapeXml(outputLabel)}</text>
+        <text x="36" y="25" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#0369A1">Solana · ${escapeXml(shortSol(plan?.solanaDestination))}</text>
+        <text x="14" y="49" font-family="JetBrains Mono, monospace" font-size="14" font-weight="700" fill="#0A0A0A">${escapeXml(outputLabel)}</text>
       </g>
 
       ${
@@ -478,8 +478,8 @@ export function renderConvergenceSvg(plan, scan) {
       <g transform="translate(${col4X}, ${feeY})">
         <rect width="${col4W}" height="52" rx="10" fill="#FFFFFF" stroke="#E4E6EB" />
         <image href="/logos/turgalium.svg" x="12" y="16" width="18" height="18" />
-        <text x="36" y="22" font-family="Inter, sans-serif" font-size="11.5" font-weight="600" fill="#0A0A0A">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
-        <text x="36" y="39" font-family="JetBrains Mono, monospace" font-size="10.2" fill="#52525B">$${escapeXml(feeUsd)} → Treasury</text>
+        <text x="36" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#0A0A0A">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
+        <text x="36" y="40" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">$${escapeXml(feeUsd)} → Treasury</text>
       </g>`
           : ''
       }
@@ -774,14 +774,14 @@ function buildHeroSvgMarkup() {
         <g>${nodes.join('')}</g>
 
         <g id="tg-hero-status-pill" transform="translate(340, 300)">
-          <rect id="tg-hero-status-bg" x="-62" y="-11.5" width="124" height="23" rx="11.5" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
-          <circle id="tg-hero-status-dot" cx="-48" cy="0" r="3.2" fill="#14F195" class="tg-hero-live-dot" />
-          <text id="tg-hero-status-text" x="5" y="3.8" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="600" fill="#F4F4F8" letter-spacing="-0.01em">Solana Home</text>
+          <rect id="tg-hero-status-bg" x="-72" y="-13" width="144" height="26" rx="13" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
+          <circle id="tg-hero-status-dot" cx="-56" cy="0" r="3.5" fill="#14F195" class="tg-hero-live-dot" />
+          <text id="tg-hero-status-text" x="7" y="4.5" text-anchor="middle" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="#F4F4F8" letter-spacing="-0.01em">Solana Home</text>
         </g>
 
-        <g id="tg-hero-more-evms" transform="translate(60, 232)" tabindex="0" role="button" aria-label="20 EVM chains to Solana" class="tg-hero-more-evms">
-          <rect x="-34" y="-11" width="68" height="22" rx="11" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
-          <text x="0" y="3.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, monospace" font-size="10" font-weight="600" fill="#D4D4DC">+14 EVMs</text>
+        <g id="tg-hero-more-evms" transform="translate(62, 232)" tabindex="0" role="button" aria-label="20 EVM chains to Solana" class="tg-hero-more-evms">
+          <rect x="-44" y="-13" width="88" height="26" rx="13" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
+          <text x="0" y="4.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="600" fill="#E2E8F0">+14 EVMs</text>
         </g>
       </g>
     </svg>
@@ -990,10 +990,10 @@ export function mountTurgaliumHeroSvg(container) {
     if (!statusText || !statusDot || !statusBg) return;
     statusText.textContent = text;
     statusDot.setAttribute('fill', dotColor);
-    const w = Math.max(120, Math.round(text.length * 6.5 + 42));
+    const w = Math.max(144, Math.round(text.length * 8.0 + 48));
     statusBg.setAttribute('width', String(w));
     statusBg.setAttribute('x', String(Math.round(-w / 2)));
-    statusDot.setAttribute('cx', String(Math.round(-w / 2 + 14)));
+    statusDot.setAttribute('cx', String(Math.round(-w / 2 + 16)));
   };
 
   const setFocus = ({ chainId = null, group = null }) => {
