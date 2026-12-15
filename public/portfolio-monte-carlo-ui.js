@@ -2,8 +2,10 @@
  * Turgalium Interactive Portfolio Monte Carlo Studio
  *
  * Mounts inside #portfolioMonteCarloRoot inside #view-portfolio.
- * Consumes POST /api/solana/portfolio-monte-carlo.
- * Exposes window.TurgaliumPortfolioStudio = { open, refresh, runSimulation, applyPreset }.
+ * Consumes POST /api/solana/portfolio-monte-carlo and /api/solana/portfolio-monte-carlo/optimize.
+ * Exposes window.TurgaliumPortfolioStudio = {
+ *   open, refresh, runSimulation, applyPreset, optimizeMix, openActionPlan, closeActionPlan, buildShareUrl
+ * }.
  *
  * Security: All dynamic strings are rendered strictly via textContent / createElement /
  * createElementNS — zero innerHTML interpolation with API data.
@@ -12,7 +14,16 @@
   'use strict';
 
   const API_ENDPOINT = '/api/solana/portfolio-monte-carlo';
+  const OPTIMIZE_ENDPOINT = '/api/solana/portfolio-monte-carlo/optimize';
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const VALID_PORTFOLIO_IDS = new Set([
+    'safe_vaults',
+    'sol_staking_shield',
+    'balanced_all_weather',
+    'jlp_fee_harvester',
+    'kelly_growth_loops',
+    'custom',
+  ]);
 
   const PRESETS = [
     {
@@ -141,11 +152,34 @@
     },
   ];
 
+  const SLEEVE_META = {
+    stable_yield: {
+      label: 'USD Yield Vaults',
+      color: '#0F9D8A',
+      actionNote: 'Park in dollar-pegged Solana lending vaults for steady income and downside cushion.',
+    },
+    sol_staking: {
+      label: 'SOL Staking (LSTs)',
+      color: '#6366F1',
+      actionNote: 'Hold liquid-staked SOL (JitoSOL, jupSOL, or INF) to earn staking yield plus SOL upside.',
+    },
+    jlp_fees: {
+      label: 'JLP Fee Harvester',
+      color: '#2563EB',
+      actionNote: 'Allocate to Jupiter Perps liquidity (JLP) to capture live trader fees without leverage.',
+    },
+    sol_loop: {
+      label: 'SOL/JLP Growth Loops',
+      color: '#D97706',
+      actionNote: 'Use capped-leverage growth loops for higher upside and monitor health factor during dips.',
+    },
+  };
+
   const BUCKET_COLOR_MAP = {
-    stable_yield: '#0F9D8A',
-    sol_staking: '#6366F1',
-    jlp_fees: '#2563EB',
-    sol_loop: '#D97706',
+    stable_yield: SLEEVE_META.stable_yield.color,
+    sol_staking: SLEEVE_META.sol_staking.color,
+    jlp_fees: SLEEVE_META.jlp_fees.color,
+    sol_loop: SLEEVE_META.sol_loop.color,
   };
 
   const DEFAULT_STATE = {
@@ -158,6 +192,7 @@
     riskProfile: 'balanced',
     paths: 1000,
     seed: null,
+    useLiveRates: false,
     activePresetId: 'balanced_growth',
     customWeights: {
       stable_yield: 35,
@@ -174,9 +209,14 @@
     userPinnedPortfolio: false,
     data: null,
     isLoading: false,
+    isOptimizing: false,
     hasLoadedOnce: false,
     errorMessage: null,
     appliedLeverUndo: null,
+    optimizationResult: null,
+    walletWeights: null,
+    walletBenchmarkDismissed: false,
+    actionPlanPortfolioId: null,
     mathDetailsOpen: false,
     hoveredFanIndex: null,
     hoveredHistIndex: null,
@@ -186,6 +226,8 @@
   let isOpeningView = false;
   let bootUrlPrincipalConsumed = false;
   let debounceTimer = null;
+  let copyLinkTimer = null;
+  let copyActionPlanTimer = null;
   let activeAbortController = null;
   let inFlightPayloadKey = null;
   let inFlightPromise = null;
@@ -194,6 +236,8 @@
   let controlsResizeObserver = null;
   let resizeRaf = 0;
   let openResizeRaf = 0;
+  let lastFocusedBeforeDrawer = null;
+  let drawerKeyListenerBound = false;
   let dom = {};
 
   // =====================================================================
@@ -437,6 +481,7 @@
       regimeFocus: state.regimeFocus,
       riskProfile: state.riskProfile,
       paths: state.paths,
+      useLiveRates: state.useLiveRates,
       activePresetId: state.activePresetId,
       customWeights: { ...state.customWeights },
       selectedPortfolioId: state.selectedPortfolioId,
@@ -454,11 +499,213 @@
     state.regimeFocus = snap.regimeFocus;
     state.riskProfile = snap.riskProfile;
     state.paths = snap.paths;
+    if (typeof snap.useLiveRates === 'boolean') {
+      state.useLiveRates = snap.useLiveRates;
+    }
     state.activePresetId = snap.activePresetId;
     state.customWeights = { ...snap.customWeights };
     state.selectedPortfolioId = snap.selectedPortfolioId;
     state.userPinnedPortfolio = snap.userPinnedPortfolio;
     state.seed = null;
+  }
+
+  function parseValidWalletWeights(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const keys = CUSTOM_BUCKETS.map((b) => b.key);
+    let total = 0;
+    for (const k of keys) {
+      const v = Number(raw[k] ?? 0);
+      if (!Number.isFinite(v) || v < 0) return null;
+      total += v;
+    }
+    if (total <= 0) return null;
+    return normalizeWeightsInteger(raw);
+  }
+
+  function weightsEqual(a, b) {
+    if (!a || !b) return false;
+    return CUSTOM_BUCKETS.every((bucket) => Math.round(safeNum(a[bucket.key], 0)) === Math.round(safeNum(b[bucket.key], 0)));
+  }
+
+  function allocateDollarsExact(totalUsd, allocations) {
+    const cleanTotal = Math.max(0, Math.round(safeNum(totalUsd, 0)));
+    const active = (Array.isArray(allocations) ? allocations : []).filter((a) => safeNum(a.weightPct, 0) > 0);
+    if (active.length === 0) return [];
+    const weightSum = active.reduce((acc, a) => acc + Math.max(0, safeNum(a.weightPct, 0)), 0);
+    if (weightSum <= 0) return active.map((a) => ({ ...a, dollars: 0 }));
+
+    const exact = active.map((a) => (Math.max(0, safeNum(a.weightPct, 0)) / weightSum) * cleanTotal);
+    const floors = exact.map((v) => Math.floor(v));
+    let remainder = cleanTotal - floors.reduce((acc, v) => acc + v, 0);
+    const order = exact
+      .map((v, idx) => ({ idx, frac: v - floors[idx] }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let i = 0; i < remainder; i++) {
+      floors[order[i % order.length].idx] += 1;
+    }
+    return active.map((a, idx) => ({
+      ...a,
+      dollars: floors[idx],
+    }));
+  }
+
+  function formatDataSourceLabel(dataSource) {
+    if (dataSource === 'live_solana_vaults') return 'Live On-Chain Rates';
+    if (dataSource === 'calibrated_baseline_fallback') return 'Baseline Rates (Live Unavailable)';
+    return 'Calibrated baseline';
+  }
+
+  async function copyTextToClipboard(text) {
+    const str = String(text ?? '');
+    if (!str) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand fallback
+    }
+    let area = null;
+    try {
+      area = document.createElement('textarea');
+      area.value = str;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      area.style.top = '0';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      const copied = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+      return Boolean(copied);
+    } catch {
+      return false;
+    } finally {
+      if (area && area.parentNode) {
+        area.parentNode.removeChild(area);
+      }
+    }
+  }
+
+  function buildShareUrl() {
+    const params = new URLSearchParams();
+    params.set('view', 'portfolio');
+    params.set('principal', String(Math.round(state.principalUsd)));
+    params.set('monthly', String(Math.round(state.monthlyContributionUsd)));
+    params.set('horizon', String(Math.round(state.horizonDays)));
+    params.set('target', String(Math.round(state.targetReturnPct)));
+    params.set('drop', String(Math.round(state.maxDrawdownTolerancePct)));
+    params.set('regime', String(state.regimeFocus));
+    const weightsCsv = CUSTOM_BUCKETS.map((b) => Math.round(clamp(state.customWeights[b.key], 0, 100))).join(',');
+    params.set('weights', weightsCsv);
+    if (state.paths !== DEFAULT_STATE.paths) {
+      params.set('paths', String(state.paths));
+    }
+    if (state.useLiveRates) {
+      params.set('live', '1');
+    }
+    if (state.userPinnedPortfolio && state.selectedPortfolioId && VALID_PORTFOLIO_IDS.has(state.selectedPortfolioId)) {
+      params.set('portfolio', state.selectedPortfolioId);
+    }
+    const base =
+      typeof window !== 'undefined' && window.location
+        ? `${window.location.origin}${window.location.pathname || '/'}`
+        : '/';
+    return `${base}?${params.toString().replace(/%2C/gi, ',')}`;
+  }
+
+  function createSparkleSvg() {
+    const svg = svgEl('svg', {
+      width: 17,
+      height: 17,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2.1,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(
+      svgEl('path', {
+        d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z',
+      })
+    );
+    svg.appendChild(svgEl('path', { d: 'M19 3v4' }));
+    svg.appendChild(svgEl('path', { d: 'M17 5h4' }));
+    return svg;
+  }
+
+  function createLinkSvg() {
+    const svg = svgEl('svg', {
+      width: 16,
+      height: 16,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2.1,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgEl('path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }));
+    svg.appendChild(svgEl('path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }));
+    return svg;
+  }
+
+  function createPlanSvg() {
+    const svg = svgEl('svg', {
+      width: 16,
+      height: 16,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2.1,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgEl('rect', { x: 4, y: 3, width: 16, height: 18, rx: 2 }));
+    svg.appendChild(svgEl('path', { d: 'M8 8h8' }));
+    svg.appendChild(svgEl('path', { d: 'M8 12h8' }));
+    svg.appendChild(svgEl('path', { d: 'M8 16h5' }));
+    return svg;
+  }
+
+  function createCopySvg() {
+    const svg = svgEl('svg', {
+      width: 16,
+      height: 16,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2.1,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgEl('rect', { x: 9, y: 9, width: 13, height: 13, rx: 2 }));
+    svg.appendChild(svgEl('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }));
+    return svg;
+  }
+
+  function createCloseSvg() {
+    const svg = svgEl('svg', {
+      width: 16,
+      height: 16,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': 2.4,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    });
+    svg.appendChild(svgEl('path', { d: 'M18 6 6 18' }));
+    svg.appendChild(svgEl('path', { d: 'm6 6 12 12' }));
+    return svg;
   }
 
   function createCheckSvg() {
@@ -523,6 +770,49 @@
     );
     titleBlock.append(h1, subtitle);
 
+    const headerActions = el('div', 'pmc-header-actions');
+
+    const liveRatesToggle = el('button', 'pmc-live-toggle');
+    liveRatesToggle.type = 'button';
+    liveRatesToggle.id = 'pmcLiveRatesToggle';
+    liveRatesToggle.setAttribute('role', 'switch');
+    liveRatesToggle.setAttribute('aria-checked', String(Boolean(state.useLiveRates)));
+    const liveTrack = el('span', 'pmc-live-track');
+    liveTrack.setAttribute('aria-hidden', 'true');
+    const liveThumb = el('span', 'pmc-live-thumb');
+    liveTrack.appendChild(liveThumb);
+    const liveLabel = el('span', 'pmc-live-label', 'Live On-Chain Rates');
+    liveRatesToggle.append(liveTrack, liveLabel);
+    liveRatesToggle.addEventListener('click', () => {
+      state.useLiveRates = !state.useLiveRates;
+      state.seed = null;
+      syncLiveRatesUI();
+      runSimulation();
+    });
+
+    const rateSourceBadge = el('span', 'pmc-rate-source-badge pmc-hidden');
+    rateSourceBadge.id = 'pmcRateSourceBadge';
+    rateSourceBadge.setAttribute('role', 'status');
+    rateSourceBadge.setAttribute('aria-live', 'polite');
+
+    const copyLinkBtn = el('button', 'pmc-copy-link-btn');
+    copyLinkBtn.type = 'button';
+    copyLinkBtn.id = 'pmcCopyLinkBtn';
+    const copyLinkLabel = el('span', 'pmc-copy-link-label', 'Copy Plan Link');
+    copyLinkBtn.append(createLinkSvg(), copyLinkLabel);
+    copyLinkBtn.addEventListener('click', () => {
+      const shareUrl = buildShareUrl();
+      copyTextToClipboard(shareUrl).then(() => {
+        clearTimeout(copyLinkTimer);
+        copyLinkBtn.classList.add('is-copied');
+        copyLinkLabel.textContent = 'Link Copied!';
+        copyLinkTimer = setTimeout(() => {
+          copyLinkBtn.classList.remove('is-copied');
+          copyLinkLabel.textContent = 'Copy Plan Link';
+        }, 2400);
+      });
+    });
+
     const statusPill = el('div', 'pmc-status-pill');
     statusPill.id = 'pmcStatusPill';
     statusPill.setAttribute('role', 'status');
@@ -531,7 +821,8 @@
     const statusText = el('span', null, 'Ready to simulate');
     statusPill.append(statusDot, statusText);
 
-    headerTop.append(titleBlock, statusPill);
+    headerActions.append(liveRatesToggle, rateSourceBadge, copyLinkBtn, statusPill);
+    headerTop.append(titleBlock, headerActions);
 
     const presetsWrap = el('div', 'pmc-presets-wrap');
     const presetGrid = el('div', 'pmc-preset-grid');
@@ -556,7 +847,7 @@
     presetsWrap.append(presetGrid);
     header.append(headerTop, presetsWrap);
 
-    // 2. APPLIED LEVER BANNER + ERROR BANNER
+    // 2. APPLIED LEVER BANNER + OPTIMIZATION BANNER + ERROR BANNER
     const appliedBanner = el('div', 'pmc-applied-banner hidden');
     appliedBanner.id = 'pmcAppliedBanner';
     appliedBanner.setAttribute('role', 'status');
@@ -569,10 +860,38 @@
       state.appliedLeverUndo = null;
       syncControlsToDom();
       syncCustomMixToDom();
+      syncLiveRatesUI();
       syncAppliedBanner();
       runSimulation();
     });
     appliedBanner.append(appliedText, undoBtn);
+
+    const optBanner = el('div', 'pmc-opt-banner hidden');
+    optBanner.id = 'pmcOptimizeBanner';
+    optBanner.setAttribute('role', 'status');
+    optBanner.setAttribute('aria-live', 'polite');
+    const optCopy = el('div', 'pmc-opt-copy');
+    const optTopRow = el('div', 'pmc-opt-top-row');
+    const optBadge = el('span', 'pmc-pill pmc-pill-emerald', 'Mix Auto-Optimized');
+    const optMeta = el('span', 'pmc-opt-meta');
+    optTopRow.append(optBadge, optMeta);
+    const optHeadline = el('div', 'pmc-opt-headline');
+    const optExplanation = el('p', 'pmc-opt-explanation');
+    optCopy.append(optTopRow, optHeadline, optExplanation);
+    const optUndoBtn = el('button', 'pmc-opt-undo-btn', 'Undo');
+    optUndoBtn.type = 'button';
+    optUndoBtn.id = 'pmcOptimizeUndoBtn';
+    optUndoBtn.addEventListener('click', () => {
+      if (!state.optimizationResult?.prevSnapshot) return;
+      restoreSnapshot(state.optimizationResult.prevSnapshot);
+      state.optimizationResult = null;
+      syncControlsToDom();
+      syncCustomMixToDom();
+      syncLiveRatesUI();
+      syncOptimizeBanner();
+      runSimulation();
+    });
+    optBanner.append(optCopy, optUndoBtn);
 
     const errorBanner = el('div', 'pmc-error-banner hidden');
     errorBanner.id = 'pmcErrorBanner';
@@ -607,13 +926,16 @@
     );
     loadingCard.append(spinner, loadingTitle, loadingSub);
 
+    const walletBenchmarkHost = el('div', 'pmc-wallet-host pmc-hidden');
+    walletBenchmarkHost.id = 'pmcWalletBenchmarkHost';
+
     const heroHost = el('div');
     heroHost.id = 'pmcHeroHost';
 
     const fanCard = buildFanChartShell();
     const histCard = buildHistogramShell();
 
-    stage.append(loadingCard, heroHost, fanCard, histCard);
+    stage.append(loadingCard, walletBenchmarkHost, heroHost, fanCard, histCard);
     workspace.append(controlsPanel, stage);
 
     // 4. LOWER SECTIONS
@@ -686,31 +1008,46 @@
     goalsGrid.id = 'pmcGoalsGrid';
     goalsSection.append(goalsHead, goalsGrid);
 
+    const actionPlanBackdrop = buildActionPlanDrawerShell();
+
     studio.append(
       header,
       appliedBanner,
+      optBanner,
       errorBanner,
       workspace,
       leversSection,
       portfoliosSection,
       matrixSection,
-      goalsSection
+      goalsSection,
+      actionPlanBackdrop
     );
 
     root.appendChild(studio);
 
     dom.root = root;
     dom.studio = studio;
+    dom.liveRatesToggle = liveRatesToggle;
+    dom.liveLabel = liveLabel;
+    dom.rateSourceBadge = rateSourceBadge;
+    dom.copyLinkBtn = copyLinkBtn;
+    dom.copyLinkLabel = copyLinkLabel;
     dom.statusPill = statusPill;
     dom.statusText = statusText;
     dom.presetButtons = presetButtons;
     dom.appliedBanner = appliedBanner;
     dom.appliedText = appliedText;
+    dom.optBanner = optBanner;
+    dom.optMeta = optMeta;
+    dom.optHeadline = optHeadline;
+    dom.optExplanation = optExplanation;
+    dom.optUndoBtn = optUndoBtn;
     dom.errorBanner = errorBanner;
     dom.errorDetail = errorDetail;
     dom.stage = stage;
     dom.loadingCard = loadingCard;
     dom.loadingTitle = loadingTitle;
+    dom.walletBenchmarkHost = walletBenchmarkHost;
     dom.heroHost = heroHost;
     dom.leversSection = leversSection;
     dom.leversGrid = leversGrid;
@@ -723,6 +1060,8 @@
 
     syncControlsToDom();
     syncCustomMixToDom();
+    syncLiveRatesUI();
+    syncOptimizeBanner();
     setupResizeObserver();
 
     mounted = true;
@@ -865,10 +1204,14 @@
       state.customWeights = { ...DEFAULT_STATE.customWeights };
       state.paths = DEFAULT_STATE.paths;
       state.riskProfile = DEFAULT_STATE.riskProfile;
+      state.useLiveRates = DEFAULT_STATE.useLiveRates;
       state.selectedPortfolioId = null;
       state.userPinnedPortfolio = false;
       state.seed = null;
       state.appliedLeverUndo = null;
+      state.optimizationResult = null;
+      syncLiveRatesUI();
+      syncOptimizeBanner();
       applyPreset('balanced_growth');
     });
     head.appendChild(resetBtn);
@@ -1287,9 +1630,20 @@
       customControls[b.key] = { slider, pctOut };
     });
 
-    // Footer with Total + Simulate CTA
+    // Footer with Total + Auto-Optimize Mix + Simulate CTA
     const actions = el('div', 'pmc-custom-actions');
     const totalLabel = el('span', 'pmc-custom-total', 'Total allocation: 100%');
+    const ctaGroup = el('div', 'pmc-custom-cta-group');
+
+    const optimizeBtn = el('button', 'pmc-optimize-btn');
+    optimizeBtn.type = 'button';
+    optimizeBtn.id = 'pmcOptimizeMixBtn';
+    const optimizeBtnLabel = el('span', null, 'Auto-Optimize Mix');
+    optimizeBtn.append(createSparkleSvg(), optimizeBtnLabel);
+    optimizeBtn.addEventListener('click', () => {
+      runOptimizeMix({ scrollToResult: true });
+    });
+
     const simBtn = el('button', 'pmc-primary-cta', 'Simulate My Mix');
     simBtn.type = 'button';
     simBtn.id = 'pmcSimulateCustomBtn';
@@ -1298,17 +1652,23 @@
       state.userPinnedPortfolio = true;
       state.riskProfile = 'custom';
       state.activePresetId = null;
+      state.optimizationResult = null;
+      syncOptimizeBanner();
       runSimulation().then(() => {
         dom.fanCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
     });
-    actions.append(totalLabel, simBtn);
+
+    ctaGroup.append(optimizeBtn, simBtn);
+    actions.append(totalLabel, ctaGroup);
 
     wrap.append(head, allocBar, slidersGrid, actions);
 
     dom.customSegs = segs;
     dom.customControls = customControls;
     dom.customTotalLabel = totalLabel;
+    dom.optimizeMixBtn = optimizeBtn;
+    dom.optimizeMixBtnLabel = optimizeBtnLabel;
 
     return wrap;
   }
@@ -1400,6 +1760,72 @@
     dom.appliedBanner.classList.remove('hidden');
   }
 
+  function syncOptimizeBanner() {
+    if (!dom.optBanner) return;
+    const res = state.optimizationResult;
+    if (!res) {
+      dom.optBanner.classList.add('hidden');
+      return;
+    }
+    const metaParts = [];
+    if (Number.isFinite(Number(res.optimizedCleanWinProbPct))) {
+      metaParts.push(`Clean win: ${fmtPct(res.optimizedCleanWinProbPct, 1)}`);
+    }
+    if (Number.isFinite(Number(res.optimizedGoalSuccessProbPct))) {
+      metaParts.push(`Goal odds: ${fmtPct(res.optimizedGoalSuccessProbPct, 1)}`);
+    }
+    if (Number.isFinite(Number(res.candidatesEvaluated)) && Number(res.candidatesEvaluated) > 0) {
+      metaParts.push(`${Math.round(Number(res.candidatesEvaluated))} mixes tested`);
+    }
+    if (Number.isFinite(Number(res.computeMs)) && Number(res.computeMs) > 0) {
+      metaParts.push(`${Math.max(1, Math.round(Number(res.computeMs)))} ms`);
+    }
+    dom.optMeta.textContent = metaParts.join(' • ');
+    dom.optHeadline.textContent = res.headline || 'Found the highest-odds custom mix for your goal.';
+    dom.optExplanation.textContent =
+      res.explanation ||
+      'Your custom sliders were updated to the winning mix and loaded into the charts below.';
+    dom.optBanner.classList.remove('hidden');
+  }
+
+  function syncLiveRatesUI() {
+    if (!dom.liveRatesToggle) return;
+    const isOn = Boolean(state.useLiveRates);
+    const dataSource = state.data?.dataSource || null;
+    const isFallback = isOn && !state.isLoading && dataSource === 'calibrated_baseline_fallback';
+    const isLiveConfirmed = isOn && !state.isLoading && dataSource === 'live_solana_vaults';
+
+    dom.liveRatesToggle.setAttribute('aria-checked', String(isOn));
+    dom.liveRatesToggle.classList.toggle('is-on', isOn && !isFallback);
+    dom.liveRatesToggle.classList.toggle('is-fallback', isFallback);
+
+    if (dom.rateSourceBadge) {
+      if (!isOn) {
+        dom.rateSourceBadge.classList.add('pmc-hidden');
+        dom.rateSourceBadge.textContent = '';
+        dom.rateSourceBadge.removeAttribute('title');
+      } else {
+        dom.rateSourceBadge.classList.remove('pmc-hidden', 'is-live', 'is-fallback', 'is-loading');
+        if (state.isLoading) {
+          dom.rateSourceBadge.classList.add('is-loading');
+          dom.rateSourceBadge.textContent = 'Checking Live Rates...';
+        } else if (isLiveConfirmed) {
+          dom.rateSourceBadge.classList.add('is-live');
+          dom.rateSourceBadge.textContent = 'Live On-Chain Rates';
+        } else {
+          dom.rateSourceBadge.classList.add('is-fallback');
+          dom.rateSourceBadge.textContent = 'Baseline Rates (Live Unavailable)';
+        }
+        const summaryNote = state.data?.liveRatesSummary?.note;
+        if (summaryNote) {
+          dom.rateSourceBadge.title = String(summaryNote);
+        } else {
+          dom.rateSourceBadge.removeAttribute('title');
+        }
+      }
+    }
+  }
+
   function syncStatusUI() {
     if (!dom.statusPill) return;
 
@@ -1408,6 +1834,16 @@
 
     if (dom.rerunBtn) {
       dom.rerunBtn.disabled = state.isLoading;
+    }
+    if (dom.optimizeMixBtn) {
+      dom.optimizeMixBtn.disabled = state.isLoading;
+    }
+    if (dom.optimizeMixBtnLabel) {
+      dom.optimizeMixBtnLabel.textContent = state.isOptimizing ? 'Optimizing Mix...' : 'Auto-Optimize Mix';
+    }
+    const heroOptBtn = document.getElementById('pmcHeroOptimizeBtn');
+    if (heroOptBtn) {
+      heroOptBtn.disabled = state.isLoading;
     }
 
     if (dom.stage) {
@@ -1419,7 +1855,9 @@
     }
 
     if (state.isLoading) {
-      dom.statusText.textContent = `Simulating ${state.paths.toLocaleString()} paths...`;
+      dom.statusText.textContent = state.isOptimizing
+        ? 'Optimizing your custom mix...'
+        : `Simulating ${state.paths.toLocaleString()} paths...`;
       if (dom.loadingTitle) {
         dom.loadingTitle.textContent = `Simulating ${state.paths.toLocaleString()} Solana market paths`;
       }
@@ -1439,6 +1877,8 @@
         dom.errorBanner.classList.add('hidden');
       }
     }
+
+    syncLiveRatesUI();
   }
 
   // =====================================================================
@@ -1467,7 +1907,46 @@
     if (state.seed !== null && Number.isFinite(Number(state.seed))) {
       payload.seed = Number(state.seed);
     }
+    if (state.useLiveRates) {
+      payload.useLiveRates = true;
+    }
+    if (state.walletWeights) {
+      payload.currentWalletWeights = { ...state.walletWeights };
+    }
     return payload;
+  }
+
+  function buildOptimizePayload() {
+    const payload = {
+      principalUsd: state.principalUsd,
+      horizonDays: state.horizonDays,
+      targetReturnPct: state.targetReturnPct,
+      maxDrawdownTolerancePct: state.maxDrawdownTolerancePct,
+      monthlyContributionUsd: state.monthlyContributionUsd,
+      regimeFocus: state.regimeFocus,
+      paths: state.paths,
+      useLiveRates: Boolean(state.useLiveRates),
+    };
+    if (state.seed !== null && Number.isFinite(Number(state.seed))) {
+      payload.seed = Number(state.seed);
+    }
+    if (state.walletWeights) {
+      payload.currentWalletWeights = { ...state.walletWeights };
+    }
+    return payload;
+  }
+
+  function isValidSimulationSchema(payload) {
+    return Boolean(
+      payload &&
+        payload.ok === true &&
+        Array.isArray(payload.portfolios) &&
+        payload.portfolios.length > 0 &&
+        payload.bestRecommendation &&
+        typeof payload.bestRecommendation === 'object' &&
+        payload.inputs &&
+        typeof payload.inputs === 'object'
+    );
   }
 
   async function runSimulation(optionalPatch) {
@@ -1478,12 +1957,19 @@
       applyInputPatch(optionalPatch);
       syncControlsToDom();
       syncCustomMixToDom();
+      syncLiveRatesUI();
     }
 
     clearTimeout(debounceTimer);
     const bodyStr = JSON.stringify(buildRequestPayload());
 
-    if (state.isLoading && activeAbortController && inFlightPayloadKey === bodyStr && inFlightPromise) {
+    if (
+      state.isLoading &&
+      !state.isOptimizing &&
+      activeAbortController &&
+      inFlightPayloadKey === bodyStr &&
+      inFlightPromise
+    ) {
       return inFlightPromise;
     }
 
@@ -1495,6 +1981,7 @@
     inFlightPayloadKey = bodyStr;
     const mySeq = ++requestSeq;
 
+    state.isOptimizing = false;
     state.isLoading = true;
     state.errorMessage = null;
     syncStatusUI();
@@ -1517,17 +2004,7 @@
 
         if (mySeq !== requestSeq) return null;
 
-        const hasValidSchema =
-          payload &&
-          payload.ok === true &&
-          Array.isArray(payload.portfolios) &&
-          payload.portfolios.length > 0 &&
-          payload.bestRecommendation &&
-          typeof payload.bestRecommendation === 'object' &&
-          payload.inputs &&
-          typeof payload.inputs === 'object';
-
-        if (!response.ok || !hasValidSchema) {
+        if (!response.ok || !isValidSimulationSchema(payload)) {
           const msg =
             payload?.error ||
             payload?.message ||
@@ -1540,6 +2017,7 @@
         state.data = payload;
         state.hasLoadedOnce = true;
         state.isLoading = false;
+        state.isOptimizing = false;
         state.errorMessage = null;
         inFlightPayloadKey = null;
         inFlightPromise = null;
@@ -1556,6 +2034,7 @@
         if (err && err.name === 'AbortError') return null;
         if (mySeq !== requestSeq) return null;
         state.isLoading = false;
+        state.isOptimizing = false;
         inFlightPayloadKey = null;
         inFlightPromise = null;
         state.errorMessage =
@@ -1569,6 +2048,110 @@
 
     inFlightPromise = promise;
     return promise;
+  }
+
+  async function runOptimizeMix(opts = {}) {
+    if (!mounted) {
+      mountShell();
+    }
+    clearTimeout(debounceTimer);
+
+    const prevSnapshot = snapshotInputs();
+    const bodyStr = JSON.stringify(buildOptimizePayload());
+
+    if (activeAbortController) {
+      activeAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeAbortController = controller;
+    inFlightPayloadKey = null;
+    inFlightPromise = null;
+    const mySeq = ++requestSeq;
+
+    state.isOptimizing = true;
+    state.isLoading = true;
+    state.errorMessage = null;
+    syncStatusUI();
+
+    try {
+      const response = await fetch(OPTIMIZE_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyStr,
+        signal: controller.signal,
+      });
+
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+
+      if (mySeq !== requestSeq) return null;
+
+      const validWeights = parseValidWalletWeights(payload?.optimizedWeights);
+      const validSim = isValidSimulationSchema(payload?.simulation);
+      if (!response.ok || !payload || payload.ok !== true || !validWeights || !validSim) {
+        const msg =
+          payload?.error ||
+          payload?.message ||
+          (!response.ok
+            ? `Could not optimize your mix right now (status ${response.status}). Check that the local Turgalium server supports optimization.`
+            : 'The optimizer returned an incomplete response. Please try again.');
+        throw new Error(msg);
+      }
+
+      state.customWeights = validWeights;
+      state.selectedPortfolioId = 'custom';
+      state.userPinnedPortfolio = true;
+      state.riskProfile = 'custom';
+      state.activePresetId = null;
+      state.data = payload.simulation;
+      state.hasLoadedOnce = true;
+      state.isLoading = false;
+      state.isOptimizing = false;
+      state.errorMessage = null;
+      state.optimizationResult = {
+        headline: payload.headline || 'Found the highest-odds mix for your goal.',
+        explanation:
+          payload.explanation ||
+          'Sliders were updated to the optimized allocation and loaded into the charts below.',
+        computeMs: payload.computeMs,
+        candidatesEvaluated: payload.candidatesEvaluated,
+        optimizedWeights: { ...validWeights },
+        baselineBestPortfolioName: payload.baselineBestPortfolioName || '',
+        baselineCleanWinProbPct: payload.baselineCleanWinProbPct,
+        optimizedCleanWinProbPct: payload.optimizedCleanWinProbPct,
+        deltaCleanWinProbPct: payload.deltaCleanWinProbPct,
+        baselineGoalSuccessProbPct: payload.baselineGoalSuccessProbPct,
+        optimizedGoalSuccessProbPct: payload.optimizedGoalSuccessProbPct,
+        deltaGoalSuccessProbPct: payload.deltaGoalSuccessProbPct,
+        prevSnapshot,
+      };
+
+      syncControlsToDom();
+      syncCustomMixToDom();
+      syncOptimizeBanner();
+      syncStatusUI();
+      renderAllResults();
+
+      if (opts && opts.scrollToResult) {
+        dom.optBanner?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      return payload;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return null;
+      if (mySeq !== requestSeq) return null;
+      state.isLoading = false;
+      state.isOptimizing = false;
+      state.errorMessage =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to reach the portfolio optimizer right now.';
+      syncStatusUI();
+      return null;
+    }
   }
 
   function applyInputPatch(patch) {
@@ -1608,6 +2191,9 @@
       state.selectedPortfolioId = String(patch.portfolioId);
       state.userPinnedPortfolio = true;
     }
+    if (patch.useLiveRates !== undefined) {
+      state.useLiveRates = Boolean(patch.useLiveRates);
+    }
     if (patch.seed !== undefined) {
       state.seed = patch.seed;
     } else {
@@ -1620,10 +2206,13 @@
     state.activePresetId = preset.id;
     state.userPinnedPortfolio = false;
     state.appliedLeverUndo = null;
+    state.optimizationResult = null;
     applyInputPatch(preset.patch);
     syncControlsToDom();
     syncCustomMixToDom();
+    syncLiveRatesUI();
     syncAppliedBanner();
+    syncOptimizeBanner();
     return runSimulation();
   }
 
@@ -1637,13 +2226,184 @@
     dom.histCard?.classList.remove('pmc-hidden');
 
     syncHintsAndPresets();
+    syncLiveRatesUI();
+    renderWalletBenchmark();
     renderHeroSpotlight();
     syncChartSwitcherSelect();
     renderPortfolioDrivenViews();
     renderWinningLevers();
     renderScenarioMatrix();
     renderBestByGoal();
+    if (state.actionPlanPortfolioId && dom.actionPlanBackdrop && !dom.actionPlanBackdrop.classList.contains('pmc-hidden')) {
+      const updatedPort =
+        state.data.portfolios?.find((p) => p.id === state.actionPlanPortfolioId) ||
+        getSelectedPortfolio(state.data);
+      if (updatedPort) {
+        renderActionPlanContent(updatedPort);
+      }
+    }
     requestAnimationFrame(syncControlsScrollCue);
+  }
+
+  // =====================================================================
+  // 0. YOUR CURRENT WALLET VS RECOMMENDED BENCHMARK CARD
+  // =====================================================================
+
+  function renderWalletBenchmark() {
+    const host = dom.walletBenchmarkHost;
+    if (!host) return;
+    clearNode(host);
+
+    if (!state.walletWeights || state.walletBenchmarkDismissed) {
+      host.classList.add('pmc-hidden');
+      return;
+    }
+
+    host.classList.remove('pmc-hidden');
+    const comp = state.data?.currentWalletComparison || null;
+    const rec = state.data?.bestRecommendation || null;
+    const walletWeights = parseValidWalletWeights(comp?.weights) || state.walletWeights;
+    const recName = rec?.portfolioName || 'Recommended Mix';
+
+    const card = el('section', 'pmc-wallet-card');
+    card.id = 'pmcWalletBenchmarkCard';
+    card.setAttribute('aria-label', 'Your current wallet versus recommended portfolio');
+
+    const top = el('div', 'pmc-wallet-top');
+    const titleWrap = el('div', 'pmc-wallet-heading');
+    const badgeRow = el('div', 'pmc-badge-row');
+    badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Your Current Wallet vs Recommended'));
+    if (comp?.vsRecommended && Number.isFinite(Number(comp.vsRecommended.deltaGoalSuccessProbPct))) {
+      const deltaGoal = Number(comp.vsRecommended.deltaGoalSuccessProbPct);
+      const pillClass = deltaGoal > 0.5 ? 'pmc-pill-emerald' : deltaGoal < -0.5 ? 'pmc-pill-amber' : 'pmc-pill-neutral';
+      const pillText =
+        deltaGoal > 0.5
+          ? `Recommended boosts goal odds by +${Number(deltaGoal.toFixed(1))}%`
+          : deltaGoal < -0.5
+          ? `Your wallet leads goal odds by +${Number(Math.abs(deltaGoal).toFixed(1))}%`
+          : 'Similar goal odds to Recommended';
+      badgeRow.appendChild(el('span', `pmc-pill ${pillClass}`, pillText));
+    }
+
+    const headlineText =
+      comp?.vsRecommended?.headline ||
+      `Compare your scanned wallet mix side-by-side with ${recName} for your current goal.`;
+    const headline = el('h2', 'pmc-wallet-headline', headlineText);
+    titleWrap.append(badgeRow, headline);
+
+    const dismissBtn = el('button', 'pmc-wallet-dismiss-btn', 'Hide');
+    dismissBtn.type = 'button';
+    dismissBtn.id = 'pmcDismissWalletBenchmarkBtn';
+    dismissBtn.setAttribute('aria-label', 'Hide current wallet comparison');
+    dismissBtn.addEventListener('click', () => {
+      state.walletBenchmarkDismissed = true;
+      renderWalletBenchmark();
+    });
+    top.append(titleWrap, dismissBtn);
+
+    card.appendChild(top);
+
+    if (comp?.metrics) {
+      const wm = comp.metrics;
+      const recPortfolio =
+        state.data?.portfolios?.find((p) => p.id === rec?.portfolioId) || state.data?.portfolios?.[0];
+      const rm = recPortfolio?.metrics || {};
+
+      const metricsGrid = el('div', 'pmc-wallet-metrics');
+
+      const oddsCell = el('div', 'pmc-wallet-metric');
+      oddsCell.append(
+        el('span', 'pmc-wallet-metric-k', 'Goal Success Odds'),
+        el(
+          'span',
+          'pmc-wallet-metric-v',
+          `${fmtPct(wm.goalSuccessProbPct, 0)} vs ${fmtPct(rec?.goalSuccessProbPct ?? rm.goalSuccessProbPct, 0)}`
+        ),
+        el('span', 'pmc-wallet-metric-sub', 'Your wallet vs Recommended')
+      );
+
+      const medCell = el('div', 'pmc-wallet-metric');
+      medCell.append(
+        el('span', 'pmc-wallet-metric-k', 'Typical Ending Value'),
+        el(
+          'span',
+          'pmc-wallet-metric-v',
+          `${fmtUsdCompact(wm.medianEndUsd)} vs ${fmtUsdCompact(rec?.medianEndUsd ?? rm.medianEndUsd)}`
+        ),
+        el(
+          'span',
+          'pmc-wallet-metric-sub',
+          Number.isFinite(Number(comp.vsRecommended?.deltaMedianEndUsd))
+            ? `${fmtSignedUsd(comp.vsRecommended.deltaMedianEndUsd)} difference`
+            : 'Median simulated outcome'
+        )
+      );
+
+      const dropCell = el('div', 'pmc-wallet-metric');
+      dropCell.append(
+        el('span', 'pmc-wallet-metric-k', 'Typical Max Drop'),
+        el(
+          'span',
+          'pmc-wallet-metric-v',
+          `-${fmtPct(Math.abs(safeNum(wm.expectedMaxDrawdownPct, 0)), 1)} vs -${fmtPct(Math.abs(safeNum(rm.expectedMaxDrawdownPct, 0)), 1)}`
+        ),
+        el('span', 'pmc-wallet-metric-sub', 'Peak-to-trough dip')
+      );
+
+      metricsGrid.append(oddsCell, medCell, dropCell);
+      card.appendChild(metricsGrid);
+    }
+
+    // Scanned wallet stacked bar & sleeve chips
+    const allocWrap = el('div', 'pmc-alloc-wrap');
+    const allocBar = el('div', 'pmc-alloc-bar');
+    const allocChips = el('div', 'pmc-alloc-chips');
+    CUSTOM_BUCKETS.forEach((b) => {
+      const pct = Math.round(clamp(walletWeights[b.key], 0, 100));
+      if (pct <= 0) return;
+      const meta = SLEEVE_META[b.key] || b;
+      const seg = el('div', 'pmc-alloc-seg');
+      seg.style.width = `${pct}%`;
+      seg.style.backgroundColor = meta.color;
+      allocBar.appendChild(seg);
+
+      const chip = el('span', 'pmc-alloc-chip');
+      const dot = el('span', 'pmc-alloc-dot');
+      dot.style.backgroundColor = meta.color;
+      chip.append(dot, el('span', null, `${meta.label} ${pct}%`));
+      allocChips.appendChild(chip);
+    });
+    allocWrap.append(allocBar, allocChips);
+
+    const footer = el('div', 'pmc-wallet-footer');
+    const footNote = el(
+      'span',
+      'pmc-wallet-foot-note',
+      'Want to test tweaks starting from your actual holdings?'
+    );
+    const loadBtn = el('button', 'pmc-wallet-load-btn', 'Load My Wallet Into Custom Mix');
+    loadBtn.type = 'button';
+    loadBtn.id = 'pmcLoadWalletMixBtn';
+    loadBtn.addEventListener('click', () => {
+      state.customWeights = { ...walletWeights };
+      state.selectedPortfolioId = 'custom';
+      state.userPinnedPortfolio = true;
+      state.riskProfile = 'custom';
+      state.activePresetId = null;
+      state.optimizationResult = null;
+      syncCustomMixToDom();
+      syncOptimizeBanner();
+      runSimulation().then(() => {
+        dom.customTotalLabel?.closest?.('.pmc-custom-builder')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+      });
+    });
+    footer.append(footNote, loadBtn);
+
+    card.append(allocWrap, footer);
+    host.appendChild(card);
   }
 
   function renderPortfolioDrivenViews() {
@@ -1806,6 +2566,27 @@
 
     guidance.append(whyBlock, watchBox);
 
+    // Hero Action Footer (1-Click Action Plan + Secondary Auto-Optimize CTA)
+    const heroActions = el('div', 'pmc-hero-actions');
+    const heroPlanBtn = el('button', 'pmc-action-plan-btn');
+    heroPlanBtn.type = 'button';
+    heroPlanBtn.id = 'pmcHeroActionPlanBtn';
+    heroPlanBtn.append(createPlanSvg(), el('span', null, 'See Dollar Action Plan'));
+    heroPlanBtn.addEventListener('click', () => {
+      openActionPlan(recPortfolio, { triggerEl: heroPlanBtn });
+    });
+
+    const heroOptBtn = el('button', 'pmc-hero-optimize-btn');
+    heroOptBtn.type = 'button';
+    heroOptBtn.id = 'pmcHeroOptimizeBtn';
+    heroOptBtn.disabled = state.isLoading;
+    heroOptBtn.append(createSparkleSvg(), el('span', null, 'Auto-Optimize My Mix'));
+    heroOptBtn.addEventListener('click', () => {
+      runOptimizeMix({ scrollToResult: false });
+    });
+
+    heroActions.append(heroPlanBtn, heroOptBtn);
+
     // Optional Expandable "Show Math Details" Drawer
     const details = el('details', 'pmc-math-details');
     details.open = Boolean(state.mathDetailsOpen);
@@ -1826,7 +2607,7 @@
       ['Success Score', `${Math.round(safeNum(rec.successScore ?? m.successScore, 0))} / 100`],
       ['Simulation Paths', `${safeNum(state.data.totalSimulatedPaths, 0).toLocaleString()} total`],
       ['PRNG Seed', String(state.data.seed ?? '—')],
-      ['Data Source', String(state.data.dataSource || 'Calibrated baseline')],
+      ['Data Source', formatDataSourceLabel(state.data.dataSource)],
     ];
     mathRows.forEach(([k, v]) => {
       const item = el('div', 'pmc-math-item');
@@ -1835,7 +2616,7 @@
     });
     details.append(summary, mathGrid);
 
-    card.append(top, metricsWrap, guidance, details);
+    card.append(top, metricsWrap, guidance, heroActions, details);
     host.appendChild(card);
   }
 
@@ -2790,8 +3571,22 @@
       if (isSelected) {
         footer.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Showing in charts'));
       } else {
-        footer.textContent = 'Inspect in charts above';
+        footer.appendChild(el('span', 'pmc-card-inspect-text', 'Inspect in charts above'));
       }
+
+      const planBtn = el('button', 'pmc-card-action-btn', 'See Dollar Action Plan');
+      planBtn.type = 'button';
+      planBtn.dataset.actionPlanId = p.id;
+      planBtn.addEventListener('click', (evt) => {
+        evt.stopPropagation();
+        openActionPlan(p, { triggerEl: planBtn });
+      });
+      planBtn.addEventListener('keydown', (evt) => {
+        if (evt.key === 'Enter' || evt.key === ' ') {
+          evt.stopPropagation();
+        }
+      });
+      footer.appendChild(planBtn);
 
       card.append(head, stats, allocWrap, notes, footer);
       grid.appendChild(card);
@@ -2954,6 +3749,376 @@
   }
 
   // =====================================================================
+  // 8. 1-CLICK DOLLAR ACTION PLAN DRAWER (PORTFOLIO -> EXECUTION BRIDGE)
+  // =====================================================================
+
+  function buildActionPlanDrawerShell() {
+    const backdrop = el('div', 'pmc-drawer-backdrop pmc-hidden');
+    backdrop.id = 'pmcActionPlanBackdrop';
+    backdrop.hidden = true;
+    backdrop.setAttribute('aria-hidden', 'true');
+
+    const panel = el('section', 'pmc-drawer-panel');
+    panel.id = 'pmcActionPlanPanel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-labelledby', 'pmcActionPlanTitle');
+    panel.setAttribute('tabindex', '-1');
+
+    const head = el('div', 'pmc-drawer-head');
+    const headCopy = el('div', 'pmc-drawer-head-copy');
+    const headBadges = el('div', 'pmc-badge-row');
+    headBadges.id = 'pmcActionPlanBadges';
+    const title = el('h2', 'pmc-drawer-title', 'Dollar Action Plan');
+    title.id = 'pmcActionPlanTitle';
+    const sub = el('p', 'pmc-drawer-sub', '');
+    sub.id = 'pmcActionPlanSub';
+    headCopy.append(headBadges, title, sub);
+
+    const closeBtn = el('button', 'pmc-drawer-close-btn');
+    closeBtn.type = 'button';
+    closeBtn.id = 'pmcActionPlanCloseBtn';
+    closeBtn.setAttribute('aria-label', 'Close action plan');
+    closeBtn.append(createCloseSvg(), el('span', null, 'Close'));
+    closeBtn.addEventListener('click', () => {
+      closeActionPlan({ restoreFocus: true });
+    });
+
+    head.append(headCopy, closeBtn);
+
+    const body = el('div', 'pmc-drawer-body');
+    body.id = 'pmcActionPlanBody';
+
+    const foot = el('div', 'pmc-drawer-foot');
+
+    const copyBtn = el('button', 'pmc-drawer-copy-btn');
+    copyBtn.type = 'button';
+    copyBtn.id = 'pmcCopyActionPlanBtn';
+    const copyBtnLabel = el('span', null, 'Copy Action Plan');
+    copyBtn.append(createCopySvg(), copyBtnLabel);
+    copyBtn.addEventListener('click', () => {
+      const targetPort =
+        state.data?.portfolios?.find((p) => p.id === state.actionPlanPortfolioId) ||
+        getSelectedPortfolio(state.data);
+      if (!targetPort) return;
+      const summaryText = buildActionPlanCopyText(targetPort);
+      copyTextToClipboard(summaryText).then(() => {
+        clearTimeout(copyActionPlanTimer);
+        copyBtn.classList.add('is-copied');
+        copyBtnLabel.textContent = 'Copied!';
+        copyActionPlanTimer = setTimeout(() => {
+          copyBtn.classList.remove('is-copied');
+          copyBtnLabel.textContent = 'Copy Action Plan';
+        }, 2400);
+      });
+    });
+
+    const navRow = el('div', 'pmc-drawer-nav-row');
+
+    const yieldBtn = el('button', 'pmc-drawer-primary-btn', 'Open SOL Yield Desk');
+    yieldBtn.type = 'button';
+    yieldBtn.id = 'pmcActionSolYieldBtn';
+    yieldBtn.setAttribute('data-jump-view', 'sol-yield');
+    yieldBtn.setAttribute('data-jump-source', 'portfolio-action-plan');
+    yieldBtn.addEventListener('click', () => {
+      closeActionPlan({ restoreFocus: false });
+      if (typeof window.openApp !== 'function' && typeof window.switchView === 'function') {
+        window.switchView('sol-yield');
+      }
+    });
+
+    const sweepBtn = el('button', 'pmc-drawer-secondary-btn', 'Sweep Assets to Solana');
+    sweepBtn.type = 'button';
+    sweepBtn.id = 'pmcActionScannerBtn';
+    sweepBtn.setAttribute('data-jump-view', 'scanner');
+    sweepBtn.setAttribute('data-jump-source', 'portfolio-action-plan');
+    sweepBtn.addEventListener('click', () => {
+      closeActionPlan({ restoreFocus: false });
+      if (typeof window.openApp !== 'function' && typeof window.switchView === 'function') {
+        window.switchView('scanner');
+      }
+    });
+
+    navRow.append(yieldBtn, sweepBtn);
+    foot.append(copyBtn, navRow);
+
+    panel.append(head, body, foot);
+    backdrop.appendChild(panel);
+
+    backdrop.addEventListener('click', (evt) => {
+      if (evt.target === backdrop) {
+        closeActionPlan({ restoreFocus: true });
+      }
+    });
+
+    if (!drawerKeyListenerBound) {
+      drawerKeyListenerBound = true;
+      document.addEventListener('keydown', (evt) => {
+        if (!dom.actionPlanBackdrop || dom.actionPlanBackdrop.classList.contains('pmc-hidden')) return;
+        if (evt.key === 'Escape') {
+          evt.preventDefault();
+          closeActionPlan({ restoreFocus: true });
+          return;
+        }
+        if (evt.key === 'Tab' && dom.actionPlanPanel) {
+          const focusables = Array.from(
+            dom.actionPlanPanel.querySelectorAll(
+              'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )
+          ).filter((node) => node.offsetParent !== null);
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (evt.shiftKey && document.activeElement === first) {
+            evt.preventDefault();
+            last.focus();
+          } else if (!evt.shiftKey && document.activeElement === last) {
+            evt.preventDefault();
+            first.focus();
+          }
+        }
+      });
+    }
+
+    dom.actionPlanBackdrop = backdrop;
+    dom.actionPlanPanel = panel;
+    dom.actionPlanBadges = headBadges;
+    dom.actionPlanTitle = title;
+    dom.actionPlanSub = sub;
+    dom.actionPlanCloseBtn = closeBtn;
+    dom.actionPlanBody = body;
+    dom.copyActionPlanBtn = copyBtn;
+    dom.copyActionPlanLabel = copyBtnLabel;
+
+    return backdrop;
+  }
+
+  function resolvePortfolioAllocations(portfolio) {
+    if (Array.isArray(portfolio?.allocations) && portfolio.allocations.length > 0) {
+      return portfolio.allocations
+        .filter((a) => safeNum(a.weightPct, 0) > 0)
+        .map((a) => {
+          const meta = SLEEVE_META[a.key] || {};
+          return {
+            key: a.key,
+            label: meta.label || a.label || String(a.key || 'Sleeve'),
+            color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || '#0369a1',
+            weightPct: Math.round(clamp(a.weightPct, 0, 100)),
+            actionNote: meta.actionNote || '',
+          };
+        });
+    }
+    return CUSTOM_BUCKETS.map((b) => ({
+      key: b.key,
+      label: SLEEVE_META[b.key].label,
+      color: SLEEVE_META[b.key].color,
+      weightPct: Math.round(clamp(state.customWeights[b.key], 0, 100)),
+      actionNote: SLEEVE_META[b.key].actionNote,
+    })).filter((a) => a.weightPct > 0);
+  }
+
+  function buildExecutionSteps(portfolio, principalUsd, monthlyUsd, startingSlices) {
+    const sleeveSummary = startingSlices
+      .map((s) => `${fmtUsd(s.dollars)} (${s.weightPct}%) into ${s.label}`)
+      .join(', ');
+    const step1 = `Gather your starting ${fmtUsd(principalUsd)} on Solana as USDC or SOL so every slice is ready in one wallet (use Sweep Assets to Solana below if funds are spread across other chains).`;
+    const step2 =
+      startingSlices.length > 0
+        ? `Deploy your mix in order from calmest to highest growth: ${sleeveSummary}.`
+        : `Split your ${fmtUsd(principalUsd)} across your chosen Solana yield sleeves.`;
+    const step3 =
+      monthlyUsd > 0
+        ? `Automate or schedule your ${fmtUsd(monthlyUsd)} monthly addition using the exact monthly dollar split above, and rebalance once a quarter if any sleeve drifts more than 10%.`
+        : `Review your ${portfolio.name} balances once a quarter and rebalance back to these target percentages if market moves shift your mix by more than 10%.`;
+    return [
+      { title: 'Prepare your starting funds on Solana', body: step1 },
+      { title: 'Fund each sleeve by dollar amount', body: step2 },
+      {
+        title: monthlyUsd > 0 ? 'Keep monthly additions on track' : 'Review & rebalance quarterly',
+        body: step3,
+      },
+    ];
+  }
+
+  function buildActionPlanCopyText(portfolio) {
+    const principalUsd = Math.round(safeNum(state.data?.inputs?.principalUsd, state.principalUsd));
+    const monthlyUsd = Math.round(safeNum(state.data?.inputs?.monthlyContributionUsd, state.monthlyContributionUsd));
+    const horizonLabel = fmtHorizonLabel(state.data?.inputs?.horizonDays ?? state.horizonDays);
+    const targetValue = Math.round(safeNum(state.data?.inputs?.targetValueUsd, getEstimatedTargetValue()));
+    const allocations = resolvePortfolioAllocations(portfolio);
+    const startingSlices = allocateDollarsExact(principalUsd, allocations);
+    const monthlySlices = monthlyUsd > 0 ? allocateDollarsExact(monthlyUsd, allocations) : [];
+    const monthlyByKey = new Map(monthlySlices.map((s) => [s.key, s.dollars]));
+    const steps = buildExecutionSteps(portfolio, principalUsd, monthlyUsd, startingSlices);
+
+    const lines = [
+      `Turgalium Dollar Action Plan — ${portfolio.name}`,
+      `Starting Capital: ${fmtUsd(principalUsd)}${monthlyUsd > 0 ? ` | Monthly Addition: ${fmtUsd(monthlyUsd)}/mo` : ''} | Horizon: ${horizonLabel} | Goal: ${fmtUsd(targetValue)}`,
+      '',
+      'Allocation Breakdown:',
+    ];
+    startingSlices.forEach((s) => {
+      const mo = monthlyByKey.get(s.key) || 0;
+      const moSuffix = monthlyUsd > 0 ? ` (+${fmtUsd(mo)}/mo)` : '';
+      lines.push(`- ${s.label}: ${s.weightPct}% = ${fmtUsd(s.dollars)}${moSuffix}`);
+    });
+    lines.push('', '3-Step Execution Checklist:');
+    steps.forEach((st, idx) => {
+      lines.push(`${idx + 1}. ${st.title}: ${st.body}`);
+    });
+    return lines.join('\n');
+  }
+
+  function renderActionPlanContent(portfolio) {
+    if (!dom.actionPlanBody || !portfolio) return;
+    const principalUsd = Math.round(safeNum(state.data?.inputs?.principalUsd, state.principalUsd));
+    const monthlyUsd = Math.round(safeNum(state.data?.inputs?.monthlyContributionUsd, state.monthlyContributionUsd));
+    const horizonLabel = fmtHorizonLabel(state.data?.inputs?.horizonDays ?? state.horizonDays);
+    const targetValue = Math.round(safeNum(state.data?.inputs?.targetValueUsd, getEstimatedTargetValue()));
+    const allocations = resolvePortfolioAllocations(portfolio);
+    const startingSlices = allocateDollarsExact(principalUsd, allocations);
+    const monthlySlices = monthlyUsd > 0 ? allocateDollarsExact(monthlyUsd, allocations) : [];
+    const monthlyByKey = new Map(monthlySlices.map((s) => [s.key, s.dollars]));
+    const steps = buildExecutionSteps(portfolio, principalUsd, monthlyUsd, startingSlices);
+
+    clearNode(dom.actionPlanBadges);
+    dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Dollar Action Plan'));
+    if (portfolio.riskLevel) {
+      dom.actionPlanBadges.appendChild(
+        el('span', `pmc-pill ${riskPillClass(portfolio.riskLevel)}`, formatRiskLabel(portfolio.riskLevel))
+      );
+    }
+    if (portfolio.isRecommended) {
+      dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Top Pick'));
+    }
+
+    dom.actionPlanTitle.textContent = portfolio.name || 'Portfolio Action Plan';
+    dom.actionPlanSub.textContent =
+      monthlyUsd > 0
+        ? `Starting with ${fmtUsd(principalUsd)} plus ${fmtUsd(monthlyUsd)}/mo over ${horizonLabel} (Target: ${fmtUsd(targetValue)}).`
+        : `Starting with ${fmtUsd(principalUsd)} over ${horizonLabel} (Target: ${fmtUsd(targetValue)}).`;
+
+    clearNode(dom.actionPlanBody);
+
+    // Stacked palette bar
+    const allocSection = el('div', 'pmc-drawer-section');
+    allocSection.appendChild(el('h3', 'pmc-drawer-section-title', 'Exact Dollar Split by Sleeve'));
+    const bar = el('div', 'pmc-alloc-bar is-large');
+    startingSlices.forEach((s) => {
+      const seg = el('div', 'pmc-alloc-seg');
+      seg.style.width = `${s.weightPct}%`;
+      seg.style.backgroundColor = s.color;
+      bar.appendChild(seg);
+    });
+    allocSection.appendChild(bar);
+
+    const list = el('div', 'pmc-drawer-slice-list');
+    startingSlices.forEach((s) => {
+      const row = el('div', 'pmc-drawer-slice-row');
+      const left = el('div', 'pmc-drawer-slice-left');
+      const nameLine = el('div', 'pmc-drawer-slice-name');
+      const dot = el('span', 'pmc-alloc-dot');
+      dot.style.backgroundColor = s.color;
+      nameLine.append(dot, el('span', null, `${s.label} (${s.weightPct}%)`));
+      left.appendChild(nameLine);
+      if (s.actionNote) {
+        left.appendChild(el('div', 'pmc-drawer-slice-note', s.actionNote));
+      }
+
+      const right = el('div', 'pmc-drawer-slice-amounts');
+      right.appendChild(el('span', 'pmc-drawer-slice-usd', fmtUsd(s.dollars)));
+      if (monthlyUsd > 0) {
+        const moAmt = monthlyByKey.get(s.key) || 0;
+        right.appendChild(el('span', 'pmc-drawer-slice-dca', `+ ${fmtUsd(moAmt)}/mo`));
+      }
+
+      row.append(left, right);
+      list.appendChild(row);
+    });
+
+    const totalRow = el('div', 'pmc-drawer-total-row');
+    totalRow.append(
+      el('span', 'pmc-drawer-total-k', 'Total Starting Capital'),
+      el(
+        'span',
+        'pmc-drawer-total-v',
+        monthlyUsd > 0 ? `${fmtUsd(principalUsd)} (+ ${fmtUsd(monthlyUsd)}/mo)` : fmtUsd(principalUsd)
+      )
+    );
+    allocSection.append(list, totalRow);
+
+    // 3 Plain-English Execution Steps
+    const stepsSection = el('div', 'pmc-drawer-section');
+    stepsSection.appendChild(el('h3', 'pmc-drawer-section-title', '3-Step Plain-English Checklist'));
+    const stepsList = el('ol', 'pmc-drawer-steps');
+    steps.forEach((st, idx) => {
+      const li = el('li', 'pmc-drawer-step');
+      const num = el('span', 'pmc-drawer-step-num', String(idx + 1));
+      const copy = el('div', 'pmc-drawer-step-copy');
+      copy.append(
+        el('div', 'pmc-drawer-step-title', st.title),
+        el('p', 'pmc-drawer-step-body', st.body)
+      );
+      li.append(num, copy);
+      stepsList.appendChild(li);
+    });
+    stepsSection.appendChild(stepsList);
+
+    dom.actionPlanBody.append(allocSection, stepsSection);
+  }
+
+  function openActionPlan(portfolioOrId, opts = {}) {
+    if (!mounted) mountShell();
+    if (!dom.actionPlanBackdrop) return false;
+
+    let portfolio = null;
+    if (portfolioOrId && typeof portfolioOrId === 'object') {
+      portfolio = portfolioOrId;
+    } else if (typeof portfolioOrId === 'string' && state.data?.portfolios) {
+      portfolio = state.data.portfolios.find((p) => p.id === portfolioOrId) || null;
+    }
+    if (!portfolio) {
+      portfolio = getSelectedPortfolio(state.data);
+    }
+    if (!portfolio) return false;
+
+    state.actionPlanPortfolioId = portfolio.id;
+    lastFocusedBeforeDrawer = opts?.triggerEl || document.activeElement || null;
+
+    if (dom.copyActionPlanBtn && dom.copyActionPlanLabel) {
+      clearTimeout(copyActionPlanTimer);
+      dom.copyActionPlanBtn.classList.remove('is-copied');
+      dom.copyActionPlanLabel.textContent = 'Copy Action Plan';
+    }
+
+    renderActionPlanContent(portfolio);
+
+    dom.actionPlanBackdrop.hidden = false;
+    dom.actionPlanBackdrop.setAttribute('aria-hidden', 'false');
+    dom.actionPlanBackdrop.classList.remove('pmc-hidden');
+    requestAnimationFrame(() => {
+      dom.actionPlanCloseBtn?.focus();
+    });
+    return true;
+  }
+
+  function closeActionPlan(opts = {}) {
+    if (!dom.actionPlanBackdrop) return;
+    dom.actionPlanBackdrop.classList.add('pmc-hidden');
+    dom.actionPlanBackdrop.hidden = true;
+    dom.actionPlanBackdrop.setAttribute('aria-hidden', 'true');
+    state.actionPlanPortfolioId = null;
+
+    const shouldRestore = opts?.restoreFocus !== false;
+    if (shouldRestore && lastFocusedBeforeDrawer && typeof lastFocusedBeforeDrawer.focus === 'function') {
+      if (document.contains(lastFocusedBeforeDrawer)) {
+        lastFocusedBeforeDrawer.focus();
+      }
+    }
+    lastFocusedBeforeDrawer = null;
+  }
+
+  // =====================================================================
   // RESIZE OBSERVER FOR NATIVE-PIXEL SVG RENDERING
   // =====================================================================
 
@@ -3013,6 +4178,20 @@
     }
   }
 
+  function parseWeightsQueryParam(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    const parts = raw.split(',').map((s) => Number(s.trim()));
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+    const sum = parts.reduce((acc, n) => acc + n, 0);
+    if (sum <= 0) return null;
+    return normalizeWeightsInteger({
+      stable_yield: parts[0],
+      sol_staking: parts[1],
+      jlp_fees: parts[2],
+      sol_loop: parts[3],
+    });
+  }
+
   function consumeBootPortfolioOpts() {
     let merged = {};
     if (
@@ -3027,17 +4206,77 @@
       bootUrlPrincipalConsumed = true;
       try {
         const params = new URLSearchParams(window.location.search || '');
-        const raw = params.get('principal') ?? params.get('principalUsd');
-        if (raw !== null && raw.trim() !== '') {
-          const parsed = Number(raw);
-          if (
-            Number.isFinite(parsed) &&
-            parsed > 0 &&
-            merged.principalUsd === undefined &&
-            merged.principal === undefined
-          ) {
-            merged.principalUsd = Math.round(clamp(parsed, 1000, 500000));
+
+        const parseNumParam = (names) => {
+          for (const key of names) {
+            const raw = params.get(key);
+            if (raw !== null && raw.trim() !== '') {
+              const parsed = Number(raw);
+              if (Number.isFinite(parsed)) return parsed;
+            }
           }
+          return null;
+        };
+
+        const principalNum = parseNumParam(['principal', 'principalUsd']);
+        if (
+          principalNum !== null &&
+          principalNum > 0 &&
+          merged.principalUsd === undefined &&
+          merged.principal === undefined
+        ) {
+          merged.principalUsd = Math.round(clamp(principalNum, 1000, 500000));
+        }
+
+        const monthlyNum = parseNumParam(['monthly', 'monthlyContributionUsd']);
+        if (monthlyNum !== null && monthlyNum >= 0 && merged.monthlyContributionUsd === undefined) {
+          merged.monthlyContributionUsd = Math.round(clamp(monthlyNum, 0, 10000));
+        }
+
+        const horizonNum = parseNumParam(['horizon', 'horizonDays']);
+        if (horizonNum !== null && horizonNum > 0 && merged.horizonDays === undefined) {
+          merged.horizonDays = Math.round(clamp(horizonNum, 30, 1825));
+        }
+
+        const targetNum = parseNumParam(['target', 'targetReturnPct']);
+        if (targetNum !== null && targetNum > 0 && merged.targetReturnPct === undefined) {
+          merged.targetReturnPct = Math.round(clamp(targetNum, 5, 150));
+        }
+
+        const dropNum = parseNumParam(['drop', 'maxDrawdownTolerancePct']);
+        if (dropNum !== null && dropNum > 0 && merged.maxDrawdownTolerancePct === undefined) {
+          merged.maxDrawdownTolerancePct = Math.round(clamp(dropNum, 5, 40));
+        }
+
+        const rawRegime = (params.get('regime') ?? params.get('regimeFocus') ?? '').trim().toLowerCase();
+        if (rawRegime && REGIMES.some((r) => r.id === rawRegime) && merged.regimeFocus === undefined) {
+          merged.regimeFocus = rawRegime;
+        }
+
+        const rawWeights = params.get('weights');
+        const parsedWeights = parseWeightsQueryParam(rawWeights);
+        if (parsedWeights && merged.customWeights === undefined) {
+          merged.customWeights = parsedWeights;
+        }
+
+        const pathsNum = parseNumParam(['paths']);
+        if (pathsNum !== null && pathsNum >= 200 && merged.paths === undefined) {
+          merged.paths = Math.round(clamp(pathsNum, 200, 5000));
+        }
+
+        const rawLive = (params.get('live') ?? params.get('useLiveRates') ?? '').trim().toLowerCase();
+        if ((rawLive === '1' || rawLive === 'true') && merged.useLiveRates === undefined) {
+          merged.useLiveRates = true;
+        }
+
+        const rawPort = (params.get('portfolio') ?? params.get('portfolioId') ?? '').trim().toLowerCase();
+        if (rawPort && VALID_PORTFOLIO_IDS.has(rawPort) && merged.portfolioId === undefined) {
+          merged.portfolioId = rawPort;
+        }
+
+        const rawPreset = (params.get('preset') ?? params.get('presetId') ?? '').trim().toLowerCase();
+        if (rawPreset && PRESETS.some((p) => p.id === rawPreset) && merged.presetId === undefined) {
+          merged.presetId = rawPreset;
         }
       } catch {
         // Ignore malformed query string
@@ -3062,6 +4301,129 @@
     return false;
   }
 
+  function applyHydratedOpts(opts) {
+    if (!opts || typeof opts !== 'object') return false;
+    let changed = false;
+    let planTouched = false;
+
+    const rawPrincipal =
+      opts.principalUsd !== null && opts.principalUsd !== undefined && String(opts.principalUsd).trim() !== ''
+        ? opts.principalUsd
+        : opts.principal !== null && opts.principal !== undefined && String(opts.principal).trim() !== ''
+        ? opts.principal
+        : null;
+    if (applyPrincipalOpt(rawPrincipal)) {
+      changed = true;
+      planTouched = true;
+    }
+
+    if (opts.monthlyContributionUsd !== undefined && Number.isFinite(Number(opts.monthlyContributionUsd))) {
+      const next = Math.round(clamp(opts.monthlyContributionUsd, 0, 10000));
+      if (next !== state.monthlyContributionUsd) {
+        state.monthlyContributionUsd = next;
+        changed = true;
+        planTouched = true;
+      }
+    }
+
+    if (opts.horizonDays !== undefined && Number.isFinite(Number(opts.horizonDays))) {
+      const next = Math.round(clamp(opts.horizonDays, 30, 1825));
+      if (next !== state.horizonDays) {
+        state.horizonDays = next;
+        changed = true;
+        planTouched = true;
+      }
+    }
+
+    if (opts.targetReturnPct !== undefined && Number.isFinite(Number(opts.targetReturnPct))) {
+      const next = Math.round(clamp(opts.targetReturnPct, 5, 150));
+      if (next !== state.targetReturnPct) {
+        state.targetReturnPct = next;
+        changed = true;
+        planTouched = true;
+      }
+    }
+
+    if (opts.maxDrawdownTolerancePct !== undefined && Number.isFinite(Number(opts.maxDrawdownTolerancePct))) {
+      const next = Math.round(clamp(opts.maxDrawdownTolerancePct, 5, 40));
+      if (next !== state.maxDrawdownTolerancePct) {
+        state.maxDrawdownTolerancePct = next;
+        changed = true;
+        planTouched = true;
+      }
+    }
+
+    if (opts.regimeFocus && REGIMES.some((r) => r.id === opts.regimeFocus)) {
+      if (opts.regimeFocus !== state.regimeFocus) {
+        state.regimeFocus = opts.regimeFocus;
+        changed = true;
+        planTouched = true;
+      }
+    }
+
+    if (opts.paths !== undefined && Number.isFinite(Number(opts.paths))) {
+      const next = Math.round(clamp(opts.paths, 200, 5000));
+      if (next !== state.paths) {
+        state.paths = next;
+        changed = true;
+      }
+    }
+
+    if (typeof opts.useLiveRates === 'boolean' && opts.useLiveRates !== state.useLiveRates) {
+      state.useLiveRates = opts.useLiveRates;
+      changed = true;
+    }
+
+    if (opts.customWeights && typeof opts.customWeights === 'object') {
+      const validCustom = parseValidWalletWeights(opts.customWeights);
+      if (validCustom) {
+        const differedFromCurrent = !weightsEqual(validCustom, state.customWeights);
+        state.customWeights = validCustom;
+        if (differedFromCurrent) {
+          changed = true;
+        }
+        if (!opts.portfolioId && !weightsEqual(validCustom, DEFAULT_STATE.customWeights)) {
+          state.selectedPortfolioId = 'custom';
+          state.userPinnedPortfolio = true;
+          state.riskProfile = 'custom';
+          planTouched = true;
+        }
+      }
+    }
+
+    if (opts.portfolioId && VALID_PORTFOLIO_IDS.has(String(opts.portfolioId))) {
+      const pid = String(opts.portfolioId);
+      if (state.selectedPortfolioId !== pid || !state.userPinnedPortfolio) {
+        state.selectedPortfolioId = pid;
+        state.userPinnedPortfolio = true;
+        changed = true;
+      }
+    }
+
+    if (opts.walletWeights === null) {
+      if (state.walletWeights !== null) {
+        state.walletWeights = null;
+        state.walletBenchmarkDismissed = false;
+        changed = true;
+      }
+    } else if (opts.walletWeights !== undefined) {
+      const validWallet = parseValidWalletWeights(opts.walletWeights);
+      if (validWallet) {
+        if (!weightsEqual(validWallet, state.walletWeights) || state.walletBenchmarkDismissed) {
+          state.walletWeights = validWallet;
+          state.walletBenchmarkDismissed = false;
+          changed = true;
+        }
+      }
+    }
+
+    if (planTouched) {
+      state.activePresetId = null;
+      state.seed = null;
+    }
+    return changed;
+  }
+
   function open(opts = {}) {
     if (isOpeningView) return;
     isOpeningView = true;
@@ -3069,19 +4431,11 @@
     try {
       const bootOpts = consumeBootPortfolioOpts();
       const hasOptsObj = Boolean(opts && typeof opts === 'object');
-      const incomingPrincipal =
-        hasOptsObj &&
-        opts.principalUsd !== null &&
-        opts.principalUsd !== undefined &&
-        String(opts.principalUsd).trim() !== ''
-          ? opts.principalUsd
-          : hasOptsObj &&
-            opts.principal !== null &&
-            opts.principal !== undefined &&
-            String(opts.principal).trim() !== ''
-          ? opts.principal
-          : bootOpts.principalUsd ?? bootOpts.principal;
-      const incomingPresetId = (hasOptsObj && opts.presetId) || bootOpts.presetId || null;
+      const mergedOpts = {
+        ...bootOpts,
+        ...(hasOptsObj ? opts : {}),
+      };
+      const incomingPresetId = mergedOpts.presetId || null;
 
       const pane = document.getElementById('view-portfolio');
       const appShell = document.getElementById('appShell');
@@ -3100,7 +4454,7 @@
       const ok = mountShell();
       if (!ok) return;
 
-      const changed = applyPrincipalOpt(incomingPrincipal);
+      const changed = applyHydratedOpts(mergedOpts);
       if (incomingPresetId) {
         applyPreset(incomingPresetId);
         return;
@@ -3108,6 +4462,8 @@
 
       if (changed) {
         syncControlsToDom();
+        syncCustomMixToDom();
+        syncLiveRatesUI();
       }
 
       if ((!state.hasLoadedOnce && !state.isLoading) || changed || (hasOptsObj && opts.force)) {
@@ -3136,7 +4492,7 @@
 
   function bindGlobalNavigation() {
     const bootOpts = consumeBootPortfolioOpts();
-    const bootChanged = applyPrincipalOpt(bootOpts.principalUsd ?? bootOpts.principal);
+    const bootChanged = applyHydratedOpts(bootOpts);
 
     // Handle clicks on portfolio tab, jump CTAs, and site links cleanly
     document.addEventListener('click', (evt) => {
@@ -3170,6 +4526,7 @@
           open();
         } else if (!isActive) {
           wasActive = false;
+          closeActionPlan({ restoreFocus: false });
         }
       });
       observer.observe(pane, { attributes: true, attributeFilter: ['class'] });
@@ -3184,6 +4541,8 @@
       mountShell();
       if (bootChanged) {
         syncControlsToDom();
+        syncCustomMixToDom();
+        syncLiveRatesUI();
       }
     }
   }
@@ -3194,6 +4553,10 @@
     refresh,
     runSimulation,
     applyPreset,
+    optimizeMix: runOptimizeMix,
+    openActionPlan,
+    closeActionPlan,
+    buildShareUrl,
   };
 
   if (document.readyState === 'loading') {
