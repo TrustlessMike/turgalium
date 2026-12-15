@@ -624,26 +624,36 @@ export function computeKinkedBorrowApyPct(
   baseBorrowApyPct: number,
   kinkUtilPct = 90.0,
 ): number {
-  const u = clamp(utilizationPct, 10, 99.5);
-  const clampedBaseU = clamp(baseUtilPct, 20, 99.5);
+  const safeUtil = Number.isFinite(utilizationPct) ? utilizationPct : 80.0;
+  const safeBaseUtil = Number.isFinite(baseUtilPct) ? baseUtilPct : 80.0;
+  const safeBaseBorrow = Number.isFinite(baseBorrowApyPct) ? clamp(baseBorrowApyPct, 0, 1_000_000) : 0;
+  const safeKink = Number.isFinite(kinkUtilPct) ? kinkUtilPct : 90.0;
+
+  const u = clamp(safeUtil, 10, 99.5);
+  const clampedBaseU = clamp(safeBaseUtil, 20, 99.5);
+  const kink = clamp(safeKink, 10, 99.5);
 
   // Anchor accurately whether today's observed baseUtilPct is below OR above the kink:
   // If baseUtilPct > kinkUtilPct, strip out the post-kink surcharge first to recover the calm rate at kink.
   let atKink: number;
-  if (clampedBaseU <= kinkUtilPct) {
-    atKink = (baseBorrowApyPct / clampedBaseU) * kinkUtilPct;
+  if (clampedBaseU <= kink) {
+    atKink = (safeBaseBorrow / clampedBaseU) * kink;
   } else {
-    const excessBase = clampedBaseU - kinkUtilPct;
+    const excessBase = clampedBaseU - kink;
     const basePostKinkSurcharge = excessBase * 3.25 + excessBase * excessBase * 0.12;
-    atKink = Math.max(1.0, baseBorrowApyPct - basePostKinkSurcharge);
+    atKink = Math.max(1.0, safeBaseBorrow - basePostKinkSurcharge);
+  }
+  if (!Number.isFinite(atKink) || atKink < 0) {
+    atKink = 0;
   }
 
-  if (u <= kinkUtilPct) {
-    const slope = atKink / kinkUtilPct;
+  if (u <= kink) {
+    const slope = atKink / kink;
     return Math.max(0.5, slope * u);
   }
-  const excessU = u - kinkUtilPct;
-  return atKink + excessU * 3.25 + excessU * excessU * 0.12;
+  const excessU = u - kink;
+  const postKink = atKink + excessU * 3.25 + excessU * excessU * 0.12;
+  return Number.isFinite(postKink) ? Math.max(0.5, postKink) : 0.5;
 }
 
 async function fetchJsonWithTimeout<T>(url: string, init?: RequestInit, timeoutMs = 6_000): Promise<T> {
@@ -2350,6 +2360,7 @@ export function auditSolLstLoopPosition(params: {
   const execCollatSol = params.lstAmount * params.executableSolPerLst;
   const oracleNetSol = oracleCollatSol - params.solDebtAmount;
   const executableNetSol = execCollatSol - params.solDebtAmount;
+  const isInsolvent = executableNetSol < 0 || (executableNetSol <= 0 && params.solDebtAmount > 0);
   const impliedLeverage = executableNetSol > 0 ? execCollatSol / executableNetSol : 0;
 
   const netSolCarryApyPct =
@@ -2357,11 +2368,16 @@ export function auditSolLstLoopPosition(params: {
       ? impliedLeverage * params.lstStakingApyPct - (impliedLeverage - 1) * params.solBorrowApyPct
       : 0;
   const excessVsUnleveredApyPct = netSolCarryApyPct - params.lstStakingApyPct;
-  const isBleedingSol = netSolCarryApyPct < 0;
-  const isUnderperformingSpot = excessVsUnleveredApyPct < 0;
+  const isBleedingSol = isInsolvent || netSolCarryApyPct < 0;
+  const isUnderperformingSpot = isInsolvent || excessVsUnleveredApyPct < 0;
 
   let verdict: string;
-  if (isBleedingSol) {
+  if (isInsolvent) {
+    verdict =
+      executableNetSol < 0
+        ? `Insolvent / underwater position (${roundTo(executableNetSol, 2)} SOL executable equity): ${params.lstSymbol} executable collateral (${roundTo(execCollatSol, 2)} SOL) does not cover ${roundTo(params.solDebtAmount, 2)} SOL debt — severe negative equity / liquidation risk.`
+        : `Insolvent / zero-equity position (0 SOL executable equity): ${params.lstSymbol} executable collateral (${roundTo(execCollatSol, 2)} SOL) leaves zero net equity against ${roundTo(params.solDebtAmount, 2)} SOL debt — underwater / liquidation risk.`;
+  } else if (isBleedingSol) {
     verdict = `Bleeding SOL (${roundTo(netSolCarryApyPct, 2)}% net SOL APY): SOL borrow (${roundTo(params.solBorrowApyPct, 2)}%) exceeds ${params.lstSymbol} staking yield — unwind to 1x immediately.`;
   } else if (isUnderperformingSpot) {
     verdict = `Underperforming 1x ${params.lstSymbol} by ${roundTo(Math.abs(excessVsUnleveredApyPct), 2)}%/yr — paying leverage risk for less SOL than unlevered staking.`;

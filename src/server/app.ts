@@ -150,6 +150,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const MAX_JSON_BODY_BYTES = 1_048_576; // 1 MiB safety cap for scan/tx payloads
+const MAX_JSON_NESTING_DEPTH = 64; // Reject pathological deeply nested JSON payloads before JSON.parse
 const MAX_EXPORT_JSON_BODY_BYTES = 524_288; // 512 KiB strict cap for Safe batch / tax CSV export payloads
 const MAX_PRIVILEGED_JSON_BODY_BYTES = 65_536; // 64 KiB strict cap for agent/plugin/MCP/job endpoints
 const DEFAULT_SCAN_CACHE_MAX = 40;
@@ -461,6 +462,39 @@ function isPrivilegedCrossOriginProtectedRoute(pathname: string, method = 'GET')
   );
 }
 
+/**
+ * Fast O(n) single-pass JSON nesting depth guard run before `JSON.parse`.
+ * Properly skips `{` / `[` / `}` / `]` inside JSON string literals, including `\"` and `\\` escapes.
+ */
+function assertJsonNestingDepth(raw: string, maxDepth = MAX_JSON_NESTING_DEPTH): void {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw.charCodeAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92 /* '\\' */) {
+        escaped = true;
+      } else if (ch === 34 /* '"' */) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === 34 /* '"' */) {
+      inString = true;
+    } else if (ch === 123 /* '{' */ || ch === 91 /* '[' */) {
+      depth += 1;
+      if (depth > maxDepth) {
+        throw new HttpError(400, 'JSON nesting depth limit exceeded.');
+      }
+    } else if (ch === 125 /* '}' */ || ch === 93 /* ']' */) {
+      if (depth > 0) depth -= 1;
+    }
+  }
+}
+
 async function readJsonBody<T>(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): Promise<T> {
   const method = (req.method ?? 'GET').toUpperCase();
   if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
@@ -488,6 +522,7 @@ async function readJsonBody<T>(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BY
   }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (!raw.trim()) return {} as T;
+  assertJsonNestingDepth(raw);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

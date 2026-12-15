@@ -572,15 +572,34 @@ export function normalizeCustomWeights(
     jlp_fees: 0,
     sol_loop: 0,
   };
-  let sum = 0;
+  let maxVal = 0;
   for (const key of PORTFOLIO_ALLOCATION_KEYS) {
-    const v = Number(raw[key]);
+    if (!Object.hasOwn(raw, key)) continue;
+    const rawVal: unknown = raw[key];
+    const v =
+      typeof rawVal === 'number'
+        ? rawVal
+        : typeof rawVal === 'string' && rawVal.trim() !== ''
+        ? Number(rawVal)
+        : Number.NaN;
     if (Number.isFinite(v) && v > 0) {
       clean[key] = v;
-      sum += v;
+      if (v > maxVal) maxVal = v;
     }
   }
-  if (sum <= 0) {
+  if (maxVal <= 0 || !Number.isFinite(maxVal)) {
+    return { ...DEFAULT_CUSTOM_WEIGHTS };
+  }
+
+  // Scale positive finite weights by maxVal before summing to avoid IEEE-754 overflow (e.g. 1e308 + 1e308 -> Infinity)
+  let sum = 0;
+  for (const key of PORTFOLIO_ALLOCATION_KEYS) {
+    if (clean[key] > 0) {
+      clean[key] /= maxVal;
+      sum += clean[key];
+    }
+  }
+  if (sum <= 0 || !Number.isFinite(sum)) {
     return { ...DEFAULT_CUSTOM_WEIGHTS };
   }
 

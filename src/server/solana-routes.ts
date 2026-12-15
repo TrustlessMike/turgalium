@@ -1825,9 +1825,41 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
 
     const parseFiniteOptional = (raw: unknown): { present: boolean; value?: number; valid: boolean } => {
       if (raw === undefined || raw === null || raw === '') return { present: false, valid: true };
-      const num = typeof raw === 'number' ? raw : Number(raw);
-      if (!Number.isFinite(num)) return { present: true, valid: false };
-      return { present: true, value: num, valid: true };
+      if (typeof raw === 'number') {
+        if (!Number.isFinite(raw)) return { present: true, valid: false };
+        return { present: true, value: raw, valid: true };
+      }
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) return { present: true, valid: false };
+        const num = Number(trimmed);
+        if (!Number.isFinite(num)) return { present: true, valid: false };
+        return { present: true, value: num, valid: true };
+      }
+      return { present: true, valid: false };
+    };
+
+    const parseCustomWeightsObject = (
+      rawObj: Record<string, unknown>
+    ): { ok: true; weights: CustomPortfolioWeights } | { ok: false; error: string } => {
+      const keys = ['stable_yield', 'sol_staking', 'jlp_fees', 'sol_loop'] as const;
+      const weights: CustomPortfolioWeights = {
+        stable_yield: 0,
+        sol_staking: 0,
+        jlp_fees: 0,
+        sol_loop: 0,
+      };
+      for (const key of keys) {
+        if (!Object.hasOwn(rawObj, key)) continue;
+        const parsed = parseFiniteOptional(rawObj[key]);
+        if (!parsed.valid) {
+          return { ok: false, error: `customWeights.${key} must be a finite number.` };
+        }
+        if (parsed.present) {
+          weights[key] = parsed.value!;
+        }
+      }
+      return { ok: true, weights };
     };
 
     if (method === 'GET') {
@@ -1892,33 +1924,41 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       }
 
       const rawWeightsJson = sp.get('customWeights');
-      if (rawWeightsJson && rawWeightsJson.trim()) {
+      if (rawWeightsJson !== null && rawWeightsJson.trim() !== '') {
+        let parsedW: unknown;
         try {
-          const parsedW = JSON.parse(rawWeightsJson) as unknown;
-          if (isPlainRecord(parsedW)) {
-            customWeights = {
-              stable_yield: Number(parsedW.stable_yield),
-              sol_staking: Number(parsedW.sol_staking),
-              jlp_fees: Number(parsedW.jlp_fees),
-              sol_loop: Number(parsedW.sol_loop),
-            };
-          }
+          parsedW = JSON.parse(rawWeightsJson);
         } catch {
           reply(400, { ok: false, error: 'customWeights query parameter must be valid JSON.' });
           return true;
         }
+        if (!isPlainRecord(parsedW)) {
+          reply(400, { ok: false, error: 'customWeights must be an object with sleeve weights.' });
+          return true;
+        }
+        const checkedW = parseCustomWeightsObject(parsedW);
+        if (!checkedW.ok) {
+          reply(400, { ok: false, error: checkedW.error });
+          return true;
+        }
+        customWeights = checkedW.weights;
       } else {
         const wStable = sp.get('stable_yield');
         const wSol = sp.get('sol_staking');
         const wJlp = sp.get('jlp_fees');
         const wLoop = sp.get('sol_loop');
         if (wStable !== null || wSol !== null || wJlp !== null || wLoop !== null) {
-          customWeights = {
-            stable_yield: wStable !== null ? Number(wStable) : 0,
-            sol_staking: wSol !== null ? Number(wSol) : 0,
-            jlp_fees: wJlp !== null ? Number(wJlp) : 0,
-            sol_loop: wLoop !== null ? Number(wLoop) : 0,
-          };
+          const flatObj: Record<string, unknown> = {};
+          if (wStable !== null) flatObj.stable_yield = wStable;
+          if (wSol !== null) flatObj.sol_staking = wSol;
+          if (wJlp !== null) flatObj.jlp_fees = wJlp;
+          if (wLoop !== null) flatObj.sol_loop = wLoop;
+          const checkedFlat = parseCustomWeightsObject(flatObj);
+          if (!checkedFlat.ok) {
+            reply(400, { ok: false, error: checkedFlat.error });
+            return true;
+          }
+          customWeights = checkedFlat.weights;
         }
       }
 
@@ -2011,12 +2051,12 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
           reply(400, { ok: false, error: 'customWeights must be an object with sleeve weights.' });
           return true;
         }
-        customWeights = {
-          stable_yield: Number(rawBody.customWeights.stable_yield),
-          sol_staking: Number(rawBody.customWeights.sol_staking),
-          jlp_fees: Number(rawBody.customWeights.jlp_fees),
-          sol_loop: Number(rawBody.customWeights.sol_loop),
-        };
+        const checkedW = parseCustomWeightsObject(rawBody.customWeights);
+        if (!checkedW.ok) {
+          reply(400, { ok: false, error: checkedW.error });
+          return true;
+        }
+        customWeights = checkedW.weights;
       }
 
       if (rawBody.useLiveRates === true || rawBody.live === true) {
