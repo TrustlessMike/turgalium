@@ -177,17 +177,23 @@
     hasLoadedOnce: false,
     errorMessage: null,
     appliedLeverUndo: null,
+    mathDetailsOpen: false,
     hoveredFanIndex: null,
     hoveredHistIndex: null,
   };
 
   let mounted = false;
   let isOpeningView = false;
+  let bootUrlPrincipalConsumed = false;
   let debounceTimer = null;
   let activeAbortController = null;
+  let inFlightPayloadKey = null;
+  let inFlightPromise = null;
   let requestSeq = 0;
   let resizeObserver = null;
+  let controlsResizeObserver = null;
   let resizeRaf = 0;
+  let openResizeRaf = 0;
   let dom = {};
 
   // =====================================================================
@@ -723,6 +729,25 @@
     return true;
   }
 
+  function syncSliderValue(slider, val, min, defaultStep) {
+    if (!slider) return;
+    const nextStep = defaultStep > 1 && (val - min) % defaultStep !== 0 ? '1' : String(defaultStep);
+    if (slider.step !== nextStep) {
+      slider.step = nextStep;
+    }
+    slider.value = String(val);
+    setSliderProgress(slider);
+  }
+
+  function syncControlsScrollCue() {
+    const panel = dom.controlsPanel;
+    if (!panel) return;
+    const canScrollMore =
+      panel.scrollHeight - panel.clientHeight > 6 &&
+      panel.scrollTop + panel.clientHeight < panel.scrollHeight - 6;
+    panel.classList.toggle('has-scroll-more', canScrollMore);
+  }
+
   function buildNumberSliderControl({
     idPrefix,
     label,
@@ -731,6 +756,7 @@
     min,
     max,
     step,
+    getValue,
     onChange,
   }) {
     const group = el('div', 'pmc-control-group');
@@ -745,7 +771,7 @@
     numInput.id = `${idPrefix}Input`;
     numInput.min = String(min);
     numInput.max = String(max);
-    numInput.step = String(step);
+    numInput.step = '1';
     numInput.inputMode = 'numeric';
     inputBox.appendChild(numInput);
     if (suffix) inputBox.appendChild(el('span', 'pmc-input-affix', suffix));
@@ -763,32 +789,68 @@
     const hint = el('div', 'pmc-control-hint');
     hint.id = `${idPrefix}Hint`;
 
+    const restoreSliderStep = () => {
+      if (slider.step !== String(step)) {
+        slider.step = String(step);
+      }
+    };
+    slider.addEventListener('pointerdown', restoreSliderStep);
+    slider.addEventListener('mousedown', restoreSliderStep);
+    slider.addEventListener('touchstart', restoreSliderStep, { passive: true });
+
     slider.addEventListener('input', () => {
-      const val = clamp(slider.value, min, max);
+      const val = Math.round(clamp(slider.value, min, max));
       numInput.value = String(val);
-      setSliderProgress(slider);
-      onChange(val, false);
+      syncSliderValue(slider, val, min, step);
+      const prev = typeof getValue === 'function' ? getValue() : undefined;
+      if (prev === undefined || val !== prev) {
+        onChange(val, false);
+      }
     });
 
     numInput.addEventListener('input', () => {
-      const parsed = Number(numInput.value);
+      const rawStr = String(numInput.value ?? '').trim();
+      if (rawStr === '') return;
+      const parsed = Number(rawStr);
       if (!Number.isFinite(parsed)) return;
-      const val = clamp(parsed, min, max);
-      slider.value = String(val);
-      setSliderProgress(slider);
-      onChange(val, false);
+      const val = Math.round(clamp(parsed, min, max));
+      syncSliderValue(slider, val, min, step);
+      const prev = typeof getValue === 'function' ? getValue() : undefined;
+      if (prev === undefined || val !== prev) {
+        onChange(val, false);
+      }
+    });
+
+    function commitInput(isCommit) {
+      const rawStr = String(numInput.value ?? '').trim();
+      const val = rawStr === '' ? min : Math.round(clamp(rawStr, min, max));
+      numInput.value = String(val);
+      syncSliderValue(slider, val, min, step);
+      const prev = typeof getValue === 'function' ? getValue() : undefined;
+      if (prev === undefined || val !== prev) {
+        onChange(val, isCommit);
+      }
+    }
+
+    numInput.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter') {
+        evt.preventDefault();
+        commitInput(true);
+      }
     });
 
     numInput.addEventListener('blur', () => {
-      const val = clamp(numInput.value, min, max);
-      numInput.value = String(val);
-      slider.value = String(val);
-      setSliderProgress(slider);
-      onChange(val, true);
+      commitInput(true);
     });
 
+    function setValue(val) {
+      const snapped = Math.round(clamp(val, min, max));
+      numInput.value = String(snapped);
+      syncSliderValue(slider, snapped, min, step);
+    }
+
     group.append(row, slider, hint);
-    return { group, numInput, slider, hint };
+    return { group, numInput, slider, hint, setValue };
   }
 
   function buildControlsPanel() {
@@ -800,6 +862,12 @@
     const resetBtn = el('button', 'pmc-reset-link', 'Reset Defaults');
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', () => {
+      state.customWeights = { ...DEFAULT_STATE.customWeights };
+      state.paths = DEFAULT_STATE.paths;
+      state.riskProfile = DEFAULT_STATE.riskProfile;
+      state.selectedPortfolioId = null;
+      state.userPinnedPortfolio = false;
+      state.seed = null;
       state.appliedLeverUndo = null;
       applyPreset('balanced_growth');
     });
@@ -814,6 +882,7 @@
       min: 1000,
       max: 500000,
       step: 1000,
+      getValue: () => state.principalUsd,
       onChange: (val) => {
         state.principalUsd = Math.round(val);
         state.activePresetId = null;
@@ -832,6 +901,7 @@
       min: 0,
       max: 10000,
       step: 50,
+      getValue: () => state.monthlyContributionUsd,
       onChange: (val) => {
         state.monthlyContributionUsd = Math.round(val);
         state.activePresetId = null;
@@ -877,6 +947,7 @@
       min: 5,
       max: 150,
       step: 1,
+      getValue: () => state.targetReturnPct,
       onChange: (val) => {
         state.targetReturnPct = Math.round(val);
         state.activePresetId = null;
@@ -896,6 +967,7 @@
       min: 5,
       max: 40,
       step: 1,
+      getValue: () => state.maxDrawdownTolerancePct,
       onChange: (val) => {
         state.maxDrawdownTolerancePct = Math.round(val);
         state.activePresetId = null;
@@ -975,6 +1047,9 @@
     });
     panel.appendChild(rerunBtn);
 
+    panel.addEventListener('scroll', syncControlsScrollCue, { passive: true });
+
+    dom.controlsPanel = panel;
     dom.principalCtrl = principalCtrl;
     dom.monthlyCtrl = monthlyCtrl;
     dom.horizonButtons = horizonButtons;
@@ -1245,21 +1320,10 @@
   function syncControlsToDom() {
     if (!dom.principalCtrl) return;
 
-    dom.principalCtrl.numInput.value = String(state.principalUsd);
-    dom.principalCtrl.slider.value = String(state.principalUsd);
-    setSliderProgress(dom.principalCtrl.slider);
-
-    dom.monthlyCtrl.numInput.value = String(state.monthlyContributionUsd);
-    dom.monthlyCtrl.slider.value = String(state.monthlyContributionUsd);
-    setSliderProgress(dom.monthlyCtrl.slider);
-
-    dom.targetCtrl.numInput.value = String(state.targetReturnPct);
-    dom.targetCtrl.slider.value = String(state.targetReturnPct);
-    setSliderProgress(dom.targetCtrl.slider);
-
-    dom.drawdownCtrl.numInput.value = String(state.maxDrawdownTolerancePct);
-    dom.drawdownCtrl.slider.value = String(state.maxDrawdownTolerancePct);
-    setSliderProgress(dom.drawdownCtrl.slider);
+    dom.principalCtrl.setValue(state.principalUsd);
+    dom.monthlyCtrl.setValue(state.monthlyContributionUsd);
+    dom.targetCtrl.setValue(state.targetReturnPct);
+    dom.drawdownCtrl.setValue(state.maxDrawdownTolerancePct);
 
     for (const [days, btn] of Object.entries(dom.horizonButtons)) {
       const active = Number(days) === state.horizonDays;
@@ -1417,65 +1481,94 @@
     }
 
     clearTimeout(debounceTimer);
+    const bodyStr = JSON.stringify(buildRequestPayload());
+
+    if (state.isLoading && activeAbortController && inFlightPayloadKey === bodyStr && inFlightPromise) {
+      return inFlightPromise;
+    }
+
     if (activeAbortController) {
       activeAbortController.abort();
     }
-    activeAbortController = new AbortController();
+    const controller = new AbortController();
+    activeAbortController = controller;
+    inFlightPayloadKey = bodyStr;
     const mySeq = ++requestSeq;
 
     state.isLoading = true;
     state.errorMessage = null;
     syncStatusUI();
 
-    try {
-      const response = await fetch(API_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildRequestPayload()),
-        signal: activeAbortController.signal,
-      });
-
-      let payload = null;
+    const promise = (async () => {
       try {
-        payload = await response.json();
-      } catch {
-        payload = null;
+        const response = await fetch(API_ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr,
+          signal: controller.signal,
+        });
+
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+          payload = null;
+        }
+
+        if (mySeq !== requestSeq) return null;
+
+        const hasValidSchema =
+          payload &&
+          payload.ok === true &&
+          Array.isArray(payload.portfolios) &&
+          payload.portfolios.length > 0 &&
+          payload.bestRecommendation &&
+          typeof payload.bestRecommendation === 'object' &&
+          payload.inputs &&
+          typeof payload.inputs === 'object';
+
+        if (!response.ok || !hasValidSchema) {
+          const msg =
+            payload?.error ||
+            payload?.message ||
+            (!response.ok
+              ? `Server returned status ${response.status}. Check that the local Turgalium server is running.`
+              : 'The simulation server returned an incomplete response. Please try again.');
+          throw new Error(msg);
+        }
+
+        state.data = payload;
+        state.hasLoadedOnce = true;
+        state.isLoading = false;
+        state.errorMessage = null;
+        inFlightPayloadKey = null;
+        inFlightPromise = null;
+
+        if (!state.userPinnedPortfolio || !payload.portfolios.some((p) => p.id === state.selectedPortfolioId)) {
+          state.selectedPortfolioId =
+            payload.bestRecommendation.portfolioId || payload.portfolios[0]?.id || null;
+        }
+
+        syncStatusUI();
+        renderAllResults();
+        return payload;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return null;
+        if (mySeq !== requestSeq) return null;
+        state.isLoading = false;
+        inFlightPayloadKey = null;
+        inFlightPromise = null;
+        state.errorMessage =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach the portfolio simulation endpoint.';
+        syncStatusUI();
+        return null;
       }
+    })();
 
-      if (mySeq !== requestSeq) return null;
-
-      if (!response.ok || !payload || !payload.ok) {
-        const msg =
-          payload?.error ||
-          payload?.message ||
-          `Server returned status ${response.status}. Check that the local Turgalium server is running.`;
-        throw new Error(msg);
-      }
-
-      state.data = payload;
-      state.hasLoadedOnce = true;
-      state.isLoading = false;
-      state.errorMessage = null;
-
-      if (!state.userPinnedPortfolio || !payload.portfolios?.some((p) => p.id === state.selectedPortfolioId)) {
-        state.selectedPortfolioId =
-          payload.bestRecommendation?.portfolioId || payload.portfolios?.[0]?.id || null;
-      }
-
-      syncStatusUI();
-      renderAllResults();
-      return payload;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return null;
-      if (mySeq !== requestSeq) return null;
-      state.isLoading = false;
-      state.errorMessage =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to reach the portfolio simulation endpoint.';
-      syncStatusUI();
-      return null;
-    }
+    inFlightPromise = promise;
+    return promise;
   }
 
   function applyInputPatch(patch) {
@@ -1550,6 +1643,7 @@
     renderWinningLevers();
     renderScenarioMatrix();
     renderBestByGoal();
+    requestAnimationFrame(syncControlsScrollCue);
   }
 
   function renderPortfolioDrivenViews() {
@@ -1577,6 +1671,10 @@
   function renderHeroSpotlight() {
     const host = dom.heroHost;
     if (!host || !state.data?.bestRecommendation) return;
+    const existingDetails = host.querySelector('details.pmc-math-details');
+    if (existingDetails) {
+      state.mathDetailsOpen = Boolean(existingDetails.open);
+    }
     clearNode(host);
 
     const rec = state.data.bestRecommendation;
@@ -1710,6 +1808,10 @@
 
     // Optional Expandable "Show Math Details" Drawer
     const details = el('details', 'pmc-math-details');
+    details.open = Boolean(state.mathDetailsOpen);
+    details.addEventListener('toggle', () => {
+      state.mathDetailsOpen = Boolean(details.open);
+    });
     const summary = el('summary', 'pmc-math-summary', 'Show Math Details');
     const mathGrid = el('div', 'pmc-math-grid');
     const mathRows = [
@@ -2875,6 +2977,15 @@
       });
     });
     resizeObserver.observe(dom.fanSvgStage);
+
+    if (controlsResizeObserver) controlsResizeObserver.disconnect();
+    if (dom.controlsPanel) {
+      controlsResizeObserver = new ResizeObserver(() => {
+        syncControlsScrollCue();
+      });
+      controlsResizeObserver.observe(dom.controlsPanel);
+      requestAnimationFrame(syncControlsScrollCue);
+    }
   }
 
   // =====================================================================
@@ -2902,11 +3013,76 @@
     }
   }
 
+  function consumeBootPortfolioOpts() {
+    let merged = {};
+    if (
+      typeof window !== 'undefined' &&
+      window.__turgaliumPendingPortfolioOpts &&
+      typeof window.__turgaliumPendingPortfolioOpts === 'object'
+    ) {
+      merged = { ...window.__turgaliumPendingPortfolioOpts };
+      delete window.__turgaliumPendingPortfolioOpts;
+    }
+    if (!bootUrlPrincipalConsumed && typeof window !== 'undefined') {
+      bootUrlPrincipalConsumed = true;
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const raw = params.get('principal') ?? params.get('principalUsd');
+        if (raw !== null && raw.trim() !== '') {
+          const parsed = Number(raw);
+          if (
+            Number.isFinite(parsed) &&
+            parsed > 0 &&
+            merged.principalUsd === undefined &&
+            merged.principal === undefined
+          ) {
+            merged.principalUsd = Math.round(clamp(parsed, 1000, 500000));
+          }
+        }
+      } catch {
+        // Ignore malformed query string
+      }
+    }
+    return merged;
+  }
+
+  function applyPrincipalOpt(rawPrincipal) {
+    if (rawPrincipal === null || rawPrincipal === undefined) return false;
+    const str = String(rawPrincipal).trim();
+    if (str === '') return false;
+    const incomingPrincipal = Number(str);
+    if (!Number.isFinite(incomingPrincipal) || incomingPrincipal <= 0) return false;
+    const clamped = Math.round(clamp(incomingPrincipal, 1000, 500000));
+    if (clamped !== state.principalUsd) {
+      state.principalUsd = clamped;
+      state.activePresetId = null;
+      state.seed = null;
+      return true;
+    }
+    return false;
+  }
+
   function open(opts = {}) {
     if (isOpeningView) return;
     isOpeningView = true;
 
     try {
+      const bootOpts = consumeBootPortfolioOpts();
+      const hasOptsObj = Boolean(opts && typeof opts === 'object');
+      const incomingPrincipal =
+        hasOptsObj &&
+        opts.principalUsd !== null &&
+        opts.principalUsd !== undefined &&
+        String(opts.principalUsd).trim() !== ''
+          ? opts.principalUsd
+          : hasOptsObj &&
+            opts.principal !== null &&
+            opts.principal !== undefined &&
+            String(opts.principal).trim() !== ''
+          ? opts.principal
+          : bootOpts.principalUsd ?? bootOpts.principal;
+      const incomingPresetId = (hasOptsObj && opts.presetId) || bootOpts.presetId || null;
+
       const pane = document.getElementById('view-portfolio');
       const appShell = document.getElementById('appShell');
       const needsAppOpen = Boolean(appShell && appShell.classList.contains('hidden'));
@@ -2924,32 +3100,23 @@
       const ok = mountShell();
       if (!ok) return;
 
-      let changed = false;
-      if (opts && typeof opts === 'object') {
-        const incomingPrincipal = Number(opts.principalUsd);
-        if (Number.isFinite(incomingPrincipal) && incomingPrincipal >= 1000) {
-          const rounded = Math.round(clamp(incomingPrincipal, 1000, 500000) / 100) * 100;
-          if (rounded !== state.principalUsd) {
-            state.principalUsd = clamp(rounded, 1000, 500000);
-            state.activePresetId = null;
-            changed = true;
-          }
-        }
-        if (opts.presetId) {
-          applyPreset(opts.presetId);
-          return;
-        }
+      const changed = applyPrincipalOpt(incomingPrincipal);
+      if (incomingPresetId) {
+        applyPreset(incomingPresetId);
+        return;
       }
 
       if (changed) {
         syncControlsToDom();
       }
 
-      if (!state.hasLoadedOnce || changed || opts?.force) {
+      if ((!state.hasLoadedOnce && !state.isLoading) || changed || (hasOptsObj && opts.force)) {
         runSimulation();
-      } else {
+      } else if (state.hasLoadedOnce && !state.isLoading) {
         // Re-measure SVGs cleanly after pane transitions from display:none to display:block
-        requestAnimationFrame(() => {
+        cancelAnimationFrame(openResizeRaf);
+        openResizeRaf = requestAnimationFrame(() => {
+          syncControlsScrollCue();
           const selected = getSelectedPortfolio(state.data);
           if (selected) {
             renderFanChart(selected);
@@ -2968,6 +3135,9 @@
   }
 
   function bindGlobalNavigation() {
+    const bootOpts = consumeBootPortfolioOpts();
+    const bootChanged = applyPrincipalOpt(bootOpts.principalUsd ?? bootOpts.principal);
+
     // Handle clicks on portfolio tab, jump CTAs, and site links cleanly
     document.addEventListener('click', (evt) => {
       const target = evt.target?.closest?.(
@@ -2977,7 +3147,10 @@
 
       // Defer one microtask so app.js's own click handler runs first if registered
       queueMicrotask(() => {
-        open();
+        const paneEl = document.getElementById('view-portfolio');
+        if (!paneEl || !paneEl.classList.contains('active') || (!state.hasLoadedOnce && !state.isLoading)) {
+          open();
+        }
       });
     });
 
@@ -2989,21 +3162,29 @@
     // Observe #view-portfolio becoming active (e.g., via URL ?view=portfolio, #portfolio, or switchView)
     const pane = document.getElementById('view-portfolio');
     if (pane && typeof MutationObserver !== 'undefined') {
+      let wasActive = pane.classList.contains('active');
       const observer = new MutationObserver(() => {
-        if (pane.classList.contains('active')) {
+        const isActive = pane.classList.contains('active');
+        if (isActive && !wasActive) {
+          wasActive = true;
           open();
+        } else if (!isActive) {
+          wasActive = false;
         }
       });
       observer.observe(pane, { attributes: true, attributeFilter: ['class'] });
 
-      if (pane.classList.contains('active')) {
-        open();
+      if (wasActive) {
+        open(bootOpts);
       }
     }
 
     // Mount lightweight shell on idle so DOM controls exist cleanly if inspected
     if (document.getElementById('portfolioMonteCarloRoot')) {
       mountShell();
+      if (bootChanged) {
+        syncControlsToDom();
+      }
     }
   }
 
