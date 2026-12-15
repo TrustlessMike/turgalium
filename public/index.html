@@ -7,6 +7,10 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Turgalium" />
+    <meta
+      name="description"
+      content="Move tokens and DeFi deposits from 30 chains into Solana USDC or SOL with 0% protocol fees, and simulate Solana portfolio outcomes with Monte Carlo projections."
+    />
     <title>Turgalium — Sweep 30 Chains to Solana</title>
     <link rel="icon" type="image/svg+xml" href="/logos/turgalium.svg?v=3" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
@@ -16,19 +20,22 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       id="googleFontsLink"
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
       rel="stylesheet"
       media="print"
     />
     <noscript>
       <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
         rel="stylesheet"
       />
     </noscript>
-    <link rel="stylesheet" href="/styles.css?v=30" />
+    <link rel="stylesheet" href="/styles.css?v=31" />
+    <link rel="stylesheet" href="/preservation.css?v=10" data-turgalium-preservation-css="1" />
+    <link rel="stylesheet" href="/portfolio-monte-carlo.css" />
   </head>
   <body>
+    <a href="#top" class="skip-to-content">Skip to main content</a>
     <!-- =============================================================== -->
     <!-- MODE 1: SINGLE-SCREEN TURGALIUM ENTRY                           -->
     <!-- =============================================================== -->
@@ -42,18 +49,18 @@
 
           <nav class="site-links" aria-label="Primary navigation">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
+            <button type="button" class="link-btn" data-open-app="portfolio">Portfolio Simulator</button>
             <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
-            <button type="button" class="link-btn" data-open-app="ai">AI</button>
+            <button type="button" class="link-btn" data-open-app="ai">AI Assistant</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
             <a
               href="https://github.com/TrustlessMike/turgalium"
               target="_blank"
               rel="noopener noreferrer"
-              class="link-btn"
-              style="display:inline-flex;align-items:center;gap:5px;"
+              class="link-btn link-btn-icon"
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
               GitHub
             </a>
           </nav>
@@ -73,7 +80,7 @@
               home to Solana.
             </h1>
             <p class="hero-sub">
-              Sweep tokens and DeFi deposits from 30 chains into Solana USDC or SOL — 0% protocol fees, open source (MIT).
+              Move tokens and DeFi deposits from 30 networks into Solana USDC or SOL — 0% protocol fees, open source (MIT).
             </p>
 
             <div class="hero-quick-card">
@@ -91,9 +98,10 @@
 
               <div class="hero-cta-row">
                 <button type="button" class="btn-pill-dark" id="heroConnectBtn">Connect Wallet</button>
+                <button type="button" class="btn-outline-dark" data-open-app="portfolio">Portfolio Simulator</button>
                 <button type="button" class="btn-outline-dark" data-open-app="scanner">Open App</button>
                 <button type="button" class="btn-outline-dark hero-ai-btn" id="heroLaunchAiBtn" data-open-app="ai">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 19l1 2 1-2 2-1-2-1-1-2-1 2-2 1 2 1z"/></svg>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 19l1 2 1-2 2-1-2-1-1-2-1 2-2 1 2 1z"/></svg>
                   <span>Launch with AI</span>
                 </button>
               </div>
@@ -101,16 +109,16 @@
 
             <div class="hero-value-list" aria-label="How Turgalium works">
               <div class="hero-value-item">
-                <strong>Unwind DeFi automatically</strong>
-                <span>Pull deposits from lending pools, vaults, and staking without juggling protocol tabs.</span>
+                <strong>Withdraw DeFi automatically</strong>
+                <span>Pull deposits from lending pools, vaults, and staking without opening protocol tabs.</span>
               </div>
               <div class="hero-value-item">
                 <strong>Best route to Solana</strong>
-                <span>Compares live bridges per chain so more of your capital lands as USDC or SOL.</span>
+                <span>Compares live bridges across networks so more of your capital arrives as USDC or SOL.</span>
               </div>
               <div class="hero-value-item">
-                <strong>Skip dust and traps</strong>
-                <span>Checks real fees and liquidity upfront so unprofitable dust and scam tokens stay out.</span>
+                <strong>Skip dust and scam traps</strong>
+                <span>Checks network costs and liquidity upfront so unprofitable balances stay out.</span>
               </div>
             </div>
           </div>
@@ -144,6 +152,7 @@
           </div>
           <div class="footer-right">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
+            <button type="button" class="link-btn" data-open-app="portfolio">Portfolio Simulator</button>
             <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
@@ -176,10 +185,13 @@
             <span class="mode-badge pro-only" id="scanModeBadge">Live RPC</span>
           </div>
 
-          <nav class="app-tabs" role="tablist" aria-label="Migrator views">
+          <nav class="app-tabs" role="tablist" aria-label="Workspace views">
             <button type="button" class="app-tab active" data-view="scanner" role="tab">
               Sweep
               <span class="tab-count" id="tabLegCount">0</span>
+            </button>
+            <button type="button" class="app-tab" data-view="portfolio" role="tab" id="appTabPortfolio">
+              Portfolio Simulator
             </button>
             <button type="button" class="app-tab" data-view="sol-yield" role="tab" id="appTabSolYield">
               SOL Yield
@@ -361,7 +373,7 @@
                 <div class="dust-strategy-banner hidden" id="dustStrategyBanner" aria-live="polite"></div>
 
                 <div class="asset-list-body" id="assetListBody">
-                  <div style="text-align:center; padding:36px 16px; color:var(--ink-2); font-size:13px;">
+                  <div class="empty-state-msg">
                     Connect a wallet or paste an address above to scan balances across chains.
                   </div>
                 </div>
@@ -443,7 +455,7 @@
                     <strong id="summarySelectedText">0 assets (0 chains)</strong>
                   </div>
                   <div class="receipt-row lite-only">
-                    <span>Est. network gas</span>
+                    <span>Estimated network fee</span>
                     <span id="summaryLiteCostText">$0.00</span>
                   </div>
                   <div class="receipt-row pro-only">
@@ -537,7 +549,7 @@
                     <span class="agent-pulse-dot" id="agentPulseDot"></span>
                     <strong>Background Agent</strong>
                   </div>
-                  <div class="inline-logo-row" style="gap:8px;">
+                  <div class="inline-logo-row row-gap-sm">
                     <span class="muted-xs" id="agentProgressMeta">Idle</span>
                     <button type="button" class="text-action hidden" id="agentShareReceiptBtn">Share Receipt</button>
                   </div>
@@ -549,6 +561,20 @@
               </div>
             </aside>
           </div>
+
+          <!-- Portfolio Monte Carlo Simulator Discovery Callout -->
+          <section class="portfolio-promo-banner" aria-label="Portfolio Monte Carlo Simulator">
+            <div class="portfolio-promo-copy">
+              <div class="portfolio-promo-heading-row">
+                <h2>Plan your Solana portfolio before you commit</h2>
+                <span class="portfolio-promo-tag">1,000+ scenarios</span>
+              </div>
+              <p>Compare steady dollar vaults, staked SOL, JLP fee harvesting, or your own custom mix across bull markets, sideways chop, and crash tests.</p>
+            </div>
+            <button type="button" class="btn-pill-dark portfolio-promo-cta" data-jump-view="portfolio" id="scannerJumpPortfolioBtn">
+              Open Portfolio Simulator
+            </button>
+          </section>
 
           <!-- Solana & Wallet Tools (Immediately reachable below bounded workspace) -->
           <section class="card preservation-tools-section" id="preservationToolsSection" aria-label="Solana and Wallet Tools">
@@ -562,7 +588,7 @@
                     <span class="ptools-chip" id="toolsSummaryApprovalsBadge">Approvals</span>
                   </div>
                 </div>
-                <p class="ptools-sub">Reclaim locked SOL rent, put arrived USDC to work on Solana, and remove old token permissions.</p>
+                <p class="ptools-sub">Reclaim SOL locked in empty token accounts, earn principal-safe yield on Solana, and remove old wallet permissions.</p>
               </div>
               <button type="button" class="btn-outline-sm ptools-toggle-btn" id="togglePreservationToolsBtn" aria-expanded="true" aria-controls="preservationToolsGrid">
                 Hide Tools
@@ -684,14 +710,21 @@
         </section>
 
         <!-- ======================================================= -->
+        <!-- VIEW: PORTFOLIO MONTE CARLO SIMULATOR                   -->
+        <!-- ======================================================= -->
+        <section class="view-pane" id="view-portfolio" aria-label="Portfolio Monte Carlo Simulator">
+          <div id="portfolioMonteCarloRoot"></div>
+        </section>
+
+        <!-- ======================================================= -->
         <!-- VIEW 2: BACKGROUND ACTIVITY, FLOW & BURN RECEIPTS       -->
         <!-- ======================================================= -->
         <section class="view-pane" id="view-activity">
           <div class="view-header">
             <div>
               <h1>Activity &amp; Receipts</h1>
-              <p class="lite-only">Live settlement tracking for your sweeps to Solana.</p>
-              <p class="pro-only">Live settlement tracking for multi-chain sweeps, convergence topology, and zero-liquidity burn receipts.</p>
+              <p class="lite-only">Live tracking as your balances move and arrive on Solana.</p>
+              <p class="pro-only">Live settlement tracking for multi-chain transfers, route topology, and zero-liquidity token receipts.</p>
             </div>
             <div class="btn-row">
               <button type="button" class="btn-pill-dark btn-sm" id="openReceiptModalBtn">Share Receipt</button>
@@ -700,9 +733,9 @@
             </div>
           </div>
 
-          <div class="card table-card" style="margin-bottom: 16px;">
+          <div class="card table-card card-mb">
             <div class="card-head">
-              <h2>Sweep Jobs</h2>
+              <h2>Transfer Jobs</h2>
               <span class="muted-xs" id="liveExecStatusMeta">No active jobs yet</span>
             </div>
             <div class="table-scroll">
@@ -718,7 +751,7 @@
                 </thead>
                 <tbody id="liveExecLogBody">
                   <tr>
-                    <td colspan="5" style="text-align:center; padding:26px; color:var(--ink-2);">
+                    <td colspan="5" class="empty-table-cell">
                       Start a sweep from the Sweep tab — Turgalium tracks confirmations, bridge fills, and Solana arrivals here.
                     </td>
                   </tr>
@@ -728,7 +761,7 @@
           </div>
 
           <!-- Multi-Chain Convergence Topology SVG (Pro Mode Only) -->
-          <div class="card flow-card pro-only" style="margin-bottom: 16px;">
+          <div class="card flow-card pro-only card-mb">
             <div class="card-head">
               <h2>Route Topology</h2>
               <span class="muted-xs" id="flowSummaryMeta">Multi-chain to Solana</span>
@@ -776,7 +809,7 @@
                 <span class="agents-locked-badge">Admin Session Required</span>
                 <strong>Self-Hosted AI Control Plane Locked</strong>
               </div>
-              <p class="muted-xs" style="margin:4px 0 0;">
+              <p class="muted-xs card-sub-note">
                 Public deployments protect spending mandates, API token minting, and gas-window watchdogs behind an admin session. Run Turgalium locally (<code class="code-inline">npm run dev</code>) or enter your self-hosted <code class="code-inline">X-Turgalium-Admin-Session</code> token to unlock live controls.
               </p>
             </div>
@@ -828,7 +861,7 @@
                   </div>
                 </div>
                 <div class="agents-list" id="agentApprovalsHost">
-                  <div class="muted-xs" style="padding:10px 0;">No pending approvals yet.</div>
+                  <div class="muted-xs empty-list-note">No pending approvals yet.</div>
                 </div>
               </div>
 
@@ -836,7 +869,7 @@
                 <div class="card-head">
                   <div>
                     <h2>Spending Rules (Mandates)</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Caps and allowed actions enforced before any AI-proposed sweep executes.</p>
+                    <p class="muted-xs card-sub-note">Caps and allowed actions enforced before any AI-proposed sweep executes.</p>
                   </div>
                   <span class="mono muted-xs contract-chip" title="Policy mirrors contracts/TurgaliumAgentVault.sol">TurgaliumAgentVault.sol</span>
                 </div>
@@ -898,14 +931,14 @@
                   </div>
                 </form>
 
-                <div class="agents-list" id="agentMandatesHost" style="margin-top:14px;"></div>
+                <div class="agents-list list-mt" id="agentMandatesHost"></div>
               </div>
 
               <div class="card agents-card preservation-agents-card" id="gasWatchAgentsCard">
                 <div class="card-head">
                   <div>
                     <h2>Gas-Window Watchdog</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Alerts when chain gas drops at or below your target gwei. Never executes without a signed mandate.</p>
+                    <p class="muted-xs card-sub-note">Alerts when chain gas drops at or below your target gwei. Never executes without a signed mandate.</p>
                   </div>
                   <div class="btn-row">
                     <span class="gas-watch-live-badge" id="gasWatchLiveGweiBadge">Live L1: —</span>
@@ -945,7 +978,7 @@
                   <button type="submit" class="btn-pill-dark btn-sm">Watch Gas</button>
                 </form>
                 <div class="gas-watch-list" id="gasWatchListHost">
-                  <div class="muted-xs" style="padding:4px 0;">No gas-window triggers active yet.</div>
+                  <div class="muted-xs empty-list-note">No gas-window triggers active yet.</div>
                 </div>
               </div>
             </div>
@@ -956,10 +989,10 @@
                 <div class="card-head">
                   <div>
                     <h2>API Access Tokens</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Mint a scoped bearer token first — it auto-fills into the setup snippets below.</p>
+                    <p class="muted-xs card-sub-note">Mint a scoped bearer token first — it auto-fills into the setup snippets below.</p>
                   </div>
                 </div>
-                <div class="btn-row" style="margin-bottom:10px;">
+                <div class="btn-row row-mb">
                   <button type="button" class="btn-pill-dark btn-sm" id="issueMcpTokenBtn">Generate Claude Token</button>
                   <button type="button" class="btn-outline-sm" id="issueGptTokenBtn">Generate ChatGPT Token</button>
                 </div>
@@ -978,7 +1011,7 @@
                 <div class="card-head">
                   <div>
                     <h2>Claude (MCP)</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Works with Claude Desktop (stdio) or Claude Code (<code class="code-inline">POST /mcp</code>).</p>
+                    <p class="muted-xs card-sub-note">Works with Claude Desktop (stdio) or Claude Code (<code class="code-inline">POST /mcp</code>).</p>
                   </div>
                   <button type="button" class="btn-outline-sm" id="copyClaudeMcpBtn">Copy JSON</button>
                 </div>
@@ -989,7 +1022,7 @@
                 </div>
                 <pre class="plugin-code-box mono" id="claudeMcpConfigHost">Preparing Claude MCP snippet…</pre>
 
-                <div class="snippet-label-row" style="margin-top:12px;">
+                <div class="snippet-label-row snippet-mt">
                   <span class="mandate-label">Claude Code CLI</span>
                   <button type="button" class="btn-ghost-xs" id="copyClaudeCliBtn">Copy command</button>
                 </div>
@@ -1000,7 +1033,7 @@
                 <div class="card-head">
                   <div>
                     <h2>ChatGPT (Custom GPT)</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Import <code class="code-inline">/openapi.json</code> or <code class="code-inline">/.well-known/ai-plugin.json</code> with a Bearer token.</p>
+                    <p class="muted-xs card-sub-note">Import <code class="code-inline">/openapi.json</code> or <code class="code-inline">/.well-known/ai-plugin.json</code> with a Bearer token.</p>
                   </div>
                   <button type="button" class="btn-outline-sm" id="copyChatgptUrlBtn">Copy OpenAPI URL</button>
                 </div>
@@ -1091,7 +1124,7 @@
                 <div class="card-head">
                   <div>
                     <h2>1. Configure your AI handoff</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Auto-fills from your connected wallet, or paste any public address below.</p>
+                    <p class="muted-xs card-sub-note">Auto-fills from your connected wallet, or paste any public address below.</p>
                   </div>
                 </div>
 
@@ -1148,48 +1181,53 @@
               <div class="card ai-endpoints-card">
                 <div class="card-head">
                   <div>
-                    <h2>2. Direct API &amp; MCP Endpoints</h2>
-                    <p class="muted-xs" style="margin:2px 0 0;">Connect any custom GPT, Claude Desktop, Cursor, or OpenClaw agent directly.</p>
+                    <h2>2. Developer API &amp; MCP setup</h2>
+                    <p class="muted-xs card-sub-note">Optional direct endpoints for Custom GPTs, Claude Desktop, Cursor, or self-hosted rules.</p>
                   </div>
                 </div>
 
                 <div class="ai-endpoints-body">
-                  <div class="ai-endpoint-row">
-                    <div>
-                      <div class="ai-endpoint-label">ChatGPT Actions / OpenAPI 3.1</div>
-                      <code class="ai-endpoint-val mono" id="aiOpenApiUrl">https://turgalium.vercel.app/openapi.json</code>
-                    </div>
-                    <button type="button" class="btn-outline-sm" data-copy-el="aiOpenApiUrl">Copy</button>
-                  </div>
+                  <details class="more-details ai-endpoints-disclosure">
+                    <summary class="more-details-summary">Show direct API, OpenAPI &amp; MCP endpoints</summary>
+                    <div class="more-details-body">
+                      <div class="ai-endpoint-row">
+                        <div>
+                          <div class="ai-endpoint-label">ChatGPT Actions / OpenAPI 3.1</div>
+                          <code class="ai-endpoint-val mono" id="aiOpenApiUrl">https://turgalium.vercel.app/openapi.json</code>
+                        </div>
+                        <button type="button" class="btn-outline-sm" data-copy-el="aiOpenApiUrl">Copy</button>
+                      </div>
 
-                  <div class="ai-endpoint-row">
-                    <div>
-                      <div class="ai-endpoint-label">Streamable HTTP MCP Endpoint</div>
-                      <code class="ai-endpoint-val mono" id="aiMcpUrl">https://turgalium.vercel.app/mcp</code>
-                    </div>
-                    <button type="button" class="btn-outline-sm" data-copy-el="aiMcpUrl">Copy</button>
-                  </div>
+                      <div class="ai-endpoint-row">
+                        <div>
+                          <div class="ai-endpoint-label">Streamable HTTP MCP Endpoint</div>
+                          <code class="ai-endpoint-val mono" id="aiMcpUrl">https://turgalium.vercel.app/mcp</code>
+                        </div>
+                        <button type="button" class="btn-outline-sm" data-copy-el="aiMcpUrl">Copy</button>
+                      </div>
 
-                  <div class="ai-endpoint-row">
-                    <div>
-                      <div class="ai-endpoint-label">Local Stdio MCP (Claude Desktop / Cursor)</div>
-                      <code class="ai-endpoint-val mono" id="aiMcpCli">npx turgalium-mcp</code>
-                    </div>
-                    <button type="button" class="btn-outline-sm" data-copy-el="aiMcpCli">Copy</button>
-                  </div>
+                      <div class="ai-endpoint-row">
+                        <div>
+                          <div class="ai-endpoint-label">Local Stdio MCP (Claude Desktop / Cursor)</div>
+                          <code class="ai-endpoint-val mono" id="aiMcpCli">npx turgalium-mcp</code>
+                        </div>
+                        <button type="button" class="btn-outline-sm" data-copy-el="aiMcpCli">Copy</button>
+                      </div>
 
-                  <div class="ai-endpoint-row">
-                    <div>
-                      <div class="ai-endpoint-label">Non-Custodial Review Link API</div>
-                      <code class="ai-endpoint-val mono" id="aiReviewApiUrl">POST /api/agent/review-link</code>
+                      <div class="ai-endpoint-row">
+                        <div>
+                          <div class="ai-endpoint-label">Non-Custodial Review Link API</div>
+                          <code class="ai-endpoint-val mono" id="aiReviewApiUrl">POST /api/agent/review-link</code>
+                        </div>
+                        <button type="button" class="btn-outline-sm" data-copy-el="aiReviewApiUrl">Copy</button>
+                      </div>
                     </div>
-                    <button type="button" class="btn-outline-sm" data-copy-el="aiReviewApiUrl">Copy</button>
-                  </div>
+                  </details>
 
                   <div class="ai-pro-callout">
                     <div>
-                      <strong>Self-Hosted Autonomous Mandates (Pro)</strong>
-                      <p class="muted-xs" style="margin:3px 0 0;">Running your own Docker/Fly instance? Configure on-chain spending caps, approval queues, and gas-window watchdogs.</p>
+                      <strong>Self-Hosted Spending Rules (Pro)</strong>
+                      <p class="muted-xs card-sub-note">Running your own Docker/Fly instance? Configure on-chain spending caps, approval queues, and gas alerts.</p>
                     </div>
                     <button type="button" class="btn-outline-sm" data-open-app="agents">Open Pro Agents</button>
                   </div>
@@ -1205,7 +1243,7 @@
     <button type="button" class="bg-agent-dock hidden" id="bgAgentDock" aria-label="View active background sweep">
       <span class="agent-pulse-dot"></span>
       <span id="bgAgentDockText">Background Agent · Running</span>
-      <span class="muted-xs" style="color:var(--ice);">View</span>
+      <span class="dock-action-label">View</span>
     </button>
 
     <!-- UNIFIED DUAL-ECOSYSTEM WALLET MODAL (EVM + SOLANA) -->
@@ -1291,5 +1329,6 @@
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
     <script type="module" src="/app.js?v=36"></script>
+    <script src="/portfolio-monte-carlo-ui.js" defer></script>
   </body>
 </html>

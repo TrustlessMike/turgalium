@@ -275,6 +275,21 @@ function el(tag, className, text) {
   return node;
 }
 
+function createMoreDetails(summaryText, bodyChildren = [], { open = false, id = '' } = {}) {
+  const details = document.createElement('details');
+  details.className = 'more-details';
+  if (id) details.id = id;
+  if (open) details.open = true;
+  const summary = el('summary', 'more-details-summary', summaryText);
+  details.appendChild(summary);
+  const body = el('div', 'more-details-body');
+  for (const child of bodyChildren) {
+    if (child) body.appendChild(child);
+  }
+  details.appendChild(body);
+  return details;
+}
+
 function showToast(msg) {
   const host = document.getElementById('toastRegion');
   if (!host) return;
@@ -349,10 +364,10 @@ function updateSectionSummaryBadges() {
   const rentBadge = document.getElementById('toolsSummaryRentBadge');
   if (rentBadge) {
     if (state.rentScan && Number(state.rentScan.reclaimableCount) > 0) {
-      rentBadge.textContent = `${state.rentScan.reclaimableCount} Empty ATAs · ${fmtSol(state.rentScan.reclaimableSol)} SOL`;
+      rentBadge.textContent = `${state.rentScan.reclaimableCount} Empty Accounts · ${fmtSol(state.rentScan.reclaimableSol)} SOL`;
       rentBadge.classList.add('is-active');
     } else {
-      rentBadge.textContent = 'Rent Vacuum';
+      rentBadge.textContent = 'Reclaim Rent';
       rentBadge.classList.remove('is-active');
     }
   }
@@ -382,7 +397,7 @@ function updateSectionSummaryBadges() {
       apprBadge.classList.toggle('is-warn', remaining > 0);
       apprBadge.classList.toggle('is-active', remaining === 0);
     } else {
-      apprBadge.textContent = 'Approval Hygiene';
+      apprBadge.textContent = 'Approvals';
       apprBadge.classList.remove('is-warn', 'is-active');
     }
   }
@@ -417,8 +432,8 @@ async function runSolanaRentScan({ silent = false, forceOwnerAddress = null } = 
   if (!ownerAddress) {
     if (!silent) {
       state.rentError = customRaw
-        ? 'Enter a valid Base58 Solana address to scan empty ATAs.'
-        : 'Connect a Solana wallet or enter a Solana address to scan empty ATAs.';
+        ? 'Enter a valid Solana wallet address to find empty token accounts.'
+        : 'Connect a Solana wallet or enter a Solana address to find empty token accounts.';
       renderRentVacuumCard();
       document.getElementById('rentOwnerInput')?.focus();
     }
@@ -555,14 +570,14 @@ function renderRentVacuumCard() {
   }
   if (scanBtn) {
     scanBtn.disabled = state.rentLoading || state.rentSigning;
-    scanBtn.textContent = state.rentLoading ? 'Scanning…' : 'Scan Empty ATAs';
+    scanBtn.textContent = state.rentLoading ? 'Scanning…' : 'Find Empty Accounts';
   }
 
   const scan = state.rentScan;
   if (badge) {
     badge.textContent = scan
       ? `${Number(scan.reclaimableCount || 0)} empty`
-      : '0.00203928 SOL / ATA';
+      : '~0.002 SOL / account';
   }
 
   const frag = document.createDocumentFragment();
@@ -597,8 +612,8 @@ function renderRentVacuumCard() {
         'p',
         'ptool-empty',
         activeSol
-          ? `Ready to inspect ${shortAddr(activeSol)} for zero-balance SPL & Token-2022 accounts locking 0.00203928 SOL rent each.`
-          : 'Connect Solana or enter a base58 Solana address to find zero-balance SPL token accounts locking free SOL rent.'
+          ? `Ready to inspect ${shortAddr(activeSol)} for empty Solana token accounts holding refundable SOL deposits (~0.002 SOL each).`
+          : 'Connect Solana or enter a Solana wallet address to find empty token accounts holding refundable SOL.'
       )
     );
     host.replaceChildren(frag);
@@ -612,7 +627,7 @@ function renderRentVacuumCard() {
 
   const metrics = el('div', 'ptool-kpi-grid');
   const k1 = el('div', 'ptool-kpi');
-  k1.appendChild(el('span', 'ptool-kpi-label', 'Empty ATAs'));
+  k1.appendChild(el('span', 'ptool-kpi-label', 'Empty Accounts'));
   k1.appendChild(el('strong', 'ptool-kpi-val mono', String(count)));
   metrics.appendChild(k1);
 
@@ -631,13 +646,13 @@ function renderRentVacuumCard() {
     el(
       'div',
       'ptool-meta-line mono',
-      `Scanned ${Number(scan.totalTokenAccountsScanned || 0)} accounts · ${perAtaSol.toFixed(8)} SOL / empty ATA · owner-only destination`
+      `Scanned ${Number(scan.totalTokenAccountsScanned || 0)} accounts · ~${perAtaSol.toFixed(5)} SOL each · sent directly to your wallet`
     )
   );
 
   if (count === 0) {
     frag.appendChild(
-      el('div', 'ptool-alert is-success', 'Clean wallet — 0 empty SPL token accounts locking rent.')
+      el('div', 'ptool-alert is-success', 'Clean wallet — 0 empty token accounts locking SOL rent.')
     );
     host.replaceChildren(frag);
     return;
@@ -648,7 +663,7 @@ function renderRentVacuumCard() {
       el(
         'div',
         'ptool-alert is-info',
-        'Read-only preview — connect Phantom, Backpack, or Solflare to sign the closeAccount batch.'
+        'Read-only preview — connect Phantom, Backpack, or Solflare to reclaim your SOL in one step.'
       )
     );
   }
@@ -1180,14 +1195,14 @@ function renderApprovalRevokerCard() {
 
   if (badge) {
     if (!scan) {
-      badge.textContent = 'Multicall3 Scan';
-      badge.className = 'ptool-badge mono';
+      badge.textContent = 'Check Permissions';
+      badge.className = 'ptool-badge';
     } else if (activeFindings.length === 0) {
       badge.textContent = '0 risky open';
-      badge.className = 'ptool-badge is-emerald mono';
+      badge.className = 'ptool-badge is-emerald';
     } else {
       badge.textContent = `${activeFindings.length} open · ${Number(scan.unlimitedCount || 0)} unlimited`;
-      badge.className = 'ptool-badge is-warn mono';
+      badge.className = 'ptool-badge is-warn';
     }
   }
 
@@ -1227,8 +1242,8 @@ function renderApprovalRevokerCard() {
         'p',
         'ptool-empty',
         targetWallet
-          ? `Ready to check ${shortAddr(targetWallet)} on ${state.selectedApprovalChain} for lingering unlimited DEX & bridge approvals.`
-          : 'Connect or scan an EVM wallet above, pick a chain, and check for stale unlimited ERC-20 allowances.'
+          ? `Ready to check ${shortAddr(targetWallet)} on ${state.selectedApprovalChain} for old unlimited token spending permissions.`
+          : 'Connect or scan an EVM wallet above, pick a chain, and check for old unlimited token permissions.'
       )
     );
     host.replaceChildren(frag);
@@ -1239,7 +1254,7 @@ function renderApprovalRevokerCard() {
     el(
       'div',
       'ptool-meta-line mono',
-      `${scan.chainName || scan.chain} · ${shortAddr(scan.walletAddress)} · checked ${Number(scan.scannedPairs || 0)} pairs`
+      `${scan.chainName || scan.chain} · ${shortAddr(scan.walletAddress)} · checked ${Number(scan.scannedPairs || 0)} permissions`
     )
   );
 
@@ -1248,7 +1263,7 @@ function renderApprovalRevokerCard() {
       el(
         'div',
         'ptool-alert is-success',
-        `No active stale approvals found on ${scan.chainName || scan.chain} across known spenders.`
+        `No open risky permissions found on ${scan.chainName || scan.chain}.`
       )
     );
     host.replaceChildren(frag);
@@ -1260,7 +1275,7 @@ function renderApprovalRevokerCard() {
       el(
         'div',
         'ptool-alert is-info',
-        'Read-only scan — connect your EVM wallet to sign approve(spender, 0) revocations.'
+        'Read-only scan — connect your EVM wallet to sign and remove these token permissions.'
       )
     );
   }
@@ -1486,7 +1501,7 @@ function ensureSplDustCard() {
   // Add summary chip inside .ptools-summary-chips if not present
   const chipsRow = document.querySelector('#preservationToolsSection .ptools-summary-chips');
   if (chipsRow && !document.getElementById('toolsSummaryDustBadge')) {
-    const chip = el('span', 'ptools-chip', 'SPL Dust Sweep');
+    const chip = el('span', 'ptools-chip', 'Small Tokens');
     chip.id = 'toolsSummaryDustBadge';
     chipsRow.appendChild(chip);
   }
@@ -1500,10 +1515,10 @@ function ensureSplDustCard() {
   const iconWrap = el('span', 'ptool-card-icon');
   iconWrap.appendChild(createLucideSvgNode('sparkles', 16));
   titleRow.appendChild(iconWrap);
-  titleRow.appendChild(el('h3', '', 'Sweep Solana SPL Dust'));
+  titleRow.appendChild(el('h3', '', 'Convert Small Solana Tokens'));
   titleWrap.appendChild(titleRow);
   titleWrap.appendChild(
-    el('p', 'ptool-card-sub', 'Convert small SPL tokens into USDC or SOL & reclaim ATA rent')
+    el('p', 'ptool-card-sub', 'Turn small leftover tokens into USDC or SOL and reclaim account rent')
   );
   head.appendChild(titleWrap);
 
@@ -1592,7 +1607,7 @@ async function runSolanaSplDustScan({ silent = false, forceOwnerAddress = null }
   if (!ownerAddress) {
     if (!silent) {
       state.dustError =
-        'Connect a Solana wallet or enter a Solana address to scan sweepable SPL dust.';
+        'Connect a Solana wallet or enter a Solana address to find convertible small tokens.';
       renderSplDustCard();
       document.getElementById('rentOwnerInput')?.focus();
     }
@@ -1856,8 +1871,8 @@ function renderSplDustCard() {
         'p',
         'ptool-empty',
         activeSol
-          ? `Ready to scan ${shortAddr(activeSol)} for SPL dust under $${state.dustMaxUsd}. Automatically protects SOL, USDC, JupSOL, jlUSDC, frozen accounts, and large positions.`
-          : 'Connect Solana or enter a Solana address to convert small SPL dust into USDC or SOL and reclaim 0.00203928 SOL ATA rent per token.'
+          ? `Ready to scan ${shortAddr(activeSol)} for small balances under $${state.dustMaxUsd}. Automatically protects SOL, USDC, JupSOL, jlUSDC, and larger holdings.`
+          : 'Connect Solana or enter a Solana address to convert small leftover tokens into USDC or SOL and reclaim ~0.002 SOL rent per account.'
       )
     );
     host.replaceChildren(frag);
@@ -1872,17 +1887,17 @@ function renderSplDustCard() {
 
   const metrics = el('div', 'ptool-kpi-grid');
   const k1 = el('div', 'ptool-kpi');
-  k1.appendChild(el('span', 'ptool-kpi-label', 'Dust Tokens'));
+  k1.appendChild(el('span', 'ptool-kpi-label', 'Small Tokens'));
   k1.appendChild(el('strong', 'ptool-kpi-val mono', String(activeDust.length)));
   metrics.appendChild(k1);
 
   const k2 = el('div', 'ptool-kpi');
-  k2.appendChild(el('span', 'ptool-kpi-label', 'Est. Dust Value'));
+  k2.appendChild(el('span', 'ptool-kpi-label', 'Est. Token Value'));
   k2.appendChild(el('strong', 'ptool-kpi-val mono', fmtUsd(remainingDustUsd)));
   metrics.appendChild(k2);
 
   const k3 = el('div', 'ptool-kpi');
-  k3.appendChild(el('span', 'ptool-kpi-label', 'ATA Rent Reclaim'));
+  k3.appendChild(el('span', 'ptool-kpi-label', 'Refundable Rent'));
   k3.appendChild(
     el('strong', 'ptool-kpi-val mono is-emerald', `+${fmtSol(remainingRentSol)} SOL`)
   );
@@ -1893,7 +1908,7 @@ function renderSplDustCard() {
     el(
       'div',
       'ptool-meta-line mono',
-      `Scanned ${Number(scan.totalTokenAccountsScanned || 0)} SPL accounts · skips SOL/USDC/JupSOL/jlUSDC & >$${Number(scan.maxDustUsd || state.dustMaxUsd)}`
+      `Scanned ${Number(scan.totalTokenAccountsScanned || 0)} token accounts · skips core holdings & >$${Number(scan.maxDustUsd || state.dustMaxUsd)}`
     )
   );
 
@@ -1902,7 +1917,7 @@ function renderSplDustCard() {
       el(
         'div',
         'ptool-alert is-success',
-        `Clean wallet — 0 sweepable SPL dust tokens under $${Number(scan.maxDustUsd || state.dustMaxUsd)}.`
+        `Clean wallet — 0 convertible small tokens under $${Number(scan.maxDustUsd || state.dustMaxUsd)}.`
       )
     );
     host.replaceChildren(frag);
@@ -1914,7 +1929,7 @@ function renderSplDustCard() {
       el(
         'div',
         'ptool-alert is-info',
-        'Read-only scan — connect Phantom, Backpack, or Solflare to sign Jupiter dust swaps & atomic CloseAccount.'
+        'Read-only scan — connect Phantom, Backpack, or Solflare to convert small tokens and reclaim account rent.'
       )
     );
   }
@@ -2806,12 +2821,12 @@ function buildKaminoSparklineSvg(apyPct, uid) {
 }
 
 function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays, slippageCost }) {
-  const w = 680;
-  const h = 166;
-  const padL = 8;
-  const padR = 66;
-  const padT = 14;
-  const padB = 24;
+  const w = 700;
+  const h = 186;
+  const padL = 12;
+  const padR = 86;
+  const padT = 16;
+  const padB = 30;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
   const steps = 24;
@@ -2854,7 +2869,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
   defs.appendChild(lg);
   svg.appendChild(defs);
 
-  // Horizontal dashed Y gridlines + right-side dollar labels (Kamino Performance chart layout)
+  // Horizontal dashed Y gridlines + right-side dollar labels
   for (let g = 0; g <= 3; g += 1) {
     const val = minVal + (span * g) / 3;
     const y = toY(val);
@@ -2870,10 +2885,10 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
       })
     );
     const lbl = svgNode('text', {
-      x: (padL + plotW + 8).toFixed(1),
-      y: (y + 3.5).toFixed(1),
-      fill: '#71717a',
-      'font-size': '10',
+      x: (padL + plotW + 10).toFixed(1),
+      y: (y + 4.5).toFixed(1),
+      fill: '#52525b',
+      'font-size': '13',
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
     });
     lbl.textContent = fmtSimUsd(val);
@@ -2894,9 +2909,9 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     const anchor = idx === 0 ? 'start' : idx === xTicks.length - 1 ? 'end' : 'middle';
     const txt = svgNode('text', {
       x: x.toFixed(1),
-      y: String(h - 6),
-      fill: '#71717a',
-      'font-size': '10',
+      y: String(h - 7),
+      fill: '#52525b',
+      'font-size': '13',
       'text-anchor': anchor,
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
     });
@@ -2993,6 +3008,12 @@ function renderKaminoEarnHero(allVaults, summary) {
     if (simEl) simEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   });
   actions.appendChild(simBtn);
+
+  const mcBtn = el('button', 'sol-km-hero-ghost', 'Portfolio Simulator');
+  mcBtn.type = 'button';
+  mcBtn.dataset.jumpView = 'portfolio';
+  mcBtn.dataset.jumpSource = 'vaults';
+  actions.appendChild(mcBtn);
   left.appendChild(actions);
   hero.appendChild(left);
 
@@ -3369,8 +3390,8 @@ function renderVaultProfitSimulatorCard(allVaults, activeAddr) {
           matchedProb.horizons.find((h) => Number(h.days) === horizonDays)) ||
         matchedProb;
       const pLabel = el('div', 'sol-psim-section-label');
-      pLabel.appendChild(el('span', 'sol-psim-section-title', 'Probability telemetry'));
-      pLabel.appendChild(el('span', 'sol-psim-section-meta mono', `GARCH + t(5) Monte Carlo · ${horizonLabel}`));
+      pLabel.appendChild(el('span', 'sol-psim-section-title', 'Outcome Odds & Risk Range'));
+      pLabel.appendChild(el('span', 'sol-psim-section-meta mono', `Monte Carlo Simulation · ${horizonLabel}`));
       card.appendChild(pLabel);
       const pStrip = el('div', 'sol-psim-prob-strip');
       pStrip.id = 'solPsimProbStrip';
@@ -3393,25 +3414,30 @@ function renderVaultProfitSimulatorCard(allVaults, activeAddr) {
           k: `Win Prob P(>0) · ${horizonLabel}`,
           v: `${winPct.toFixed(1)}%`,
           cls: winPct >= 90 ? 'is-emerald' : '',
+          tip: 'Estimated probability of ending with positive net profit over this timeframe',
         },
         {
-          k: 'Worst-5% Tail (P05)',
+          k: 'Worst-5% Outcome',
           v: fmtSignedSimUsd(p05Val),
           cls: p05Val >= 0 ? 'is-emerald' : '',
+          tip: 'Bottom 5% stress-case net profit outcome across simulated paths',
         },
         {
-          k: 'Sharpe / DD95',
+          k: 'Risk-Adjusted / Max Drop',
           v: `${sharpeVal.toFixed(2)} · ${dd95Val.toFixed(1)}%`,
           cls: '',
+          tip: 'Sharpe-style efficiency ratio and 95th-percentile peak-to-trough temporary drop',
         },
         {
           k: 'GARCH + t(5) Calibration',
           v: `Brier ${brierStr} · ±${seVal} SE`,
           cls: '',
+          tip: 'Out-of-sample probability calibration score (lower Brier = higher forecast accuracy)',
         },
       ];
       for (const pc of pCells) {
         const cell = el('div', 'sol-psim-prob-cell');
+        if (pc.tip) cell.title = pc.tip;
         cell.appendChild(el('span', 'sol-psim-prob-k', pc.k));
         cell.appendChild(el('strong', `sol-psim-prob-v mono tabular-nums ${pc.cls}`.trim(), pc.v));
         pStrip.appendChild(cell);
@@ -3559,10 +3585,6 @@ function renderVaultProfitSimulatorCard(allVaults, activeAddr) {
   ].filter((r) => r.apy !== null);
 
   if (regimes.length > 0) {
-    const regLabel = el('div', 'sol-psim-section-label');
-    regLabel.appendChild(el('span', 'sol-psim-section-title', 'Regime stress'));
-    regLabel.appendChild(el('span', 'sol-psim-section-meta mono', '1Y · live leg APYs · 0% fee'));
-    card.appendChild(regLabel);
     const regRow = el('div', 'sol-psim-regimes');
     regRow.style.setProperty('--psim-cols', String(regimes.length));
     for (const rg of regimes) {
@@ -3578,7 +3600,12 @@ function renderVaultProfitSimulatorCard(allVaults, activeAddr) {
       );
       regRow.appendChild(pill);
     }
-    card.appendChild(regRow);
+    card.appendChild(
+      createMoreDetails(
+        `Market scenario stress test (${regimes.length} regimes · 1Y at 0% fee)`,
+        [regRow]
+      )
+    );
   }
 
   card.appendChild(
@@ -3660,19 +3687,19 @@ async function requestSolLoopPlan(strategyId, action = 'enter', { isJlp = false 
 }
 
 function fmtLoopRoleLabel(role) {
-  if (role === 'aggressive_carry') return 'Top Carry Loop';
-  if (role === 'balanced_carry') return 'Smart Router';
-  if (role === 'defensive_floor') return 'Zero-Borrow Floor';
-  return 'Condensed Winner';
+  if (role === 'aggressive_carry') return 'Top Yield Loop';
+  if (role === 'balanced_carry') return 'Auto-Switching Router';
+  if (role === 'defensive_floor') return 'Zero-Borrow Safe Floor';
+  return 'Top Strategy';
 }
 
 function fmtLoopLiveMode(lm) {
   if (!lm) return '—';
   if (lm.liveMode === 'lend_native_sol') return `Lend Native SOL (${lm.activeVenue === 'marginfi' ? 'Marginfi' : 'Kamino'})`;
-  if (lm.liveMode === 'spot_1x') return `Spot 1x ${lm.activeLst}`;
-  if (lm.liveMode === 'parked_1x_defensive') return `Parked 1x ${lm.activeLst}`;
-  if (lm.liveMode === 'negative_carry_warning') return `Negative Carry (${lm.liveRecommendedLeverage}x)`;
-  return `Active ${lm.liveRecommendedLeverage}x ${lm.activeLst}`;
+  if (lm.liveMode === 'spot_1x') return `Staked 1x ${lm.activeLst} (No Borrow)`;
+  if (lm.liveMode === 'parked_1x_defensive') return `Safe Mode · 1x ${lm.activeLst}`;
+  if (lm.liveMode === 'negative_carry_warning') return `Borrow Cost Exceeds Yield (${lm.liveRecommendedLeverage}x)`;
+  return `Active ${lm.liveRecommendedLeverage}x ${lm.activeLst} Loop`;
 }
 
 function fmtSignedPct(val, decimals = 2) {
@@ -3702,31 +3729,31 @@ function renderSolLoopCondensedPanel() {
   const head = el('div', 'sol-loop-head');
   const titleWrap = el('div', 'sol-loop-title-wrap');
   const kickerRow = el('div', 'sol-loop-kicker-row');
-  kickerRow.appendChild(el('span', 'sol-psim-kicker', 'SOL-ONLY CARRY & LOOP LAB'));
-  kickerRow.appendChild(el('span', 'sol-loop-tag mono', `${totalTested} TESTED -> ${winnersCount} CONDENSED`));
+  kickerRow.appendChild(el('span', 'sol-psim-kicker', 'SOL YIELD STRATEGIES'));
+  kickerRow.appendChild(el('span', 'sol-loop-tag', `Top ${winnersCount} of ${totalTested} Tested`));
   titleWrap.appendChild(kickerRow);
   titleWrap.appendChild(
     el(
       'div',
       'sol-loop-sub',
-      'True executable SOL profitability after live Kamino/Marginfi borrow curves, kink spikes, and Jupiter round-trip swap slippage.'
+      'Real net SOL yield after live Kamino & Marginfi borrow rates and Jupiter swap costs.'
     )
   );
   head.appendChild(titleWrap);
 
   const actions = el('div', 'sol-loop-actions');
 
-  // Leverage Tier Selector (3x Conservative / 5.5x Balanced / 7.5x Sweet Spot)
+  // Leverage Tier Selector
   const tierGroup = el('div', 'sol-psim-pill-group');
   tierGroup.id = 'solLoopTierSelector';
   const tiers = [
-    { id: '3x', label: '3x' },
-    { id: '5.5x', label: '5.5x' },
-    { id: '7.5x', label: '7.5x Sweet Spot' },
+    { id: '3x', label: '3x Conservative' },
+    { id: '5.5x', label: '5.5x Balanced' },
+    { id: '7.5x', label: '7.5x Recommended' },
   ];
   const activeTier = state.solLoopsLeverageTier || '7.5x';
   for (const t of tiers) {
-    const btn = el('button', `sol-psim-pill mono${activeTier === t.id ? ' is-active' : ''}`, t.label);
+    const btn = el('button', `sol-psim-pill${activeTier === t.id ? ' is-active' : ''}`, t.label);
     btn.type = 'button';
     btn.dataset.loopTier = t.id;
     btn.disabled = state.solLoopsLoading;
@@ -3743,7 +3770,7 @@ function renderSolLoopCondensedPanel() {
   const toggleBtn = el(
     'button',
     `sol-psim-pill${state.solLoopsShowAll ? ' is-active' : ''}`,
-    state.solLoopsShowAll ? `Hide Pruned (${prunedCount})` : `Audit All ${totalTested} (${prunedCount} Pruned)`
+    state.solLoopsShowAll ? `Top ${winnersCount} Only` : `Compare All ${totalTested}`
   );
   toggleBtn.type = 'button';
   toggleBtn.id = 'solLoopToggleAllBtn';
@@ -3753,7 +3780,7 @@ function renderSolLoopCondensedPanel() {
   });
   actions.appendChild(toggleBtn);
 
-  const refreshBtn = el('button', 'sol-psim-pill', state.solLoopsLoading ? 'Refreshing...' : 'Refresh Live');
+  const refreshBtn = el('button', 'sol-psim-pill', state.solLoopsLoading ? 'Refreshing...' : 'Refresh Rates');
   refreshBtn.type = 'button';
   refreshBtn.disabled = state.solLoopsLoading;
   refreshBtn.addEventListener('click', () => {
@@ -3765,7 +3792,7 @@ function renderSolLoopCondensedPanel() {
 
   if (state.solLoopsLoading && !state.solLoopsData) {
     sec.appendChild(
-      el('div', 'sol-mon-empty', 'Stress-testing 10 SOL loop & spot strategies across live Marginfi, Kamino & Jupiter quotes...')
+      el('div', 'sol-mon-empty', 'Comparing live SOL staking & lending strategies across Kamino, Marginfi, and Jupiter...')
     );
     return sec;
   }
@@ -3777,100 +3804,14 @@ function renderSolLoopCondensedPanel() {
 
   if (!data || !Array.isArray(data.condensedWinners)) return sec;
 
-  // Live Borrow Venue Comparison Strip (Kamino vs Marginfi)
-  const bv = data.market?.borrowVenues;
-  if (bv?.kamino && bv?.marginfi) {
-    const venueStrip = el('div', 'sol-loop-venue-strip');
-    const venues = [bv.kamino, bv.marginfi];
-    for (const v of venues) {
-      const item = el('div', 'sol-loop-venue-item');
-      item.appendChild(el('span', 'sol-loop-venue-name', v.label));
-      item.appendChild(
-        el(
-          'span',
-          'sol-loop-venue-metrics mono tabular-nums',
-          `${Number(v.borrowApyPct).toFixed(2)}% SOL borrow · ${Number(v.utilizationPct).toFixed(1)}% util (${Number(v.headroomToKinkPct).toFixed(1)}% to kink)`
-        )
-      );
-      venueStrip.appendChild(item);
-    }
-    const edgeBps = Math.round((Number(bv.marginfi.borrowApyPct) - Number(bv.kamino.borrowApyPct)) * 100);
-    if (Number.isFinite(edgeBps) && Math.abs(edgeBps) > 0) {
-      const cheaper = edgeBps > 0 ? 'Kamino' : 'Marginfi';
-      const edgeItem = el('div', 'sol-loop-venue-item is-edge');
-      edgeItem.appendChild(el('span', 'sol-loop-venue-name', 'Live Borrow Edge'));
-      edgeItem.appendChild(
-        el('span', 'sol-loop-venue-metrics mono tabular-nums', `${cheaper} cheaper by ${Math.abs(edgeBps)} bps`)
-      );
-      venueStrip.appendChild(edgeItem);
-    }
-    sec.appendChild(venueStrip);
-  }
-
-  // Real 622-Day On-Chain Historical Backtest Proof Bar (DeFiLlama daily yields, zero look-ahead)
   const bt = state.solLoopsBacktestData;
-  if (bt && Array.isArray(bt.condensedWinners) && bt.condensedWinners.length > 0) {
-    const btStrip = el('div', 'sol-loop-hist-strip');
-    btStrip.id = 'solLoopHistProofStrip';
-    const btHead = el('div', 'sol-loop-hist-head');
-    btHead.appendChild(
-      el('span', 'sol-loop-hist-kicker mono', `REAL ${bt.totalDays}D ON-CHAIN BACKTEST (${bt.startDate} -> ${bt.endDate})`)
-    );
-    const staticCtrl = (bt.allStrategies || []).find((s) => s.id === 'static-kamino-jupsol-6x');
-    if (staticCtrl) {
-      btHead.appendChild(
-        el(
-          'span',
-          'sol-loop-hist-ctrl mono tabular-nums',
-          `Control Static 6x: ${fmtSignedPct(staticCtrl.last365d?.cagrPct, 2)} (1Y) · ${Number(staticCtrl.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% DD`
-        )
-      );
-    }
-    btStrip.appendChild(btHead);
 
-    const btItems = el('div', 'sol-loop-hist-grid');
-    for (const hw of bt.condensedWinners) {
-      const cell = el('div', 'sol-loop-hist-cell');
-      cell.appendChild(el('span', 'sol-loop-hist-name', hw.shortLabel));
-      const extraNative = hw.alphaVsLegacy?.extraSolPer100VsNativeValidator;
-      const usdAlpha = hw.usdMetrics?.usdAlphaVsSpotSolPct;
-      cell.appendChild(
-        el(
-          'span',
-          'sol-loop-hist-val mono tabular-nums',
-          `${fmtSignedPct(hw.fullHistory?.cagrPct, 2)} CAGR · ${Number(hw.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% DD` +
-            (Number.isFinite(extraNative) ? ` · +${Number(extraNative).toFixed(1)} SOL vs Legacy` : '') +
-            (Number.isFinite(usdAlpha) ? ` · ${fmtSignedPct(usdAlpha, 1)} USD vs Spot` : '')
-        )
-      );
-      btItems.appendChild(cell);
-    }
-    btStrip.appendChild(btItems);
-
-    if (bt.marketBenchmark && Array.isArray(bt.legacyBenchmarks)) {
-      const legNative = bt.legacyBenchmarks.find((b) => b.id === 'legacy-native-validator');
-      const legCex = bt.legacyBenchmarks.find((b) => b.id === 'legacy-exchange-staking');
-      const mb = bt.marketBenchmark;
-      const legLine = el(
-        'div',
-        'sol-loop-hist-val mono tabular-nums',
-        `Benchmarks (${bt.totalDays}d): SOL Market ${fmtSignedPct(mb.solSpotReturnPct, 1)} ($${mb.solStartUsd} -> $${mb.solEndUsd})` +
-          (legCex ? ` · Coinbase 35% Stake ${fmtSignedPct(legCex.fullHistory?.cagrPct, 2)} SOL` : '') +
-          (legNative ? ` · Legacy Native 5% Stake ${fmtSignedPct(legNative.fullHistory?.cagrPct, 2)} SOL` : '') +
-          (Number.isFinite(mb.btcReturnPct) ? ` · BTC ${fmtSignedPct(mb.btcReturnPct, 1)}` : '')
-      );
-      legLine.style.marginTop = '8px';
-      btStrip.appendChild(legLine);
-    }
-    sec.appendChild(btStrip);
-  }
-
-  // Pure 100% SOL-Denominated Bull vs Bear Yield Scorecard + Live Mode Signal
+  // 1. Lead with ONE clear Plain-English Recommendation Card (Live Mode Signal)
   const sy = bt && bt.solYieldScorecard ? bt.solYieldScorecard : null;
   if (sy && sy.liveSignal && sy.strategy) {
     const sig = sy.liveSignal;
     const isActiveBoost = sig.mode === 'LOOP_7_5X';
-    const modeLabel = isActiveBoost ? 'LIVE · 7.5x jupSOL LOOP' : 'LIVE · 1x jupSOL SPOT (DEFENSIVE)';
+    const modeLabel = isActiveBoost ? 'Active: 7.5x Staked SOL Loop' : 'Safe Mode: 1x Staked SOL';
 
     const syCard = el('div', 'sol-aw-card');
     syCard.id = 'solYieldScorecardCard';
@@ -3878,13 +3819,13 @@ function renderSolLoopCondensedPanel() {
     const syHead = el('div', 'sol-aw-head');
     const syTitleWrap = el('div', 'sol-aw-title-wrap');
     syTitleWrap.appendChild(
-      el('span', 'sol-aw-kicker mono', `100% SOL-DENOMINATED YIELD · LIVE MODE SIGNAL (${sig.asOfDate || '—'})`)
+      el('span', 'sol-aw-kicker', `CURRENT SOL STRATEGY SIGNAL · AS OF ${sig.asOfDate || 'TODAY'}`)
     );
-    syTitleWrap.appendChild(el('h4', 'sol-aw-title', sy.strategyName || 'tgSOL-jupSOL 7.5x EMA (100% SOL Yield)'));
+    syTitleWrap.appendChild(el('h4', 'sol-aw-title', 'Automated SOL Yield Strategy (100% SOL)'));
     syHead.appendChild(syTitleWrap);
 
     syHead.appendChild(
-      el('span', `sol-aw-regime-pill mono ${isActiveBoost ? 'is-bull' : 'is-bear'}`, modeLabel)
+      el('span', `sol-aw-regime-pill ${isActiveBoost ? 'is-bull' : 'is-bear'}`, modeLabel)
     );
     syCard.appendChild(syHead);
 
@@ -3894,61 +3835,58 @@ function renderSolLoopCondensedPanel() {
     const fmtDays = (v) => (isNum(v) ? `${Math.round(Number(v))}d` : '—');
     const fmtSol2 = (v) => (isNum(v) ? `${Number(v).toFixed(2)} SOL` : '—');
 
-    const sigMetrics = el(
-      'div',
-      'sol-aw-sig-metrics mono tabular-nums',
-      `jupSOL ${fmtPct2(sig.jupSolApyPct)} · Kamino Borrow ${fmtPct2(sig.kaminoBorrowApyPct)} · 3d-EMA Spread ${fmtSignedPct(sig.emaSpreadPct, 2)} (Spot ${fmtSignedPct(sig.spotSpreadPct, 2)}) · ${fmtDays(sig.daysInCurrentMode)} in mode` +
-        (sig.lastFlipDate ? ` · Last flip ${sig.lastFlipDate}` : '')
-    );
-    syCard.appendChild(sigMetrics);
     if (sig.recommendedAction) {
       syCard.appendChild(el('p', 'sol-aw-action', sig.recommendedAction));
     }
 
-    // 4 Pure SOL-Yield Hurdles
+    const sigMetrics = el(
+      'div',
+      'sol-aw-sig-metrics tabular-nums',
+      `Staking Yield (jupSOL): ${fmtPct2(sig.jupSolApyPct)}  ·  Borrow Cost (Kamino): ${fmtPct2(sig.kaminoBorrowApyPct)}  ·  Net Spread: ${fmtSignedPct(sig.spotSpreadPct ?? sig.emaSpreadPct, 2)}` +
+        (isNum(sig.daysInCurrentMode) ? `  ·  ${fmtDays(sig.daysInCurrentMode)} in current mode` : '')
+    );
+    syCard.appendChild(sigMetrics);
+
+    // Group dense Bull vs Bear Scorecard, 4 Hurdles & 8-Row Benchmark Table inside collapsible disclosure
+    const scorecardChildren = [];
+    const passedCount = isNum(sy.gatesPassedCount) ? Math.round(Number(sy.gatesPassedCount)) : 0;
+    const totalCount = isNum(sy.gatesTotalCount)
+      ? Math.round(Number(sy.gatesTotalCount))
+      : Array.isArray(sy.gates)
+      ? sy.gates.length
+      : 0;
+
     if (Array.isArray(sy.gates) && sy.gates.length > 0) {
-      const gateHead = el('div', 'sol-aw-gates-head');
-      const passedCount = isNum(sy.gatesPassedCount) ? Math.round(Number(sy.gatesPassedCount)) : 0;
-      const totalCount = isNum(sy.gatesTotalCount) ? Math.round(Number(sy.gatesTotalCount)) : sy.gates.length;
-      gateHead.appendChild(
-        el(
-          'span',
-          'sol-aw-gates-kicker mono',
-          `SOL-YIELD BENCHMARK SCORECARD · ${passedCount}/${totalCount} HURDLES PASSED`
-        )
-      );
       if (sy.cycleSplit) {
         const cs = sy.cycleSplit;
         const cycleText =
           cs.splitMode === 'sol_price_cycle'
-            ? `Bull ${fmtDays(cs.bullDays)} (${fmtSignedPct(cs.bullSolPriceChangePct, 1)}, jupSOL ${fmtPct2(cs.bullAvgJupSolApyPct)} vs Borrow ${fmtPct2(cs.bullAvgKaminoBorrowPct)}) -> Peak ${fmtUsd2(cs.peakSolUsd)} (${cs.splitDate || '—'}) -> Bear ${fmtDays(cs.bearDays)} (${fmtSignedPct(cs.bearSolPriceChangePct, 1)}, jupSOL ${fmtPct2(cs.bearAvgJupSolApyPct)} vs Borrow ${fmtPct2(cs.bearAvgKaminoBorrowPct)})`
-            : `W1 ${fmtDays(cs.bullDays)} (jupSOL ${fmtPct2(cs.bullAvgJupSolApyPct)} vs Borrow ${fmtPct2(cs.bullAvgKaminoBorrowPct)}) -> Split ${cs.splitDate || '—'} -> W2 ${fmtDays(cs.bearDays)} (jupSOL ${fmtPct2(cs.bearAvgJupSolApyPct)} vs Borrow ${fmtPct2(cs.bearAvgKaminoBorrowPct)})`;
-        gateHead.appendChild(el('span', 'sol-aw-cycle-meta mono tabular-nums', cycleText));
+            ? `Bull ${fmtDays(cs.bullDays)} (${fmtSignedPct(cs.bullSolPriceChangePct, 1)}) → Peak ${fmtUsd2(cs.peakSolUsd)} (${cs.splitDate || '—'}) → Bear ${fmtDays(cs.bearDays)} (${fmtSignedPct(cs.bearSolPriceChangePct, 1)})`
+            : `Period 1 (${fmtDays(cs.bullDays)}) → Split ${cs.splitDate || '—'} → Period 2 (${fmtDays(cs.bearDays)})`;
+        scorecardChildren.push(el('div', 'sol-aw-cycle-meta tabular-nums', cycleText));
       }
-      syCard.appendChild(gateHead);
 
       const gatesGrid = el('div', 'sol-aw-gates-grid');
       for (const g of sy.gates) {
         const gEl = el('div', `sol-aw-gate-item ${g.passed ? 'is-pass' : 'is-fail'}`);
         const gTop = el('div', 'sol-aw-gate-top');
-        gTop.appendChild(el('span', `sol-aw-gate-badge mono ${g.passed ? 'is-pass' : 'is-fail'}`, g.passed ? 'PASS' : 'FAIL'));
+        gTop.appendChild(el('span', `sol-aw-gate-badge ${g.passed ? 'is-pass' : 'is-fail'}`, g.passed ? 'Pass' : 'Fail'));
         gTop.appendChild(el('span', 'sol-aw-gate-label', g.label));
         gEl.appendChild(gTop);
-        gEl.appendChild(el('div', 'sol-aw-gate-summary mono tabular-nums', g.summary));
+        gEl.appendChild(el('div', 'sol-aw-gate-summary tabular-nums', g.summary));
         gatesGrid.appendChild(gEl);
       }
-      syCard.appendChild(gatesGrid);
+      scorecardChildren.push(gatesGrid);
     }
 
-    // 8-Row Pure SOL-Denominated Bull vs Bear Table
     const rows = Array.isArray(sy.rows) ? sy.rows : [sy.strategy];
     const tblWrap = el('div', 'sol-loop-table-wrap sol-aw-table-wrap');
     const tbl = el('table', 'sol-loop-table sol-aw-table');
     const thead = el('thead');
     const hRow = el('tr');
-    const leg1Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'W1 SOL APY' : 'Bull SOL APY';
-    const leg2Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'W2 SOL APY' : 'Bear SOL APY';
-    for (const h of ['SOL Strategy / Benchmark', leg1Col, leg2Col, 'Full SOL CAGR', 'End SOL / 100', 'vs Legacy 5%', 'Max SOL DD', '3× Stress']) {
+    const leg1Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'Period 1 APY' : 'Bull Market APY';
+    const leg2Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'Period 2 APY' : 'Bear Market APY';
+    for (const h of ['Strategy / Benchmark', leg1Col, leg2Col, 'Full-Period APY', 'End SOL / 100', 'vs Standard Staking', 'Worst Drop', '3x Stress Test']) {
       hRow.appendChild(el('th', '', h));
     }
     thead.appendChild(hRow);
@@ -3960,7 +3898,7 @@ function renderSolLoopCondensedPanel() {
       const nameTd = el('td');
       nameTd.appendChild(el('div', 'sol-loop-tbl-name', row.label));
       if (isNum(row.flips) && Number(row.flips) > 0) {
-        nameTd.appendChild(el('div', 'sol-loop-tbl-sub mono', `${Math.round(Number(row.flips))} flips`));
+        nameTd.appendChild(el('div', 'sol-loop-tbl-sub', `${Math.round(Number(row.flips))} mode switches`));
       }
       tr.appendChild(nameTd);
 
@@ -4013,28 +3951,46 @@ function renderSolLoopCondensedPanel() {
     }
     tbl.appendChild(tbody);
     tblWrap.appendChild(tbl);
-    syCard.appendChild(tblWrap);
+    scorecardChildren.push(tblWrap);
+
+    syCard.appendChild(
+      createMoreDetails(
+        `Bull vs. Bear scorecard & full comparison (${passedCount}/${totalCount} safety checks passed)`,
+        scorecardChildren,
+        { id: 'solYieldScorecardDetails' }
+      )
+    );
     sec.appendChild(syCard);
   }
 
-  // Condensed Top 3 Risk-Adjusted Winner Cards
-  const grid = el('div', 'sol-loop-winners-grid');
+  // 2. Top Risk-Adjusted Strategy Cards (balanced grid — never orphaned at 1/3 width!)
+  const winCount = data.condensedWinners.length;
+  const grid = el(
+    'div',
+    `sol-loop-winners-grid${winCount === 1 ? ' is-single' : winCount === 2 ? ' is-pair' : ''}`
+  );
   grid.id = 'solLoopWinnersGrid';
+  grid.dataset.cardCount = String(winCount);
+  if (winCount === 1) {
+    grid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+  } else if (winCount === 2) {
+    grid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(300px, 1fr))';
+  }
   for (const w of data.condensedWinners) {
     const card = el('article', 'sol-loop-card');
     card.dataset.loopStrategyId = w.spec.id;
 
     const top = el('div', 'sol-loop-card-top');
     top.appendChild(el('span', 'sol-loop-role-pill', fmtLoopRoleLabel(w.condensation?.role)));
-    top.appendChild(el('span', 'sol-loop-score mono tabular-nums', `Score ${w.simulation.riskAdjustedScore}`));
+    top.appendChild(el('span', 'sol-loop-score tabular-nums', `Rating ${w.simulation.riskAdjustedScore}/100`));
     card.appendChild(top);
 
     card.appendChild(el('h4', 'sol-loop-card-title', w.spec.name));
-    card.appendChild(el('div', 'sol-loop-card-mode mono', fmtLoopLiveMode(w.liveMetrics)));
+    card.appendChild(el('div', 'sol-loop-card-mode', fmtLoopLiveMode(w.liveMetrics)));
 
     const heroNums = el('div', 'sol-loop-hero-nums');
     const realCol = el('div', 'sol-loop-num-col');
-    realCol.appendChild(el('span', 'sol-loop-num-label', 'Realized SOL APY'));
+    realCol.appendChild(el('span', 'sol-loop-num-label', 'Expected SOL APY'));
     realCol.appendChild(
       el(
         'strong',
@@ -4044,31 +4000,32 @@ function renderSolLoopCondensedPanel() {
     );
     heroNums.appendChild(realCol);
 
-    const headCol = el('div', 'sol-loop-num-col');
-    headCol.appendChild(el('span', 'sol-loop-num-label', 'Headline vs P05'));
-    headCol.appendChild(
+    const floorCol = el('div', 'sol-loop-num-col');
+    floorCol.appendChild(el('span', 'sol-loop-num-label', 'Bad-Market Floor (5%)'));
+    floorCol.appendChild(
       el(
         'strong',
         'sol-loop-num-val mono tabular-nums',
-        `${Number(w.liveMetrics.headlineInstantApyPct).toFixed(2)}% / ${fmtSignedPct(w.simulation.p05SolApyPct, 2)}`
+        fmtSignedPct(w.simulation.p05SolApyPct, 2)
       )
     );
-    heroNums.appendChild(headCol);
+    heroNums.appendChild(floorCol);
     card.appendChild(heroNums);
 
-    const stats = el('div', 'sol-loop-stat-row mono tabular-nums');
-    stats.appendChild(el('span', '', `Sharpe ${Number(w.simulation.solSharpe).toFixed(2)}`));
-    stats.appendChild(el('span', '', `P95 DD ${Number(w.simulation.maxSolDrawdownP95Pct).toFixed(2)}%`));
-    stats.appendChild(el('span', '', `SOL Loss ${Number(w.simulation.probLoseSolPct).toFixed(1)}%`));
-    card.appendChild(stats);
-
     card.appendChild(el('p', 'sol-loop-rationale', w.condensation?.rationale || w.spec.description));
+
+    const stats = el('div', 'sol-loop-stat-row tabular-nums');
+    stats.appendChild(el('span', '', `Current Headline APY: ${Number(w.liveMetrics.headlineInstantApyPct).toFixed(2)}%`));
+    stats.appendChild(el('span', '', `Risk-Adjusted Ratio: ${Number(w.simulation.solSharpe).toFixed(2)}`));
+    stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxSolDrawdownP95Pct).toFixed(2)}%`));
+    stats.appendChild(el('span', '', `Chance of SOL Loss: ${Number(w.simulation.probLoseSolPct).toFixed(1)}%`));
+    card.appendChild(createMoreDetails('Risk & model details', [stats]));
 
     const btnRow = el('div', 'sol-loop-card-btns');
     const enterBtn = el(
       'button',
       'btn-outline-sm',
-      w.liveMetrics?.liveMode === 'lend_native_sol' ? 'Lend SOL Plan' : 'Atomic Enter Plan'
+      w.liveMetrics?.liveMode === 'lend_native_sol' ? 'Preview Lending Plan' : 'Preview Entry Plan'
     );
     enterBtn.type = 'button';
     enterBtn.disabled = state.solLoopsPlanLoading;
@@ -4078,7 +4035,7 @@ function renderSolLoopCondensedPanel() {
     btnRow.appendChild(enterBtn);
 
     if (w.spec.kind !== 'spot_1x' && w.spec.kind !== 'zero_lev_flip') {
-      const unwindBtn = el('button', 'btn-ghost-sm', 'Unwind Plan');
+      const unwindBtn = el('button', 'btn-ghost-sm', 'Preview Exit Plan');
       unwindBtn.type = 'button';
       unwindBtn.disabled = state.solLoopsPlanLoading;
       unwindBtn.addEventListener('click', () => {
@@ -4090,6 +4047,99 @@ function renderSolLoopCondensedPanel() {
     grid.appendChild(card);
   }
   sec.appendChild(grid);
+
+  // 3. Collapsible Live Borrow Rates & Historical Backtest Proof (Secondary Telemetry)
+  const proofDetailsChildren = [];
+  const bv = data.market?.borrowVenues;
+  if (bv?.kamino && bv?.marginfi) {
+    const venueStrip = el('div', 'sol-loop-venue-strip');
+    const venues = [bv.kamino, bv.marginfi];
+    for (const v of venues) {
+      const item = el('div', 'sol-loop-venue-item');
+      item.appendChild(el('span', 'sol-loop-venue-name', v.label));
+      item.appendChild(
+        el(
+          'span',
+          'sol-loop-venue-metrics tabular-nums',
+          `${Number(v.borrowApyPct).toFixed(2)}% SOL borrow · ${Number(v.utilizationPct).toFixed(1)}% pool used (${Number(v.headroomToKinkPct).toFixed(1)}% buffer)`
+        )
+      );
+      venueStrip.appendChild(item);
+    }
+    const edgePct = Math.abs(Number(bv.marginfi.borrowApyPct) - Number(bv.kamino.borrowApyPct));
+    if (Number.isFinite(edgePct) && edgePct >= 0.01) {
+      const cheaper = Number(bv.marginfi.borrowApyPct) > Number(bv.kamino.borrowApyPct) ? 'Kamino' : 'Marginfi';
+      const edgeItem = el('div', 'sol-loop-venue-item is-edge');
+      edgeItem.appendChild(el('span', 'sol-loop-venue-name', 'Cheaper Borrow Venue'));
+      edgeItem.appendChild(
+        el('span', 'sol-loop-venue-metrics tabular-nums', `${cheaper} saves ${edgePct.toFixed(2)}% / yr`)
+      );
+      venueStrip.appendChild(edgeItem);
+    }
+    proofDetailsChildren.push(venueStrip);
+  }
+
+  if (bt && Array.isArray(bt.condensedWinners) && bt.condensedWinners.length > 0) {
+    const btStrip = el('div', 'sol-loop-hist-strip');
+    btStrip.id = 'solLoopHistProofStrip';
+    const btHead = el('div', 'sol-loop-hist-head');
+    btHead.appendChild(
+      el('span', 'sol-loop-hist-kicker', `${bt.totalDays}-Day On-Chain Historical Results (${bt.startDate} to ${bt.endDate})`)
+    );
+    const staticCtrl = (bt.allStrategies || []).find((s) => s.id === 'static-kamino-jupsol-6x');
+    if (staticCtrl) {
+      btHead.appendChild(
+        el(
+          'span',
+          'sol-loop-hist-ctrl tabular-nums',
+          `Fixed 6x Baseline: ${fmtSignedPct(staticCtrl.last365d?.cagrPct, 2)} (1Y) · ${Number(staticCtrl.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% max drop`
+        )
+      );
+    }
+    btStrip.appendChild(btHead);
+
+    const btItems = el('div', 'sol-loop-hist-grid');
+    for (const hw of bt.condensedWinners) {
+      const cell = el('div', 'sol-loop-hist-cell');
+      cell.appendChild(el('span', 'sol-loop-hist-name', hw.shortLabel));
+      const extraNative = hw.alphaVsLegacy?.extraSolPer100VsNativeValidator;
+      const usdAlpha = hw.usdMetrics?.usdAlphaVsSpotSolPct;
+      cell.appendChild(
+        el(
+          'span',
+          'sol-loop-hist-val tabular-nums',
+          `${fmtSignedPct(hw.fullHistory?.cagrPct, 2)} annual return · ${Number(hw.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% max drop` +
+            (Number.isFinite(extraNative) ? ` · +${Number(extraNative).toFixed(1)} extra SOL vs staking` : '') +
+            (Number.isFinite(usdAlpha) ? ` · ${fmtSignedPct(usdAlpha, 1)} USD vs holding SOL` : '')
+        )
+      );
+      btItems.appendChild(cell);
+    }
+    btStrip.appendChild(btItems);
+
+    if (bt.marketBenchmark && Array.isArray(bt.legacyBenchmarks)) {
+      const legNative = bt.legacyBenchmarks.find((b) => b.id === 'legacy-native-validator');
+      const legCex = bt.legacyBenchmarks.find((b) => b.id === 'legacy-exchange-staking');
+      const mb = bt.marketBenchmark;
+      const legLine = el(
+        'div',
+        'sol-loop-hist-val sol-loop-hist-bench tabular-nums',
+        `Market benchmarks (${bt.totalDays} days): SOL price ${fmtSignedPct(mb.solSpotReturnPct, 1)} ($${mb.solStartUsd} → $${mb.solEndUsd})` +
+          (legCex ? ` · Exchange Staking ${fmtSignedPct(legCex.fullHistory?.cagrPct, 2)}` : '') +
+          (legNative ? ` · Standard Staking ${fmtSignedPct(legNative.fullHistory?.cagrPct, 2)}` : '') +
+          (Number.isFinite(mb.btcReturnPct) ? ` · BTC ${fmtSignedPct(mb.btcReturnPct, 1)}` : '')
+      );
+      btStrip.appendChild(legLine);
+    }
+    proofDetailsChildren.push(btStrip);
+  }
+
+  if (proofDetailsChildren.length > 0) {
+    const proofLabel = bt?.totalDays
+      ? `Live borrow rates & ${bt.totalDays}-day historical proof`
+      : 'Live borrow venue comparison (Kamino vs. Marginfi)';
+    sec.appendChild(createMoreDetails(proofLabel, proofDetailsChildren, { id: 'solLoopBacktestDetails' }));
+  }
 
   // Atomic Flash-Loop / Unwind Execution Plan Preview (supports both SOL-loop and JLP USD plans)
   if (state.solLoopsPlanError) {
@@ -4106,7 +4156,7 @@ function renderSolLoopCondensedPanel() {
       el(
         'strong',
         '',
-        `${p.action === 'unwind' ? 'Atomic Unwind' : 'Atomic Enter'} Plan · ${p.strategyName} (${isUsdPlan ? `$${Number(p.principalUsd).toLocaleString()} USDC` : `${p.principalSol} SOL`})`
+        `${p.action === 'unwind' ? 'Exit' : 'Entry'} Plan Preview · ${p.strategyName} (${isUsdPlan ? `$${Number(p.principalUsd).toLocaleString()} USDC` : `${p.principalSol} SOL`})`
       )
     );
     const closeBtn = el('button', 'btn-ghost-sm', 'Close');
@@ -4118,23 +4168,23 @@ function renderSolLoopCondensedPanel() {
     pHead.appendChild(closeBtn);
     planBox.appendChild(pHead);
 
-    const pMeta = el('div', 'sol-loop-plan-meta mono tabular-nums');
+    const pMeta = el('div', 'sol-loop-plan-meta tabular-nums');
     if (isUsdPlan) {
       pMeta.appendChild(el('span', '', `Leverage: ${p.targetLeverage}x JLP`));
       pMeta.appendChild(el('span', '', `Flash Loan: $${Number(p.flashLoanUsdc).toLocaleString()} USDC`));
-      pMeta.appendChild(el('span', '', `LTV: ${p.expectedLtvPct}%`));
-      pMeta.appendChild(el('span', '', `Crash to Liq: ${p.crashToLiquidationPct !== null ? `${p.crashToLiquidationPct}%` : 'None (1x)'}`));
-      pMeta.appendChild(el('span', '', `RT Friction: $${p.estimatedRoundTripFrictionUsd} (${p.estimatedRoundTripFrictionPct}%)`));
-      pMeta.appendChild(el('span', '', `Breakeven: ${p.breakevenDays !== null ? `${p.breakevenDays}d` : 'N/A'}`));
-      pMeta.appendChild(el('span', '', `Gate: ${p.gateStatus}`));
+      pMeta.appendChild(el('span', '', `Borrow Ratio: ${p.expectedLtvPct}% LTV`));
+      pMeta.appendChild(el('span', '', `Crash Buffer: ${p.crashToLiquidationPct !== null ? `${p.crashToLiquidationPct}%` : 'No Liquidation (1x)'}`));
+      pMeta.appendChild(el('span', '', `Est. Swap Cost: $${p.estimatedRoundTripFrictionUsd} (${p.estimatedRoundTripFrictionPct}%)`));
+      pMeta.appendChild(el('span', '', `Break-Even: ${p.breakevenDays !== null ? `${p.breakevenDays} days` : 'N/A'}`));
+      pMeta.appendChild(el('span', '', `Safety Check: ${p.gateStatus}`));
     } else {
       pMeta.appendChild(el('span', '', `Leverage: ${p.targetLeverage}x ${p.lstSymbol}`));
       pMeta.appendChild(el('span', '', `Flash Loan: ${p.flashLoanSol} SOL`));
-      pMeta.appendChild(el('span', '', `LTV: ${p.expectedLtvPct}%`));
-      pMeta.appendChild(el('span', '', `HF: ${p.healthFactor ?? 'N/A (1x)'}`));
-      pMeta.appendChild(el('span', '', `RT Friction: ${p.estimatedRoundTripFrictionSol} SOL (${p.estimatedRoundTripFrictionPct}%)`));
-      pMeta.appendChild(el('span', '', `Breakeven: ${p.breakevenDays !== null ? `${p.breakevenDays}d` : 'Never (neg carry)'}`));
-      pMeta.appendChild(el('span', '', `Gate: ${p.gateStatus}`));
+      pMeta.appendChild(el('span', '', `Borrow Ratio: ${p.expectedLtvPct}% LTV`));
+      pMeta.appendChild(el('span', '', `Health Score: ${p.healthFactor ?? 'Safe (1x)'}`));
+      pMeta.appendChild(el('span', '', `Est. Swap Cost: ${p.estimatedRoundTripFrictionSol} SOL (${p.estimatedRoundTripFrictionPct}%)`));
+      pMeta.appendChild(el('span', '', `Break-Even: ${p.breakevenDays !== null ? `${p.breakevenDays} days` : 'Wait for positive spread'}`));
+      pMeta.appendChild(el('span', '', `Safety Check: ${p.gateStatus}`));
     }
     planBox.appendChild(pMeta);
 
@@ -4149,21 +4199,21 @@ function renderSolLoopCondensedPanel() {
     if (Array.isArray(p.warnings) && p.warnings.length > 0) {
       const warnWrap = el('div', 'sol-loop-plan-warnings');
       for (const w of p.warnings) {
-        warnWrap.appendChild(el('div', 'sol-loop-plan-warn-item', `Warning: ${w}`));
+        warnWrap.appendChild(el('div', 'sol-loop-plan-warn-item', `Note: ${w}`));
       }
       planBox.appendChild(warnWrap);
     }
     sec.appendChild(planBox);
   }
 
-  // Expandable Full 8-Strategy Audit Table (including Pruned Traps like Marginfi corvusSOL Static)
+  // Expandable Full Strategy Comparison Table
   if (state.solLoopsShowAll && Array.isArray(data.allStrategies)) {
     const tblWrap = el('div', 'sol-loop-table-wrap');
     tblWrap.id = 'solLoopAuditTable';
     const tbl = el('table', 'sol-loop-table');
     const thead = el('thead');
     const htr = el('tr');
-    for (const col of ['Rank', 'Strategy', 'Headline APY', 'Realized SOL', 'Hidden Drag', 'Neg Days', 'SOL Loss', 'Score', 'Decision']) {
+    for (const col of ['Rank', 'Strategy', 'Headline APY', 'Expected SOL APY', 'Fee Drag', 'Low-Spread Days', 'SOL Loss Risk', 'Rating', 'Status']) {
       htr.appendChild(el('th', '', col));
     }
     thead.appendChild(htr);
@@ -4185,7 +4235,7 @@ function renderSolLoopCondensedPanel() {
           `${s.simulation.realizedMeanSolApyPct >= 0 ? '+' : ''}${Number(s.simulation.realizedMeanSolApyPct).toFixed(2)}%`
         )
       );
-      tr.appendChild(el('td', 'mono tabular-nums', `${Number(s.simulation.hiddenDragBps).toFixed(0)} bps`));
+      tr.appendChild(el('td', 'mono tabular-nums', `${(Number(s.simulation.hiddenDragBps) / 100).toFixed(2)}%`));
       tr.appendChild(el('td', 'mono tabular-nums', `${Number(s.simulation.avgNegativeCarryDays).toFixed(1)}d`));
       tr.appendChild(el('td', 'mono tabular-nums', `${Number(s.simulation.probLoseSolPct).toFixed(1)}%`));
       tr.appendChild(el('td', 'mono tabular-nums', String(s.simulation.riskAdjustedScore)));
@@ -4193,7 +4243,7 @@ function renderSolLoopCondensedPanel() {
         el(
           'td',
           `sol-loop-status-badge ${s.condensation.status === 'winner' ? 'is-winner' : 'is-pruned'}`,
-          s.condensation.status === 'winner' ? 'KEPT' : 'PRUNED'
+          s.condensation.status === 'winner' ? 'Recommended' : 'Filtered Out'
         )
       );
       tbody.appendChild(tr);
@@ -4203,7 +4253,7 @@ function renderSolLoopCondensedPanel() {
     sec.appendChild(tblWrap);
   }
 
-  // Side-by-Side Cross-Asset Track: Levered JLP / Perp-LP (USD Price Risk vs Zero-USD-Risk SOL Loops)
+  // Side-by-Side Cross-Asset Track: Leveraged JLP Strategies
   const jlp = data.jlpComparison;
   if (jlp && Array.isArray(jlp.condensedWinners) && jlp.condensedWinners.length > 0) {
     const jlpWrap = el('div', 'sol-loop-jlp-sec');
@@ -4212,24 +4262,23 @@ function renderSolLoopCondensedPanel() {
     const jHead = el('div', 'sol-loop-head');
     const jTitle = el('div', 'sol-loop-title-wrap');
     const jKicker = el('div', 'sol-loop-kicker-row');
-    jKicker.appendChild(el('span', 'sol-psim-kicker', 'SIDE-BY-SIDE: LEVERED JLP / PERP-LP'));
-    jKicker.appendChild(el('span', 'sol-loop-tag is-warn mono', 'USD PRICE & LIQUIDATION RISK'));
+    jKicker.appendChild(el('span', 'sol-psim-kicker', 'ALTERNATIVE: JLP FEE-EARNING STRATEGIES'));
+    jKicker.appendChild(el('span', 'sol-loop-tag is-warn', 'Higher Risk · USD Price Exposure'));
     jTitle.appendChild(jKicker);
     jTitle.appendChild(
       el(
         'div',
         'sol-loop-sub',
-        `Live JLP ${Number(jlp.market?.jlpLiveApyPct || 0).toFixed(1)}% APY vs Kamino JLP Market ${Number(jlp.market?.venues?.kaminoJlp?.usdcBorrowApyPct || 0).toFixed(2)}% USDC borrow · Stress-tested under 38% Student-t(5) basket volatility.`
+        `Live JLP fee yield (${Number(jlp.market?.jlpLiveApyPct || 0).toFixed(1)}% APY) vs. Kamino USDC borrow (${Number(jlp.market?.venues?.kaminoJlp?.usdcBorrowApyPct || 0).toFixed(2)}% APY), modeled with realistic market swings.`
       )
     );
     jHead.appendChild(jTitle);
 
     const jAllCount = Array.isArray(jlp.allStrategies) ? jlp.allStrategies.length : 5;
-    const jPrunedCount = Array.isArray(jlp.prunedStrategies) ? jlp.prunedStrategies.length : 3;
     const jToggle = el(
       'button',
       `sol-psim-pill${state.solLoopsShowJlpAll ? ' is-active' : ''}`,
-      state.solLoopsShowJlpAll ? `Hide JLP Pruned (${jPrunedCount})` : `Audit All ${jAllCount} JLP (${jPrunedCount} Pruned)`
+      state.solLoopsShowJlpAll ? 'Hide Full JLP Table' : `Compare All ${jAllCount} JLP`
     );
     jToggle.type = 'button';
     jToggle.id = 'solLoopToggleJlpAllBtn';
@@ -4240,8 +4289,18 @@ function renderSolLoopCondensedPanel() {
     jHead.appendChild(jToggle);
     jlpWrap.appendChild(jHead);
 
-    const jGrid = el('div', 'sol-loop-jlp-grid');
+    const jWinCount = jlp.condensedWinners.length;
+    const jGrid = el(
+      'div',
+      `sol-loop-jlp-grid${jWinCount === 1 ? ' is-single' : jWinCount === 2 ? ' is-pair' : ''}`
+    );
     jGrid.id = 'solLoopJlpWinnersGrid';
+    jGrid.dataset.cardCount = String(jWinCount);
+    if (jWinCount === 1) {
+      jGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+    } else if (jWinCount === 2) {
+      jGrid.style.gridTemplateColumns = 'repeat(auto-fit, minmax(300px, 1fr))';
+    }
     for (const w of jlp.condensedWinners) {
       const card = el('article', 'sol-loop-card');
       card.dataset.jlpStrategyId = w.spec.id;
@@ -4251,26 +4310,26 @@ function renderSolLoopCondensedPanel() {
         el(
           'span',
           'sol-loop-role-pill',
-          w.condensation?.role === 'levered_jlp_winner' ? 'Top Levered JLP' : 'Zero-Liq JLP Spot'
+          w.condensation?.role === 'levered_jlp_winner' ? 'Top Leveraged JLP' : 'Zero-Liquidation JLP'
         )
       );
-      top.appendChild(el('span', 'sol-loop-score mono tabular-nums', `Score ${w.simulation.riskAdjustedScore}`));
+      top.appendChild(el('span', 'sol-loop-score tabular-nums', `Rating ${w.simulation.riskAdjustedScore}/100`));
       card.appendChild(top);
 
       card.appendChild(el('h4', 'sol-loop-card-title', w.spec.name));
       card.appendChild(
         el(
           'div',
-          'sol-loop-card-mode mono',
+          'sol-loop-card-mode',
           w.liveMetrics.crashToLiquidationPct !== null
-            ? `${w.spec.targetLeverage}x · ${w.liveMetrics.crashToLiquidationPct}% JLP crash buffer`
-            : '1x Spot · No liquidation risk'
+            ? `${w.spec.targetLeverage}x · Survives up to ${w.liveMetrics.crashToLiquidationPct}% drop`
+            : '1x Spot · Zero liquidation risk'
         )
       );
 
       const nums = el('div', 'sol-loop-hero-nums');
       const medCol = el('div', 'sol-loop-num-col');
-      medCol.appendChild(el('span', 'sol-loop-num-label', 'Median 1Y USD'));
+      medCol.appendChild(el('span', 'sol-loop-num-label', 'Typical 1-Year Return'));
       medCol.appendChild(
         el(
           'strong',
@@ -4280,28 +4339,29 @@ function renderSolLoopCondensedPanel() {
       );
       nums.appendChild(medCol);
 
-      const hCol = el('div', 'sol-loop-num-col');
-      hCol.appendChild(el('span', 'sol-loop-num-label', 'Headline / P05 Tail'));
-      hCol.appendChild(
+      const floorCol = el('div', 'sol-loop-num-col');
+      floorCol.appendChild(el('span', 'sol-loop-num-label', 'Bad-Market Floor (5%)'));
+      floorCol.appendChild(
         el(
           'strong',
           'sol-loop-num-val mono tabular-nums',
-          `${Number(w.liveMetrics.headlineFeeApyPct).toFixed(1)}% / ${fmtSignedPct(w.simulation.p05UsdReturnPct, 1)}`
+          fmtSignedPct(w.simulation.p05UsdReturnPct, 1)
         )
       );
-      nums.appendChild(hCol);
+      nums.appendChild(floorCol);
       card.appendChild(nums);
-
-      const stats = el('div', 'sol-loop-stat-row mono tabular-nums');
-      stats.appendChild(el('span', '', `Sharpe ${Number(w.simulation.usdSharpe).toFixed(2)}`));
-      stats.appendChild(el('span', '', `P95 DD ${Number(w.simulation.maxUsdDrawdownP95Pct).toFixed(1)}%`));
-      stats.appendChild(el('span', '', `Liq ${Number(w.simulation.liquidationRatePct).toFixed(1)}%`));
-      card.appendChild(stats);
 
       card.appendChild(el('p', 'sol-loop-rationale', w.condensation?.rationale || w.spec.description));
 
+      const stats = el('div', 'sol-loop-stat-row tabular-nums');
+      stats.appendChild(el('span', '', `Headline Fee APY: ${Number(w.liveMetrics.headlineFeeApyPct).toFixed(1)}%`));
+      stats.appendChild(el('span', '', `Risk-Adjusted Ratio: ${Number(w.simulation.usdSharpe).toFixed(2)}`));
+      stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxUsdDrawdownP95Pct).toFixed(1)}%`));
+      stats.appendChild(el('span', '', `Liquidation Chance: ${Number(w.simulation.liquidationRatePct).toFixed(1)}%`));
+      card.appendChild(createMoreDetails('Risk & model details', [stats]));
+
       const btnRow = el('div', 'sol-loop-card-btns');
-      const enterBtn = el('button', 'btn-outline-sm', 'Atomic Enter Plan');
+      const enterBtn = el('button', 'btn-outline-sm', 'Preview Entry Plan');
       enterBtn.type = 'button';
       enterBtn.disabled = state.solLoopsPlanLoading;
       enterBtn.addEventListener('click', () => {
@@ -4309,7 +4369,7 @@ function renderSolLoopCondensedPanel() {
       });
       btnRow.appendChild(enterBtn);
       if (w.spec.kind !== 'spot_1x') {
-        const unwindBtn = el('button', 'btn-ghost-sm', 'Unwind Plan');
+        const unwindBtn = el('button', 'btn-ghost-sm', 'Preview Exit Plan');
         unwindBtn.type = 'button';
         unwindBtn.disabled = state.solLoopsPlanLoading;
         unwindBtn.addEventListener('click', () => {
@@ -4328,7 +4388,7 @@ function renderSolLoopCondensedPanel() {
       const jTbl = el('table', 'sol-loop-table');
       const jThead = el('thead');
       const jHtr = el('tr');
-      for (const col of ['Rank', 'JLP Strategy', 'Headline', 'Median USD', 'P05 Tail', 'Crash Buf', 'Liq Rate', 'Score', 'Decision']) {
+      for (const col of ['Rank', 'JLP Strategy', 'Fee APY', 'Typical 1Y USD', 'Bad-Market (5%)', 'Crash Buffer', 'Liq Risk', 'Rating', 'Status']) {
         jHtr.appendChild(el('th', '', col));
       }
       jThead.appendChild(jHtr);
@@ -4363,7 +4423,7 @@ function renderSolLoopCondensedPanel() {
           el(
             'td',
             `sol-loop-status-badge ${s.condensation.status === 'winner' ? 'is-winner' : 'is-pruned'}`,
-            s.condensation.status === 'winner' ? 'KEPT' : 'PRUNED'
+            s.condensation.status === 'winner' ? 'Recommended' : 'Filtered Out'
           )
         );
         jTbody.appendChild(tr);
@@ -4667,15 +4727,6 @@ function renderSolanaVaultsPanel(activeAddr) {
     subMeta.appendChild(
       el('span', `sol-vault-fee-tag mono ${feePct === 0 ? 'is-zero' : 'is-paid'}`, feeText)
     );
-    if (toFiniteNumber(v.sharePrice) !== null) {
-      subMeta.appendChild(
-        el(
-          'span',
-          'sol-vault-share-meta mono',
-          `1 ${v.receiptSymbol} = ${Number(v.sharePrice).toFixed(4)} ${v.assetSymbol}`
-        )
-      );
-    }
     nameBlock.appendChild(subMeta);
 
     // Proportional Allocation Micro-Bar (Kamino Reserve Transparency)
@@ -5073,8 +5124,8 @@ function renderSolanaVaultsPanel(activeAddr) {
   foot.appendChild(
     el(
       'span',
-      'mono',
-      'Live Jupiter Earn fTokens + Kamino kvaults + Turgalium 0%-fee ERC-4626 / Rust Vault specs · Non-custodial'
+      '',
+      'Live Jupiter Earn, Kamino & Turgalium 0%-fee Solana vaults · Non-custodial'
     )
   );
   wrap.appendChild(foot);
@@ -5596,51 +5647,80 @@ function renderSolYieldTabPanel() {
   const sig = sy?.liveSignal || null;
   const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 
+  // Clear Portfolio Simulator bridge banner
+  const bridgeBar = el('div', 'card sol-yield-sim-bridge');
+  bridgeBar.style.display = 'flex';
+  bridgeBar.style.alignItems = 'center';
+  bridgeBar.style.justifyContent = 'space-between';
+  bridgeBar.style.gap = '16px';
+  bridgeBar.style.flexWrap = 'wrap';
+  bridgeBar.style.padding = '18px 22px';
+  const bridgeCopy = el('div', 'sol-yield-sim-bridge-copy');
+  bridgeCopy.style.display = 'flex';
+  bridgeCopy.style.flexDirection = 'column';
+  bridgeCopy.style.gap = '4px';
+  bridgeCopy.appendChild(el('strong', '', 'Want to test your full portfolio across Bull, Sideways, Bear & Crash markets?'));
+  bridgeCopy.appendChild(
+    el(
+      'span',
+      '',
+      'Run 1,000+ Monte Carlo scenarios comparing USD Vaults, SOL Staking, JLP, and custom mixes.'
+    )
+  );
+  const bridgeBtn = el('button', 'btn-pill-dark btn-sm', 'Open Portfolio Simulator');
+  bridgeBtn.type = 'button';
+  bridgeBtn.dataset.jumpView = 'portfolio';
+  bridgeBtn.dataset.jumpSource = 'sol-yield';
+  bridgeBar.append(bridgeCopy, bridgeBtn);
+  wrap.appendChild(bridgeBar);
+
   const kpiStrip = el('div', 'sol-mon-kpi-strip');
   const modeVal = sig
     ? sig.mode === 'LOOP_7_5X'
-      ? '7.5x jupSOL Loop'
-      : '1x jupSOL Spot'
+      ? '7.5x Staked Loop'
+      : '1x Staked SOL'
     : 'Syncing...';
   const totalDays = state.solLoopsBacktestData?.totalDays;
   const kpiDefs = [
     {
-      label: `${isNum(totalDays) ? `${Math.round(Number(totalDays))}d ` : ''}Pure SOL CAGR`,
+      label: 'Historical Annual SOL Return',
       val: strat && isNum(strat.fullSolCagrPct) ? fmtSignedPct(strat.fullSolCagrPct, 2) : '—',
       sub:
         strat && isNum(strat.bullSolCagrPct) && isNum(strat.bearSolCagrPct)
           ? `Bull ${fmtSignedPct(strat.bullSolCagrPct, 1)} · Bear ${fmtSignedPct(strat.bearSolCagrPct, 1)}`
+          : isNum(totalDays)
+          ? `${Math.round(Number(totalDays))}-day verified history`
           : '100% SOL-denominated yield',
       cls: 'is-emerald',
     },
     {
-      label: 'Live Pure-SOL Mode',
+      label: 'Current Strategy Mode',
       val: modeVal,
       sub:
-        sig && isNum(sig.emaSpreadPct)
-          ? `3d-EMA spread ${fmtSignedPct(sig.emaSpreadPct, 2)}${isNum(sig.daysInCurrentMode) ? ` · ${Math.round(Number(sig.daysInCurrentMode))}d` : ''}`
-          : 'Live Kamino + Sanctum feed',
+        sig && isNum(sig.spotSpreadPct ?? sig.emaSpreadPct)
+          ? `Net spread ${fmtSignedPct(sig.spotSpreadPct ?? sig.emaSpreadPct, 2)}${isNum(sig.daysInCurrentMode) ? ` · ${Math.round(Number(sig.daysInCurrentMode))}d` : ''}`
+          : 'Live Kamino & Sanctum rates',
       cls: sig && sig.mode === 'LOOP_7_5X' ? 'is-emerald' : '',
     },
     {
-      label: 'Max SOL Drawdown',
+      label: 'Worst Historical SOL Drop',
       val: strat && isNum(strat.maxSolDrawdownPct) ? `${Number(strat.maxSolDrawdownPct).toFixed(2)}%` : '—',
       sub:
         strat && isNum(strat.stressSolCagrPct)
-          ? `3× Stress: ${fmtSignedPct(strat.stressSolCagrPct, 2)} SOL`
-          : 'Zero-lookahead causal guard',
+          ? `3x Stress Test: ${fmtSignedPct(strat.stressSolCagrPct, 2)} SOL`
+          : 'Auto-switches to 1x when spreads dip',
       cls: 'is-emerald',
     },
     {
-      label: 'Extra SOL vs Legacy 5%',
+      label: 'Extra SOL Earned (per 100)',
       val:
         strat && isNum(strat.extraSolVsLegacyNative)
           ? `${Number(strat.extraSolVsLegacyNative) >= 0 ? '+' : ''}${Number(strat.extraSolVsLegacyNative).toFixed(2)} SOL`
           : '—',
       sub:
         strat && isNum(strat.endSolPer100)
-          ? `${Number(strat.endSolPer100).toFixed(2)} SOL per 100 SOL`
-          : 'vs native validator staking',
+          ? `${Number(strat.endSolPer100).toFixed(2)} SOL total vs standard staking`
+          : 'vs standard validator staking',
       cls: 'is-emerald',
     },
   ];
@@ -5736,6 +5816,15 @@ function renderSolanaPositionMonitor() {
   titleLeft.appendChild(titleRow);
 
   const headRight = el('div', 'sol-mon-head-actions');
+  const simJumpBtn = el('button', 'sol-mon-icon-btn');
+  simJumpBtn.type = 'button';
+  simJumpBtn.id = 'solMonitorSimulateBtn';
+  simJumpBtn.dataset.jumpView = 'portfolio';
+  simJumpBtn.dataset.jumpSource = 'monitor';
+  simJumpBtn.title = 'Simulate your portfolio outcomes with Monte Carlo scenarios';
+  simJumpBtn.appendChild(el('span', 'sol-mon-icon-label', 'Simulate'));
+  headRight.appendChild(simJumpBtn);
+
   const refreshBtn = el(
     'button',
     `sol-mon-icon-btn${state.monitorLoading || state.monitorRefreshing ? ' is-spinning' : ''}`
@@ -6358,10 +6447,12 @@ function renderSolanaPositionMonitor() {
   }
 
   // Quiet provenance footer + optional zero-value toggle
-  const foot = el('div', 'sol-mon-foot mono');
+  const foot = el('div', 'sol-mon-foot');
   const slotPart = data.slot ? `Slot ${data.slot.toLocaleString()}` : data.isLiveOnChain ? 'Live RPC' : 'Offline';
-  const cachePart = data.cacheHit ? 'SWR cache' : 'Fresh on-chain';
-  foot.appendChild(el('span', '', `${slotPart} · ${cachePart} · Auto-refresh 30s`));
+  const cachePart = data.cacheHit ? 'Cached snapshot' : 'Live on-chain';
+  const footMeta = el('span', '', `${cachePart} · Auto-refreshes every 30s`);
+  footMeta.title = `${slotPart} · ${cachePart}`;
+  foot.appendChild(footMeta);
   if (hiddenNoiseCount > 0) {
     const toggleAllBtn = el(
       'button',
@@ -6524,11 +6615,15 @@ function renderSolanaIntelPanel(activeAddr) {
   }
   const solVol = toFiniteNumber(mc.solRealizedVolPct);
   if (solVol !== null) {
-    telem.appendChild(el('span', 'sol-intel-telem-chip', `Vol ${solVol.toFixed(1)}%`));
+    const volChip = el('span', 'sol-intel-telem-chip', `Volatility ${solVol.toFixed(1)}%`);
+    volChip.title = 'Annualized 30-day SOL price volatility';
+    telem.appendChild(volChip);
   }
   const utilPct = toFiniteNumber(mc.avgLendingUtilizationPct);
   if (utilPct !== null) {
-    telem.appendChild(el('span', 'sol-intel-telem-chip', `Util ${utilPct.toFixed(1)}%`));
+    const utilChip = el('span', 'sol-intel-telem-chip', `Pool Usage ${utilPct.toFixed(1)}%`);
+    utilChip.title = 'Average lending pool utilization across major Solana markets';
+    telem.appendChild(utilChip);
   }
   const usdcBorr = toFiniteNumber(mc.usdcBorrowAprPct);
   const solBorr = toFiniteNumber(mc.solBorrowAprPct);
