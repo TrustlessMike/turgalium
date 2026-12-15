@@ -5,8 +5,8 @@
    - NEVER intercepts or caches /api/*, /mcp, or non-GET requests
    ===================================================================== */
 
-const SHELL_CACHE = 'turgalium-shell-v12';
-const STATIC_CACHE = 'turgalium-static-v12';
+const SHELL_CACHE = 'turgalium-shell-v13';
+const STATIC_CACHE = 'turgalium-static-v13';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, STATIC_CACHE]);
 
 const PRECACHE_URLS = [
@@ -14,8 +14,8 @@ const PRECACHE_URLS = [
   '/manifest.webmanifest',
   '/logos/turgalium.svg?v=3',
   '/icons/icon-192.png',
-  '/portfolio-monte-carlo.css?v=1',
-  '/portfolio-monte-carlo-ui.js?v=1',
+  '/portfolio-monte-carlo.css?v=2',
+  '/portfolio-monte-carlo-ui.js?v=2',
 ];
 
 self.addEventListener('install', (event) => {
