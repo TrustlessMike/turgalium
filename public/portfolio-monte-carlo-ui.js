@@ -161,9 +161,9 @@
     activePresetId: 'balanced_growth',
     customWeights: {
       stable_yield: 35,
-      sol_staking: 30,
+      sol_staking: 25,
       jlp_fees: 25,
-      sol_loop: 10,
+      sol_loop: 15,
     },
   };
 
@@ -356,17 +356,23 @@
   }
 
   function riskPillClass(riskLevel) {
-    const s = String(riskLevel || '').toLowerCase();
-    if (s.includes('low') || s.includes('calm') || s.includes('conservative') || s.includes('steady')) {
+    const s = String(riskLevel || '').trim().toLowerCase();
+    if (s === 'low' || s.includes('conservative') || s.includes('steady')) {
       return 'pmc-pill-emerald';
     }
-    if (s.includes('high') || s.includes('aggressive') || s.includes('elevated')) {
-      return 'pmc-pill-coral';
-    }
-    if (s.includes('mod') || s.includes('medium')) {
+    if (s === 'moderate-high' || s === 'medium-high') {
       return 'pmc-pill-amber';
     }
+    if (s === 'high' || s.includes('high') || s.includes('aggressive')) {
+      return 'pmc-pill-coral';
+    }
     return 'pmc-pill-teal';
+  }
+
+  function formatRiskLabel(riskLevel) {
+    const raw = String(riskLevel || '').trim();
+    if (!raw) return '';
+    return /risk$/i.test(raw) ? raw : `${raw} Risk`;
   }
 
   function getRegimeLabel(regimeId) {
@@ -1484,6 +1490,10 @@
     }
     if (patch.customWeights && typeof patch.customWeights === 'object') {
       state.customWeights = normalizeWeightsInteger(patch.customWeights);
+      if (!patch.portfolioId) {
+        state.selectedPortfolioId = 'custom';
+        state.userPinnedPortfolio = true;
+      }
     }
     if (patch.portfolioId) {
       state.selectedPortfolioId = String(patch.portfolioId);
@@ -2587,7 +2597,7 @@
         badges.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Showing in Charts'));
       }
       if (p.riskLevel) {
-        badges.appendChild(el('span', `pmc-pill ${riskPillClass(p.riskLevel)}`, p.riskLevel));
+        badges.appendChild(el('span', `pmc-pill ${riskPillClass(p.riskLevel)}`, formatRiskLabel(p.riskLevel)));
       }
 
       const name = el('h3', 'pmc-card-name', p.name);
