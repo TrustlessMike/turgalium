@@ -1852,7 +1852,7 @@ function buildBestScenarioByGoal(
       bestPortfolioName: incomePick.best.spec.name,
       winRatePct: incomePick.winRatePct,
       medianEndUsd: incomePick.best.mainSim.metrics.medianEndUsd,
-      summary: `Clears +10% growth while staying within a ${incomeMaxDd}% dip cap in ${incomePick.winRatePct}% of runs.`,
+      summary: `Clears +10% growth while staying within the ${incomeMaxDd}% dip cap in ${incomePick.winRatePct}% of runs.`,
     },
     {
       goalLabel: 'Balanced Growth',
@@ -2213,9 +2213,11 @@ function buildBestRecommendation(
   }
 
   const regimeText = REGIME_LABEL_MAP[cfg.regimeFocus];
+  const regimeArticle = /^[AEIOU]/i.test(regimeText) ? 'an' : 'a';
+  const toughestArticle = /^[AEIOU]/i.test(toughestRow.regimeLabel) ? 'an' : 'a';
   const headline =
     m.goalSuccessProbPct >= 65
-      ? `${winner.name} gives you a strong ${m.goalSuccessProbPct}% chance to reach your +${cfg.targetReturnPct}% goal in a ${regimeText} market.`
+      ? `${winner.name} gives you a strong ${m.goalSuccessProbPct}% chance to reach your +${cfg.targetReturnPct}% goal in ${regimeArticle} ${regimeText} market.`
       : m.profitProbPct >= 75
       ? `${winner.name} offers the best balance for your goal (${m.goalSuccessProbPct}% goal odds, ${m.profitProbPct}% chance to finish ahead).`
       : `${winner.name} holds up best under ${regimeText} conditions, protecting your downside while targeting ${formatUsdShort(m.medianEndUsd)}.`;
@@ -2229,7 +2231,7 @@ function buildBestRecommendation(
   const mainRisk =
     winner.id === 'safe_vaults'
       ? `Yields can drift lower in quiet markets, and hitting aggressive growth goals (+${cfg.targetReturnPct}%) may require more time or extra monthly additions.`
-      : `In a ${toughestRow.regimeLabel} market, worst-case dips can reach ${toughestRow.p95MaxDrawdownPct}% (conservative ending floor: ${formatUsdShort(m.p10EndUsd)}).`;
+      : `In ${toughestArticle} ${toughestRow.regimeLabel} market, worst-case dips can reach ${toughestRow.p95MaxDrawdownPct}% (conservative ending floor: ${formatUsdShort(m.p10EndUsd)}).`;
 
   return {
     portfolioId: winner.id,
@@ -2968,7 +2970,7 @@ function optimizePortfolioMixInternal(
 
   const headline =
     deltaCleanWinProbPct > 0
-      ? `Optimized mix boosts clean-win odds to ${optimizedCleanWinProbPct}% (+${deltaCleanWinProbPct}% vs ${bestBaselineSpec.name}) for your +${cfg.targetReturnPct}% goal within a ${cfg.maxDrawdownTolerancePct}% dip limit.`
+      ? `Optimized mix boosts clean-win odds to ${optimizedCleanWinProbPct}% (+${deltaCleanWinProbPct}% vs ${bestBaselineSpec.name}) for your +${cfg.targetReturnPct}% goal within your ${cfg.maxDrawdownTolerancePct}% dip limit.`
       : matchesBaselineWeights
       ? `${bestBaselineSpec.name} is already at the efficient frontier (${optimizedCleanWinProbPct}% clean-win odds) for your +${cfg.targetReturnPct}% goal in ${regimeLabel}.`
       : `Optimized mix matches top clean-win odds (${optimizedCleanWinProbPct}%) while refining risk-adjusted balance vs ${bestBaselineSpec.name}.`;
