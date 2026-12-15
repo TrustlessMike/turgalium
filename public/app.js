@@ -136,6 +136,8 @@ window.__turgaliumAdminAuth = {
 const UI_MODE_STORAGE_KEY = 'turgalium_ui_mode';
 const PRO_ONLY_FILTERS = new Set(['low_efficiency', 'burn', 'skipped']);
 const PRO_ONLY_VIEWS = new Set(['agents', 'contract']);
+const VALID_VIEWS = new Set(['scanner', 'portfolio', 'sol-yield', 'activity', 'ai', 'agents', 'contract']);
+let isOpeningPortfolioStudio = false;
 // Neutral all-zero Solana System Program address used strictly for read-only /api/plan previews
 // when the user has not yet connected or entered a Solana destination. Never used for execution.
 const PREVIEW_SOLANA_PLACEHOLDER = '11111111111111111111111111111111';
@@ -292,7 +294,7 @@ function requireVerifiedSolanaDestination(actionLabel = 'sweep') {
     showToast(`Connect a Solana wallet or enter & confirm a Solana destination before you ${actionLabel}.`);
     input?.focus();
   } else if (!isValidSolanaBase58(raw)) {
-    showToast('Enter a valid Base58 Solana destination address before proceeding.');
+    showToast('Enter a valid Solana destination address before proceeding.');
     input?.focus();
   } else {
     showToast('Check "I verified this Solana destination address" (or connect Solana) before proceeding.');
@@ -820,8 +822,30 @@ function showWebsite() {
   renderInflightBridgeBanner();
 }
 
-function openApp(viewName = 'scanner') {
-  const mapped = viewName === 'burns' || viewName === 'pipeline' ? 'activity' : viewName;
+function normalizeViewName(rawView) {
+  const v = String(rawView || 'scanner').trim().toLowerCase();
+  if (v === 'burns' || v === 'pipeline') return 'activity';
+  if (v === 'portfolio-simulator' || v === 'simulator' || v === 'monte-carlo') return 'portfolio';
+  return VALID_VIEWS.has(v) ? v : 'scanner';
+}
+
+function getScannedPortfolioUsd() {
+  let totalUsd = 0;
+  const scanUsd = safeNum(currentScan?.totals?.grossUsd);
+  const planUsd = safeNum(currentPlan?.totals?.netSolanaUsdc);
+  const monUsd = safeNum(
+    window.__turgaliumPreservationTools?.getState?.()?.monitorData?.summary?.totalUsd
+  );
+  if (scanUsd > 0) totalUsd += scanUsd;
+  else if (planUsd > 0) totalUsd += planUsd;
+  if (monUsd > 0 && Math.abs(monUsd - scanUsd) > 0.01) {
+    totalUsd += monUsd;
+  }
+  return totalUsd >= 100 ? Math.round(totalUsd) : null;
+}
+
+function openApp(viewName = 'scanner', opts = {}) {
+  const mapped = normalizeViewName(viewName);
   if (PRO_ONLY_VIEWS.has(mapped) && !isProMode()) {
     setUiMode('pro', { persist: true, silent: true });
   }
@@ -831,29 +855,59 @@ function openApp(viewName = 'scanner') {
   ensureFamiliesLoaded();
   ensurePreservationLoaded().catch(() => {});
   ensurePreservationToolsLoaded().catch(() => {});
-  switchView(mapped);
+  switchView(mapped, opts);
   renderInflightBridgeBanner();
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-function switchView(viewName) {
-  activeView = viewName;
+function switchView(viewName, opts = {}) {
+  const mapped = normalizeViewName(viewName);
+  activeView = mapped;
   document.querySelectorAll('.app-tab').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.view === viewName);
+    const isMatch = btn.dataset.view === mapped;
+    btn.classList.toggle('active', isMatch);
+    btn.setAttribute('aria-selected', String(isMatch));
   });
   document.querySelectorAll('.view-pane').forEach((pane) => {
-    pane.classList.toggle('active', pane.id === `view-${viewName}`);
+    pane.classList.toggle('active', pane.id === `view-${mapped}`);
   });
-  if (viewName === 'sol-yield') {
+  if (mapped === 'portfolio') {
+    const explicitPrincipal = Number(opts?.principalUsd);
+    const principalUsd =
+      Number.isFinite(explicitPrincipal) && explicitPrincipal >= 100
+        ? Math.round(explicitPrincipal)
+        : getScannedPortfolioUsd();
+    window.dispatchEvent(
+      new CustomEvent('turgalium:open-portfolio', {
+        detail: {
+          principalUsd,
+          source: opts?.source || 'tab',
+        },
+      })
+    );
+    if (!isOpeningPortfolioStudio && typeof window.TurgaliumPortfolioStudio?.open === 'function') {
+      isOpeningPortfolioStudio = true;
+      try {
+        window.TurgaliumPortfolioStudio.open(
+          principalUsd ? { principalUsd, fromSwitchView: true } : { fromSwitchView: true }
+        );
+      } catch {
+        // Non-fatal if studio finishes initializing asynchronously
+      } finally {
+        isOpeningPortfolioStudio = false;
+      }
+    }
+  }
+  if (mapped === 'sol-yield') {
     ensurePreservationToolsLoaded()
       .then(() => {
         window.dispatchEvent(new CustomEvent('turgalium:open-sol-yield'));
       })
       .catch(() => {});
   }
-  if (viewName === 'ai') syncZeroKeyAiFromAppState();
-  if (viewName === 'contract' && !contractData) loadContract();
-  if (viewName === 'agents') loadAgentsAndPlugins();
+  if (mapped === 'ai') syncZeroKeyAiFromAppState();
+  if (mapped === 'contract' && !contractData) loadContract();
+  if (mapped === 'agents') loadAgentsAndPlugins();
   renderBackgroundAgentUI();
   syncMobileStickySweepBar();
 }
@@ -862,6 +916,7 @@ window.showWebsite = showWebsite;
 window.openApp = openApp;
 window.switchView = switchView;
 window.setUiMode = setUiMode;
+window.getScannedPortfolioUsd = getScannedPortfolioUsd;
 
 function getEffectivePlanFinancials() {
   const t = currentPlan?.totals;
@@ -1041,9 +1096,16 @@ function getActiveSourceWallet() {
   return getConnectedFamilyWallet(activeFamily);
 }
 
+function withIndefiniteArticle(label) {
+  const s = String(label || '').trim();
+  if (!s) return 'a wallet';
+  return /^[AEIOU]/i.test(s) ? `an ${s}` : `a ${s}`;
+}
+
 function renderEmptyScanState() {
   const meta = familyMetas[activeFamily];
   const famShort = meta?.shortLabel || (activeFamily === 'evm' ? 'EVM' : activeFamily.toUpperCase());
+  const famPhrase = withIndefiniteArticle(famShort);
 
   const badge = document.getElementById('scanModeBadge');
   if (badge) {
@@ -1052,7 +1114,7 @@ function renderEmptyScanState() {
   }
   const sourceSummaryEl = document.getElementById('sourceSummaryText');
   if (sourceSummaryEl) {
-    sourceSummaryEl.textContent = `Connect a ${famShort} wallet or enter an address to scan`;
+    sourceSummaryEl.textContent = `Connect ${famPhrase} wallet or enter an address to scan`;
   }
   const tabLegEl = document.getElementById('tabLegCount');
   if (tabLegEl) tabLegEl.textContent = '0';
@@ -1069,7 +1131,7 @@ function renderEmptyScanState() {
   if (chainFilterBar) chainFilterBar.innerHTML = '';
   const assetListBody = document.getElementById('assetListBody');
   if (assetListBody) {
-    assetListBody.innerHTML = `<div style="text-align:center; padding:42px 16px; color:var(--ink-3); font-size:13px;">Connect a ${escapeHtml(famShort)} wallet or enter an address above to scan balances across chains.</div>`;
+    assetListBody.innerHTML = `<div class="empty-state-msg" style="text-align:center; padding:42px 16px; color:var(--ink-2); font-size:15px; line-height:1.5;">Connect ${escapeHtml(famPhrase)} wallet or enter an address above to scan balances across chains.</div>`;
   }
   const chainQueueList = document.getElementById('chainQueueList');
   if (chainQueueList) chainQueueList.innerHTML = '';
@@ -1127,13 +1189,14 @@ function updateFamilyChrome() {
   }
   if (!currentScan) {
     const famShort = meta?.shortLabel || (activeFamily === 'evm' ? 'EVM' : activeFamily.toUpperCase());
+    const famPhrase = withIndefiniteArticle(famShort);
     const sourceSummaryEl = document.getElementById('sourceSummaryText');
     if (sourceSummaryEl) {
-      sourceSummaryEl.textContent = `Connect a ${famShort} wallet or paste any address to scan`;
+      sourceSummaryEl.textContent = `Connect ${famPhrase} wallet or paste any address to scan`;
     }
     const assetListBody = document.getElementById('assetListBody');
     if (assetListBody) {
-      assetListBody.innerHTML = `<div style="text-align:center; padding:36px 16px; color:var(--ink-2); font-size:13px;">Connect a ${escapeHtml(famShort)} wallet or paste an address above to scan balances across chains.</div>`;
+      assetListBody.innerHTML = `<div class="empty-state-msg" style="text-align:center; padding:36px 16px; color:var(--ink-2); font-size:15px; line-height:1.5;">Connect ${escapeHtml(famPhrase)} wallet or paste an address above to scan balances across chains.</div>`;
     }
   }
   const proofBtn = document.getElementById('verifyProofBtn');
@@ -2036,68 +2099,61 @@ function renderStepHooksStrip() {
 
   const pro = isProMode();
   const prewarmReady = warmStats.warmBatches > 0 || warmStats.warmFlashPlans > 0;
-  let modeBadge = pro ? 'Step Hooks · EOA' : 'Step Hooks Armed';
+  let modeBadge = pro ? 'Standard Wallet · 1-by-1' : 'Fast Sweep Ready';
   let badgeTone = '';
   let subCopy = pro
-    ? 'Standard EOA wallets enforce 1 confirmation per onchain tx. Step hooks pre-warm calldata in <1ms and poll sub-second; enable EIP-7702 Smart Account or Coinbase Smart Wallet for 1-sig atomic batches.'
-    : 'Pre-warms every step in <1ms and confirms sub-second. Use a Smart Wallet to collapse multiple approvals into 1 confirmation or enable Auto-Sign.';
+    ? 'Standard wallets confirm each transaction separately. Transactions are pre-built in the background; use a Smart Wallet for single-signature batches.'
+    : 'Transactions are prepared in advance so confirmations finish quickly. Smart Wallets combine multiple steps into one approval.';
 
   if (autoSession?.active) {
     const minsLeft = Math.max(1, Math.ceil((autoSession.expiresAt - Date.now()) / 60_000));
     modeBadge = `Auto-Sign Active · ${minsLeft}m`;
     badgeTone = 'is-emerald';
     subCopy = pro
-      ? `Scoped ERC-7715 session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (cap $${safeNum(autoSession.maxUsd).toFixed(0)}) — step hooks execute with 0 per-step popups.`
-      : `Scoped session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (cap $${safeNum(autoSession.maxUsd).toFixed(0)}) — steps run automatically with 0 extra popups.`;
+      ? `Scoped session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (max $${safeNum(autoSession.maxUsd).toFixed(0)}) — steps run without extra wallet popups.`
+      : `Session locked to ${shortAddr(autoSession.lockedSolanaDestination)} (max $${safeNum(autoSession.maxUsd).toFixed(0)}) — steps finish without extra popups.`;
   } else if (caps?.anyPermissions) {
-    modeBadge = pro ? 'ERC-7715 Auto-Sign Ready' : 'Auto-Sign Ready';
+    modeBadge = 'Auto-Sign Ready';
     badgeTone = 'is-emerald';
-    subCopy = pro
-      ? 'Wallet supports ERC-7715 scoped permissions: grant 1 bounded 15-minute session to run all step hooks automatically without multiple popups.'
-      : 'Grant 1 bounded 15-minute session to run all steps automatically without multiple wallet popups.';
+    subCopy =
+      'Grant one 15-minute spending session so all sweep steps finish automatically without repeated wallet popups.';
   } else if (caps?.anySupported) {
     const sigTarget = Math.max(1, legs.length || 1);
     const totalCalls = Math.max(sigTarget, stats.totalCalls || (hasFlash ? 3 : sigTarget));
-    modeBadge = pro
-      ? `1-Sig Atomic (${totalCalls} calls → ${sigTarget} ${sigTarget === 1 ? 'sig' : 'sigs'})`
-      : `1-Click Atomic (${totalCalls} steps → ${sigTarget} ${sigTarget === 1 ? 'sign' : 'signs'})`;
+    modeBadge = `1-Click Batch (${totalCalls} steps → ${sigTarget} ${sigTarget === 1 ? 'sign' : 'signs'})`;
     badgeTone = 'is-sky';
-    subCopy = pro
-      ? 'EIP-5792 atomic batching collapses approvals, unwinds, and bridges into 1 confirmation per chain with sub-second adaptive polling.'
-      : 'Batches approvals, unwinds, and bridges into 1 single wallet confirmation per chain with sub-second confirmation.';
+    subCopy =
+      'Combines approvals, withdrawals, and bridges into a single wallet confirmation per chain.';
   } else if (solSignAll && !getConnectedEvmAddress()) {
     modeBadge = '1-Sign Solana Batch Ready';
     badgeTone = 'is-sky';
-    subCopy = pro
-      ? 'Solana wallet supports signAllTransactions — multi-step Solana actions sign once and broadcast via step hooks automatically.'
-      : 'Multi-step Solana actions sign once in a single wallet prompt and finish automatically.';
+    subCopy =
+      'Multi-step Solana actions sign together in a single wallet prompt and complete automatically.';
   }
 
   const chips = [
     {
-      label: prewarmReady ? '1. Pre-warmed <1ms' : '1. Pre-warm Ready',
+      label: prewarmReady ? '1. Routes Ready' : '1. Prepare Routes',
       cls: prewarmReady ? 'is-done' : '',
     },
     {
       label: autoSession?.active
-        ? '2. Auto-Sign (0 popups)'
+        ? '2. Auto-Sign Active'
         : caps?.anySupported
-        ? pro
-          ? '2. EIP-5792 1-Sig Batch'
-          : '2. 1-Sign Atomic Batch'
+        ? '2. Single Batch Approval'
         : hasFlash
-        ? '2. Atomic Flash Unwind'
-        : '2. Auto-Chained Steps',
+        ? '2. Flash Unwind'
+        : '2. Guided Steps',
       cls: activeStepHookStatus?.activeStep === 'sign' ? 'is-active' : '',
     },
     {
-      label: '3. Sub-sec Confirm → Solana',
+      label: '3. Arrive on Solana',
       cls: activeStepHookStatus?.activeStep === 'confirm' ? 'is-active' : '',
     },
   ];
 
   const actionBtnHtml = autoSession?.active
-    ? '<button type="button" class="step-hooks-btn is-ghost" id="revokeAutoSignBtn">Revoke Auto-Sign</button>'
+    ? '<button type="button" class="step-hooks-btn is-ghost" id="revokeAutoSignBtn">Turn Off Auto-Sign</button>'
     : caps?.anyPermissions
     ? '<button type="button" class="step-hooks-btn" id="enableAutoSignBtn">Enable Auto-Sign (15m)</button>'
     : '';
@@ -2106,7 +2162,7 @@ function renderStepHooksStrip() {
   host.classList.toggle('is-autosign', Boolean(autoSession?.active));
   host.innerHTML = `
     <div class="step-hooks-head">
-      <span class="step-hooks-title"><span class="step-hooks-dot${badgeTone === 'is-emerald' ? ' is-emerald' : ''}"></span><span>Step Hooks</span></span>
+      <span class="step-hooks-title"><span class="step-hooks-dot${badgeTone === 'is-emerald' ? ' is-emerald' : ''}"></span><span>Execution Flow</span></span>
       <span class="step-hooks-badge ${badgeTone}">${escapeHtml(modeBadge)}</span>
     </div>
     <p class="step-hooks-sub">${escapeHtml(activeStepHookStatus?.detail || subCopy)}</p>
@@ -3369,7 +3425,7 @@ function renderAssetList() {
   });
 
   if (!filtered.length) {
-    host.innerHTML = `<div style="text-align:center; padding:32px 16px; color:var(--ink-2); font-size:13px;">No assets in this filter.</div>`;
+    host.innerHTML = `<div class="empty-state-msg" style="text-align:center; padding:32px 16px; color:var(--ink-2); font-size:15px; line-height:1.5;">No assets in this filter.</div>`;
     return;
   }
 
@@ -3441,7 +3497,7 @@ function renderAssetList() {
             <div class="asset-row-name-col">
               <div class="asset-row-sym">
                 <span>${escHtml(a.symbol)}</span>
-                ${a.protocol ? `<span class="muted-xs" style="font-weight:400;">${escHtml(defiNorm ? defiNorm.protocolGroup : a.protocol)}</span>` : ''}
+                ${a.protocol && !defiNorm ? `<span class="muted-xs">${escHtml(a.protocol)}</span>` : ''}
                 ${walletTag}
                 ${debtBadge}
               </div>
@@ -3586,39 +3642,54 @@ function renderPreSignProofCard(proof) {
   const feeEstStr = safeNum(proof.protocolFee?.estimatedFeeUsd).toFixed(2);
   const haircutCount = safeInt(proof.haircutDroppedAssets?.length);
 
-  const headerIcon = proof.allChecksSafe ? uiIcon('check-circle', 13) : uiIcon('alert-triangle', 13);
+  const headerIcon = proof.allChecksSafe ? uiIcon('check-circle', 14) : uiIcon('alert-triangle', 14);
   const headerLabel = proof.allChecksSafe
-    ? 'Real-Time Pre-Sign Proof'
+    ? 'Pre-Sign Safety Check Passed'
     : proof.simulatedLive === false
-    ? 'Pre-Flight Only (Not Live-Simulated)'
+    ? 'Pre-Flight Check Only (Offline)'
     : 'Simulation Warning';
+
+  const techProofRows = [
+    `<div class="proof-kv"><span>Verified Wallet</span><strong class="mono">${escapeHtml(shortAddr(proof.userAddress))}</strong></div>`,
+    `<div class="proof-kv"><span>Block Snapshot</span><span class="mono">${escapeHtml(proof.chainName)} #${escapeHtml(blockStr)}</span></div>`,
+    proof.proofDigestSha256
+      ? `<div class="proof-kv"><span>Proof Digest</span><span class="mono">${escapeHtml(shortAddr(proof.proofDigestSha256))}</span></div>`
+      : '',
+    `<div class="proof-kv"><span>Protocol Fee (${escapeHtml(feePctStr)}%)</span><span class="mono">$${escapeHtml(feeEstStr)} (${escapeHtml(proof.protocolFee?.collectionMethod)})</span></div>`,
+    proof.quotedCostBreakdown
+      ? `<div class="proof-kv"><span>Estimated Cost Breakdown</span><span class="mono">${safeNum(proof.quotedCostBreakdown.effectiveCostPct).toFixed(1)}% · gas $${safeNum(proof.quotedCostBreakdown.estimatedGasUsd).toFixed(2)} + bridge/slippage $${safeNum(proof.quotedCostBreakdown.bridgeAndSlippageUsd).toFixed(2)}${safeNum(proof.quotedCostBreakdown.solanaAtaRentUsd) > 0 ? ` + account rent $${safeNum(proof.quotedCostBreakdown.solanaAtaRentUsd).toFixed(2)}` : ''}</span></div>`
+      : '',
+    proof.preSolanaSnapshot
+      ? `<div class="proof-kv"><span>Solana Balance Snapshot</span><span class="mono">${safeNum(proof.preSolanaSnapshot.usdcBalance).toFixed(2)} USDC · slot #${safeInt(proof.preSolanaSnapshot.slot).toLocaleString()}</span></div>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('');
 
   card.innerHTML = `
     <div class="proof-head">
-      <span class="proof-head-title">${headerIcon}<span>${headerLabel} (${escapeHtml(proof.chainName)} #${escapeHtml(blockStr)})</span></span>
-      <span class="mono muted-xs">${escapeHtml(shortAddr(proof.proofDigestSha256))}</span>
+      <span class="proof-head-title">${headerIcon}<span>${headerLabel}</span></span>
+      <span class="mono muted-xs">${escapeHtml(proof.chainName)}</span>
     </div>
-    ${proof.simulationNote ? `<div class="breakeven-banner mono">${escapeHtml(proof.simulationNote)}</div>` : ''}
-    <div class="proof-kv"><span>Wallet Proven</span><strong class="mono">${escapeHtml(shortAddr(proof.userAddress))}</strong></div>
-    <div class="proof-kv"><span>Gas Check</span><span class="proof-kv-val mono">${gasIcon}<span>${escapeHtml(gasLabel)}</span></span></div>
-    <div class="proof-kv"><span>Solana Recipient bytes32</span><span class="proof-kv-val mono">${proof.mintRecipientVerified ? `${uiIcon('check', 12)}<span>Matched bit-for-bit</span>` : `${uiIcon('x-circle', 12)}<span>Mismatch</span>`}</span></div>
-    <div class="proof-kv"><span>Guaranteed Min Output</span><strong class="mono">≥ $${escapeHtml(minNetStr)} ${escapeHtml(proof.outputAsset)}</strong></div>
-    <div class="proof-kv"><span>Protocol Fee (${escapeHtml(feePctStr)}%)</span><span class="mono">$${escapeHtml(feeEstStr)} (${escapeHtml(proof.protocolFee?.collectionMethod)})</span></div>
-    ${
-      proof.quotedCostBreakdown
-        ? `<div class="proof-kv"><span>All-In Quoted Cost</span><span class="mono">${safeNum(proof.quotedCostBreakdown.effectiveCostPct).toFixed(1)}% · gas $${safeNum(proof.quotedCostBreakdown.estimatedGasUsd).toFixed(2)} + bridge/slip $${safeNum(proof.quotedCostBreakdown.bridgeAndSlippageUsd).toFixed(2)}${safeNum(proof.quotedCostBreakdown.solanaAtaRentUsd) > 0 ? ` + ATA $${safeNum(proof.quotedCostBreakdown.solanaAtaRentUsd).toFixed(2)}` : ''}</span></div>`
-        : ''
-    }
+    ${proof.simulationNote ? `<div class="breakeven-banner">${escapeHtml(proof.simulationNote)}</div>` : ''}
+    <div class="proof-kv"><span>Guaranteed Minimum Output</span><strong class="mono">≥ $${escapeHtml(minNetStr)} ${escapeHtml(proof.outputAsset)}</strong></div>
+    <div class="proof-kv"><span>Solana Destination</span><span class="proof-kv-val mono">${proof.mintRecipientVerified ? `${uiIcon('check', 13)}<span>Matched bit-for-bit</span>` : `${uiIcon('x-circle', 13)}<span>Mismatch</span>`}</span></div>
+    <div class="proof-kv"><span>Network Gas</span><span class="proof-kv-val mono">${gasIcon}<span>${escapeHtml(gasLabel)}</span></span></div>
     ${
       haircutCount > 0
-        ? `<div class="breakeven-banner mono">Haircut Gate dropped ${haircutCount} high-cost asset(s) (&gt;50% fee).</div>`
+        ? `<div class="breakeven-banner">Safety filter skipped ${haircutCount} high-cost asset(s) (&gt;50% fee).</div>`
         : ''
     }
-    ${proof.preSolanaSnapshot ? `<div class="proof-kv"><span>Pre-Sweep Solana Snapshot</span><span class="mono">${safeNum(proof.preSolanaSnapshot.usdcBalance).toFixed(2)} USDC · slot #${safeInt(proof.preSolanaSnapshot.slot).toLocaleString()}</span></div>` : ''}
-    ${checkRows ? `<div class="proof-checks">${checkRows}</div>` : ''}
-    <div style="display:flex; justify-content:flex-end; padding-top:4px;">
-      <button type="button" class="text-action mono" id="downloadProofCertBtn">Download Proof Certificate (JSON) ↓</button>
-    </div>
+    <details class="more-details">
+      <summary class="more-details-summary">Technical proof details &amp; certificate</summary>
+      <div class="more-details-body">
+        ${techProofRows}
+        ${checkRows ? `<div class="proof-checks">${checkRows}</div>` : ''}
+        <div style="display:flex; justify-content:flex-end; padding-top:4px;">
+          <button type="button" class="text-action mono" id="downloadProofCertBtn">Download Proof Certificate (JSON) ↓</button>
+        </div>
+      </div>
+    </details>
   `;
   document.getElementById('downloadProofCertBtn')?.addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(proof, null, 2)], { type: 'application/json' });
@@ -3900,8 +3971,7 @@ function renderBackgroundAgentUI() {
         tdStat.append(statBadge);
 
         const tdLinks = document.createElement('td');
-        tdLinks.className = 'mono';
-        tdLinks.style.fontSize = '11.5px';
+        tdLinks.className = 'mono activity-links-cell';
         const evmUrl = safeExplorerTxUrl(leg.explorerUrl, leg.evmTxHash);
         const solUrl = safeExplorerTxUrl('https://solscan.io', leg.solanaTxHash);
         let hasAny = false;
@@ -6988,12 +7058,51 @@ function wireEvents() {
   document.getElementById('navLaunchBtn').addEventListener('click', () => openApp('scanner'));
   document.getElementById('backToSiteBtn').addEventListener('click', showWebsite);
 
-  document.querySelectorAll('[data-open-app]').forEach((btn) => {
-    btn.addEventListener('click', () => openApp(btn.dataset.openApp));
+  // Event delegation for [data-open-app], [data-jump-view], and .app-tab so static and
+  // dynamically rendered navigation buttons (including Portfolio Simulator CTAs) always work cleanly.
+  document.addEventListener('click', (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+
+    const jumpBtn = target.closest('[data-jump-view]');
+    if (jumpBtn) {
+      const destView = jumpBtn.getAttribute('data-jump-view');
+      if (destView) {
+        ev.preventDefault();
+        openApp(destView, {
+          principalUsd: getScannedPortfolioUsd(),
+          source: jumpBtn.getAttribute('data-jump-source') || activeView,
+        });
+      }
+      return;
+    }
+
+    const openBtn = target.closest('[data-open-app]');
+    if (openBtn) {
+      const destView = openBtn.getAttribute('data-open-app');
+      if (destView) {
+        openApp(destView, {
+          principalUsd: destView === 'portfolio' ? getScannedPortfolioUsd() : undefined,
+          source: 'site-nav',
+        });
+      }
+      return;
+    }
+
+    const tabBtn = target.closest('.app-tab[data-view]');
+    if (tabBtn) {
+      const destView = tabBtn.getAttribute('data-view');
+      if (destView) {
+        switchView(destView, { source: 'app-tab' });
+      }
+    }
   });
 
-  document.querySelectorAll('.app-tab').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  window.addEventListener('hashchange', () => {
+    const hashView = String(window.location?.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+    if (hashView && VALID_VIEWS.has(hashView)) {
+      openApp(hashView, { source: 'hashchange' });
+    }
   });
 
   document.querySelectorAll('.ui-mode-btn[data-ui-mode]').forEach((btn) => {
@@ -7173,7 +7282,7 @@ function wireEvents() {
       if (!isValidSolanaBase58(val)) {
         e.target.checked = false;
         manualDestConfirmedAddress = null;
-        showToast('Enter a valid Base58 Solana address before confirming.');
+        showToast('Enter a valid Solana address before confirming.');
       } else {
         manualDestConfirmedAddress = val;
       }
@@ -7727,19 +7836,20 @@ function renderDustStrategyBanner() {
   const eip5792Sigs = safeInt(lastDustPlan.totalEip5792Signatures);
 
   const lanePills = [];
+  const pro = isProMode();
   if (instantCount > 0) {
     lanePills.push(
-      `<span class="dust-lane-pill is-instant">1-Sig Gasless: ${instantCount} (Permit2 / EIP-2612)</span>`
+      `<span class="dust-lane-pill is-instant">${pro ? `1-Sig Gasless: ${instantCount} (Permit2 / EIP-2612)` : `1-Click Gasless: ${instantCount} ${instantCount === 1 ? 'token' : 'tokens'}`}</span>`
     );
   }
   if (legacyCount > 0) {
     lanePills.push(
-      `<span class="dust-lane-pill is-multi">Consolidated Swap: ${legacyCount} legacy ERC-20</span>`
+      `<span class="dust-lane-pill is-multi">${pro ? `Consolidated Swap: ${legacyCount} legacy ERC-20` : `Combined Swap: ${legacyCount} ${legacyCount === 1 ? 'token' : 'tokens'}`}</span>`
     );
   }
   if (savedSigs > 0) {
     lanePills.push(
-      `<span class="dust-lane-pill is-saved">${naiveSigs} → ${optSigs} EOA prompts (−${savedSigs}) · ${eip5792Sigs} on EIP-5792</span>`
+      `<span class="dust-lane-pill is-saved">${pro ? `${naiveSigs} → ${optSigs} wallet prompts (−${savedSigs}) · ${eip5792Sigs} batched` : `Saves ${savedSigs} wallet ${savedSigs === 1 ? 'popup' : 'popups'}`}</span>`
     );
   }
 
@@ -7987,8 +8097,15 @@ function renderAgentsAndPlugins() {
                 </div>
                 <span class="roi-pill ${badgeClass}">${escapeHtml(req.status.replaceAll('_', ' '))}</span>
               </div>
-              <div class="muted-xs mono">Gross $${Number(req.grossUsd).toFixed(2)} → Est. $${Number(req.estimatedNetUsdc).toFixed(2)} USDC · Dest ${escapeHtml(shortAddr(req.solanaDestination))} · Digest ${escapeHtml(shortAddr(req.requestDigestSha256))}</div>
+              <div class="muted-xs mono">Est. $${Number(req.estimatedNetUsdc).toFixed(2)} USDC arriving on Solana (from $${Number(req.grossUsd).toFixed(2)})</div>
               <div class="muted-xs">${escapeHtml(req.decisionReason || '')}</div>
+              <details class="more-details">
+                <summary class="more-details-summary">Technical request details</summary>
+                <div class="more-details-body mono">
+                  <div>Destination: ${escapeHtml(shortAddr(req.solanaDestination))}</div>
+                  <div>Request Digest: ${escapeHtml(shortAddr(req.requestDigestSha256))}</div>
+                </div>
+              </details>
               ${
                 isPending
                   ? `<div class="btn-row" style="margin-top:4px;">
@@ -8035,7 +8152,14 @@ function renderAgentsAndPlugins() {
               </div>
               <span class="roi-pill ${m.active ? 'roi-worth' : 'roi-neg'}">${m.active ? 'Active' : 'Revoked'}</span>
             </div>
-            <div class="muted-xs mono">Caps: $${safeNum(m.maxPerTxUsd)}/tx · $${safeNum(m.remainingDailyUsd)}/$${safeNum(m.dailyCapUsd)} daily left · Auto <= $${safeNum(m.autoApproveUnderUsd)} · Actions: ${escapeHtml((m.allowedActions || []).join(', '))}</div>
+            <div class="muted-xs mono">Limits: up to $${safeNum(m.maxPerTxUsd)} per sweep · $${safeNum(m.remainingDailyUsd)} of $${safeNum(m.dailyCapUsd)} left today · Auto-approves under $${safeNum(m.autoApproveUnderUsd)}</div>
+            <details class="more-details">
+              <summary class="more-details-summary">Allowed actions &amp; mandate ID</summary>
+              <div class="more-details-body mono">
+                <div>Actions: ${escapeHtml((m.allowedActions || []).join(', '))}</div>
+                <div>Mandate ID: ${escapeHtml(m.mandateId)}</div>
+              </div>
+            </details>
             ${
               m.active
                 ? `<div><button type="button" class="btn-outline-sm" data-revoke-mandate="${escapeHtml(m.mandateId)}">Revoke Mandate</button></div>`
@@ -9453,7 +9577,14 @@ function renderAgentHandoffBanner({ agentName, wallet, note }) {
 }
 
 function hydrateFromReviewLink() {
-  if (typeof window === 'undefined' || !window.location?.search) return;
+  if (typeof window === 'undefined') return;
+  const rawHashView = String(window.location?.hash || '').replace(/^#\/?/, '').trim().toLowerCase();
+  if (!window.location?.search) {
+    if (rawHashView && VALID_VIEWS.has(rawHashView)) {
+      openApp(rawHashView, { source: 'hash-boot' });
+    }
+    return;
+  }
   let params;
   try {
     params = new URLSearchParams(window.location.search);
@@ -9467,6 +9598,20 @@ function hydrateFromReviewLink() {
   const rawOutput = (params.get('output') || '').trim().toUpperCase();
   const rawAgent = (params.get('agent') || '').trim().slice(0, 40);
   const rawNote = (params.get('note') || '').trim().slice(0, 160);
+
+  if (viewParam === 'portfolio' || viewParam === 'simulator' || viewParam === 'portfolio-simulator') {
+    const rawPrincipal = Number(params.get('principal') || params.get('principalUsd') || 0);
+    openApp('portfolio', {
+      principalUsd: Number.isFinite(rawPrincipal) && rawPrincipal >= 100 ? rawPrincipal : undefined,
+      source: 'query-param',
+    });
+    return;
+  }
+
+  if (viewParam === 'sol-yield') {
+    openApp('sol-yield', { source: 'query-param' });
+    return;
+  }
 
   if (viewParam === 'ai') {
     if (rawWallet) {
@@ -9482,7 +9627,12 @@ function hydrateFromReviewLink() {
     return;
   }
 
-  if (!rawWallet) return;
+  if (!rawWallet) {
+    if (rawHashView && VALID_VIEWS.has(rawHashView)) {
+      openApp(rawHashView, { source: 'hash-boot' });
+    }
+    return;
+  }
   const detectedFam = detectAddressFamily(rawWallet, rawFamily || undefined);
   if (!detectedFam) return;
 
