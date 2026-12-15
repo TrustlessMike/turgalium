@@ -1280,80 +1280,123 @@ test('Smart-contract DeFi withdrawals (Aave non-USDC, Compound cWETHv3, ERC-4626
     ...overrides,
   });
 
-  // 1. Aave v3 aEthWETH MUST encode WETH_ETH (never the aToken address!) in Pool.withdraw(asset, MAX, to)
-  const aaveWeth = await prepareRealExecution({
-    asset: baseAsset({
-      protocol: 'Aave v3',
-      protocolAddress: '0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2',
-      underlyingSymbol: 'WETH',
-      underlyingAddress: WETH_ETH,
-    }),
-    userAddress: user,
-    solanaDestination: SAMPLE_SOLANA_WALLET,
-  });
-  assert.equal(aaveWeth.provider, 'aave_v3');
-  assert.equal(aaveWeth.transactions[0].to.toLowerCase(), '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2');
-  assert.ok(aaveWeth.transactions[0].data.startsWith('0x69328dec'));
-  assert.ok(
-    aaveWeth.transactions[0].data.toLowerCase().includes(WETH_ETH.slice(2).toLowerCase()),
-    'Aave Pool.withdraw must pass underlying WETH address'
-  );
-  assert.ok(
-    !aaveWeth.transactions[0].data.toLowerCase().includes(A_ETH_WETH.slice(2).toLowerCase()),
-    'Aave Pool.withdraw must NOT pass the aToken address'
-  );
+  // Stub live EVM RPC eth_call (Aave v3 Pool.getUserAccountData 0xbf92857c) so this test is 100% deterministic offline
+  const originalFetch = globalThis.fetch;
+  const word = (v: bigint) => v.toString(16).padStart(64, '0');
+  const aaveZeroDebtHex =
+    '0x' +
+    word(2600_00000000n) + // totalCollateralBase ($2600, 8 decimals)
+    word(0n) + // totalDebtBase ($0 -> safe for MAX withdraw)
+    word(2000_00000000n) + // availableBorrowsBase
+    word(8000n) + // currentLiquidationThreshold (80%)
+    word(7500n) + // ltv (75%)
+    'f'.repeat(64); // healthFactor (max uint256)
 
-  // 2. Compound v3 cWETHv3 MUST target cWETHv3 Comet contract & encode WETH_ETH in withdraw(asset, amount)
-  const compWeth = await prepareRealExecution({
-    asset: baseAsset({
-      id: 'eth:cwethv3',
-      address: C_WETH_V3,
-      symbol: 'cWETHv3',
-      protocol: 'Compound v3',
-      protocolAddress: C_WETH_V3,
-      underlyingSymbol: 'WETH',
-      underlyingAddress: WETH_ETH,
-    }),
-    userAddress: user,
-    solanaDestination: SAMPLE_SOLANA_WALLET,
-    compoundSafetyCheckFn: async () => ({
-      checked: true,
-      protocolId: 'compound_v3',
-      hasActiveBorrow: false,
-      borrowBalanceRaw: 0n,
-      suppliedBalanceRaw: 10n ** 18n,
-      isCollateralized: true,
-      safeForWithdraw: true,
-      reason: 'Verified onchain supplied balance.',
-    }),
-  });
-  assert.equal(compWeth.provider, 'compound_v3');
-  assert.equal(compWeth.transactions[0].to.toLowerCase(), C_WETH_V3.toLowerCase());
-  assert.ok(compWeth.transactions[0].data.startsWith('0xf3fef3a3'));
-  assert.ok(compWeth.transactions[0].data.toLowerCase().includes(WETH_ETH.slice(2).toLowerCase()));
+  globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+    let rpcId: unknown = 1;
+    let callData = '';
+    if (typeof init?.body === 'string') {
+      try {
+        const parsed = JSON.parse(init.body) as {
+          id?: unknown;
+          method?: string;
+          params?: Array<{ data?: string }>;
+        };
+        if (parsed.id !== undefined) rpcId = parsed.id;
+        if (parsed.method === 'eth_call' && typeof parsed.params?.[0]?.data === 'string') {
+          callData = parsed.params[0].data.toLowerCase();
+        }
+      } catch {
+        // Ignore malformed body
+      }
+    }
+    if (callData.startsWith('0xbf92857c')) {
+      return new Response(
+        JSON.stringify({ jsonrpc: '2.0', id: rpcId, result: aaveZeroDebtHex }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected live network fetch in offline DeFi test: ${String(_input)}`);
+  }) as typeof fetch;
 
-  // 3. Sky / Morpho ERC-4626 vault MUST encode redeem(shares, receiver, owner) (0xba087652)
-  const skyVault = await prepareRealExecution({
-    asset: baseAsset({
-      id: 'eth:susds',
-      address: S_USDS,
-      symbol: 'sUSDS',
-      protocol: 'Sky (ERC-4626)',
-      protocolAddress: S_USDS,
-      underlyingSymbol: 'USDS',
-    }),
-    userAddress: user,
-    solanaDestination: SAMPLE_SOLANA_WALLET,
-  });
-  assert.equal(skyVault.provider, 'erc4626');
-  assert.equal(skyVault.transactions[0].to.toLowerCase(), S_USDS.toLowerCase());
-  assert.ok(skyVault.transactions[0].data.startsWith('0xba087652'));
+  try {
+    // 1. Aave v3 aEthWETH MUST encode WETH_ETH (never the aToken address!) in Pool.withdraw(asset, MAX, to)
+    const aaveWeth = await prepareRealExecution({
+      asset: baseAsset({
+        protocol: 'Aave v3',
+        protocolAddress: '0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2',
+        underlyingSymbol: 'WETH',
+        underlyingAddress: WETH_ETH,
+      }),
+      userAddress: user,
+      solanaDestination: SAMPLE_SOLANA_WALLET,
+    });
+    assert.equal(aaveWeth.provider, 'aave_v3');
+    assert.equal(aaveWeth.transactions[0].to.toLowerCase(), '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2');
+    assert.ok(aaveWeth.transactions[0].data.startsWith('0x69328dec'));
+    assert.ok(
+      aaveWeth.transactions[0].data.toLowerCase().includes(WETH_ETH.slice(2).toLowerCase()),
+      'Aave Pool.withdraw must pass underlying WETH address'
+    );
+    assert.ok(
+      !aaveWeth.transactions[0].data.toLowerCase().includes(A_ETH_WETH.slice(2).toLowerCase()),
+      'Aave Pool.withdraw must NOT pass the aToken address'
+    );
 
-  // 4. Multi-chain comma-separated Cosmos addresses match cosmosAdapter & detectAddressFamily
-  const multiCosmos =
-    'cosmos1fl48vsnmsdzcv85q5d2q4z5ajdha8yu34mf0eh,osmo1fl48vsnmsdzcv85q5d2q4z5ajdha8yu3aq6l09,noble1fl48vsnmsdzcv85q5d2q4z5ajdha8yu3acu8pe';
-  assert.equal(cosmosAdapter.matchesAddress(multiCosmos), true);
-  assert.equal(detectAddressFamily(multiCosmos), 'cosmos');
+    // 2. Compound v3 cWETHv3 MUST target cWETHv3 Comet contract & encode WETH_ETH in withdraw(asset, amount)
+    const compWeth = await prepareRealExecution({
+      asset: baseAsset({
+        id: 'eth:cwethv3',
+        address: C_WETH_V3,
+        symbol: 'cWETHv3',
+        protocol: 'Compound v3',
+        protocolAddress: C_WETH_V3,
+        underlyingSymbol: 'WETH',
+        underlyingAddress: WETH_ETH,
+      }),
+      userAddress: user,
+      solanaDestination: SAMPLE_SOLANA_WALLET,
+      compoundSafetyCheckFn: async () => ({
+        checked: true,
+        protocolId: 'compound_v3',
+        hasActiveBorrow: false,
+        borrowBalanceRaw: 0n,
+        suppliedBalanceRaw: 10n ** 18n,
+        isCollateralized: true,
+        safeForWithdraw: true,
+        reason: 'Verified onchain supplied balance.',
+      }),
+    });
+    assert.equal(compWeth.provider, 'compound_v3');
+    assert.equal(compWeth.transactions[0].to.toLowerCase(), C_WETH_V3.toLowerCase());
+    assert.ok(compWeth.transactions[0].data.startsWith('0xf3fef3a3'));
+    assert.ok(compWeth.transactions[0].data.toLowerCase().includes(WETH_ETH.slice(2).toLowerCase()));
+
+    // 3. Sky / Morpho ERC-4626 vault MUST encode redeem(shares, receiver, owner) (0xba087652)
+    const skyVault = await prepareRealExecution({
+      asset: baseAsset({
+        id: 'eth:susds',
+        address: S_USDS,
+        symbol: 'sUSDS',
+        protocol: 'Sky (ERC-4626)',
+        protocolAddress: S_USDS,
+        underlyingSymbol: 'USDS',
+      }),
+      userAddress: user,
+      solanaDestination: SAMPLE_SOLANA_WALLET,
+    });
+    assert.equal(skyVault.provider, 'erc4626');
+    assert.equal(skyVault.transactions[0].to.toLowerCase(), S_USDS.toLowerCase());
+    assert.ok(skyVault.transactions[0].data.startsWith('0xba087652'));
+
+    // 4. Multi-chain comma-separated Cosmos addresses match cosmosAdapter & detectAddressFamily
+    const multiCosmos =
+      'cosmos1fl48vsnmsdzcv85q5d2q4z5ajdha8yu34mf0eh,osmo1fl48vsnmsdzcv85q5d2q4z5ajdha8yu3aq6l09,noble1fl48vsnmsdzcv85q5d2q4z5ajdha8yu3acu8pe';
+    assert.equal(cosmosAdapter.matchesAddress(multiCosmos), true);
+    assert.equal(detectAddressFamily(multiCosmos), 'cosmos');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('Unified multi-wallet scan, Dust Conversion engine, Smart-Contract Agent Mandates, Claude MCP & ChatGPT Plugin', async () => {

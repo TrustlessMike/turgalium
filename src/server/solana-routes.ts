@@ -63,8 +63,10 @@ import {
   runSolHistoricalBacktest,
 } from '../solana/sol-historical-backtest.js';
 import {
+  optimizeLivePortfolioMix,
   runLivePortfolioMonteCarlo,
   type CustomPortfolioWeights,
+  type LivePortfolioMonteCarloInput,
   type PortfolioRegimeId,
   type PortfolioRiskProfile,
 } from '../solana/portfolio-monte-carlo.js';
@@ -1795,7 +1797,11 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
     return true;
   }
 
-  if ((method === 'GET' || method === 'POST') && pathname === '/api/solana/portfolio-monte-carlo') {
+  if (
+    ((method === 'GET' || method === 'POST') && pathname === '/api/solana/portfolio-monte-carlo') ||
+    (method === 'POST' && pathname === '/api/solana/portfolio-monte-carlo/optimize')
+  ) {
+    const isOptimizeRoute = pathname === '/api/solana/portfolio-monte-carlo/optimize';
     const validRiskProfiles = new Set<PortfolioRiskProfile>([
       'balanced',
       'preserve',
@@ -1821,7 +1827,9 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
     let paths: number | undefined;
     let seed: number | undefined;
     let customWeights: CustomPortfolioWeights | undefined;
+    let currentWalletWeights: CustomPortfolioWeights | undefined;
     let useLiveRates = false;
+    let liveTimeoutMs: number | undefined;
 
     const parseFiniteOptional = (raw: unknown): { present: boolean; value?: number; valid: boolean } => {
       if (raw === undefined || raw === null || raw === '') return { present: false, valid: true };
@@ -1839,8 +1847,10 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       return { present: true, valid: false };
     };
 
-    const parseCustomWeightsObject = (
-      rawObj: Record<string, unknown>
+    const parseWeightsObject = (
+      rawObj: Record<string, unknown>,
+      fieldName: 'customWeights' | 'currentWalletWeights',
+      requireNonNegative = false
     ): { ok: true; weights: CustomPortfolioWeights } | { ok: false; error: string } => {
       const keys = ['stable_yield', 'sol_staking', 'jlp_fees', 'sol_loop'] as const;
       const weights: CustomPortfolioWeights = {
@@ -1853,13 +1863,21 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
         if (!Object.hasOwn(rawObj, key)) continue;
         const parsed = parseFiniteOptional(rawObj[key]);
         if (!parsed.valid) {
-          return { ok: false, error: `customWeights.${key} must be a finite number.` };
+          return { ok: false, error: `${fieldName}.${key} must be a finite number.` };
         }
         if (parsed.present) {
+          if (requireNonNegative && parsed.value! < 0) {
+            return { ok: false, error: `${fieldName}.${key} must be a non-negative finite number.` };
+          }
           weights[key] = parsed.value!;
         }
       }
       return { ok: true, weights };
+    };
+
+    const parseLiveFlagQuery = (sp: URLSearchParams): boolean => {
+      const liveParam = (sp.get('live') ?? sp.get('useLiveRates') ?? '').trim().toLowerCase();
+      return liveParam === '1' || liveParam === 'true';
     };
 
     if (method === 'GET') {
@@ -1936,7 +1954,7 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
           reply(400, { ok: false, error: 'customWeights must be an object with sleeve weights.' });
           return true;
         }
-        const checkedW = parseCustomWeightsObject(parsedW);
+        const checkedW = parseWeightsObject(parsedW, 'customWeights');
         if (!checkedW.ok) {
           reply(400, { ok: false, error: checkedW.error });
           return true;
@@ -1953,7 +1971,7 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
           if (wSol !== null) flatObj.sol_staking = wSol;
           if (wJlp !== null) flatObj.jlp_fees = wJlp;
           if (wLoop !== null) flatObj.sol_loop = wLoop;
-          const checkedFlat = parseCustomWeightsObject(flatObj);
+          const checkedFlat = parseWeightsObject(flatObj, 'customWeights');
           if (!checkedFlat.ok) {
             reply(400, { ok: false, error: checkedFlat.error });
             return true;
@@ -1962,8 +1980,34 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
         }
       }
 
-      const liveParam = (sp.get('live') ?? sp.get('useLiveRates') ?? '').trim().toLowerCase();
-      useLiveRates = liveParam === '1' || liveParam === 'true';
+      const rawWalletWeightsJson = sp.get('currentWalletWeights');
+      if (rawWalletWeightsJson !== null && rawWalletWeightsJson.trim() !== '') {
+        let parsedCw: unknown;
+        try {
+          parsedCw = JSON.parse(rawWalletWeightsJson);
+        } catch {
+          reply(400, { ok: false, error: 'currentWalletWeights query parameter must be valid JSON.' });
+          return true;
+        }
+        if (!isPlainRecord(parsedCw)) {
+          reply(400, { ok: false, error: 'currentWalletWeights must be an object with sleeve weights.' });
+          return true;
+        }
+        const checkedCw = parseWeightsObject(parsedCw, 'currentWalletWeights', true);
+        if (!checkedCw.ok) {
+          reply(400, { ok: false, error: checkedCw.error });
+          return true;
+        }
+        currentWalletWeights = checkedCw.weights;
+      }
+
+      useLiveRates = parseLiveFlagQuery(sp);
+      const timeoutParsed = parseFiniteOptional(sp.get('liveTimeoutMs'));
+      if (!timeoutParsed.valid || (timeoutParsed.present && (timeoutParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'liveTimeoutMs must be a positive finite number.' });
+        return true;
+      }
+      if (timeoutParsed.present) liveTimeoutMs = timeoutParsed.value;
     } else {
       let rawBody: unknown;
       try {
@@ -2051,7 +2095,7 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
           reply(400, { ok: false, error: 'customWeights must be an object with sleeve weights.' });
           return true;
         }
-        const checkedW = parseCustomWeightsObject(rawBody.customWeights);
+        const checkedW = parseWeightsObject(rawBody.customWeights, 'customWeights');
         if (!checkedW.ok) {
           reply(400, { ok: false, error: checkedW.error });
           return true;
@@ -2059,25 +2103,65 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
         customWeights = checkedW.weights;
       }
 
-      if (rawBody.useLiveRates === true || rawBody.live === true) {
-        useLiveRates = true;
+      if (rawBody.currentWalletWeights !== undefined && rawBody.currentWalletWeights !== null) {
+        if (!isPlainRecord(rawBody.currentWalletWeights)) {
+          reply(400, { ok: false, error: 'currentWalletWeights must be an object with sleeve weights.' });
+          return true;
+        }
+        const checkedCw = parseWeightsObject(
+          rawBody.currentWalletWeights,
+          'currentWalletWeights',
+          true
+        );
+        if (!checkedCw.ok) {
+          reply(400, { ok: false, error: checkedCw.error });
+          return true;
+        }
+        currentWalletWeights = checkedCw.weights;
       }
+
+      const rawLive = rawBody.useLiveRates !== undefined ? rawBody.useLiveRates : rawBody.live;
+      if (rawLive === undefined || rawLive === null) {
+        useLiveRates = parseLiveFlagQuery(url.searchParams);
+      } else if (typeof rawLive === 'boolean') {
+        useLiveRates = rawLive;
+      } else if (rawLive === 1 || rawLive === '1' || rawLive === 'true') {
+        useLiveRates = true;
+      } else if (rawLive === 0 || rawLive === '0' || rawLive === 'false') {
+        useLiveRates = false;
+      } else {
+        reply(400, { ok: false, error: 'useLiveRates must be a boolean.' });
+        return true;
+      }
+
+      const timeoutParsed = parseFiniteOptional(rawBody.liveTimeoutMs);
+      if (!timeoutParsed.valid || (timeoutParsed.present && (timeoutParsed.value ?? 0) <= 0)) {
+        reply(400, { ok: false, error: 'liveTimeoutMs must be a positive finite number.' });
+        return true;
+      }
+      if (timeoutParsed.present) liveTimeoutMs = timeoutParsed.value;
     }
 
+    const simInput: LivePortfolioMonteCarloInput = {
+      principalUsd,
+      horizonDays,
+      targetReturnPct,
+      maxDrawdownTolerancePct,
+      monthlyContributionUsd,
+      riskProfile,
+      regimeFocus,
+      paths,
+      seed,
+      customWeights,
+      currentWalletWeights,
+      useLiveRates,
+      liveTimeoutMs,
+    };
+
     try {
-      const result = await runLivePortfolioMonteCarlo({
-        principalUsd,
-        horizonDays,
-        targetReturnPct,
-        maxDrawdownTolerancePct,
-        monthlyContributionUsd,
-        riskProfile,
-        regimeFocus,
-        paths,
-        seed,
-        customWeights,
-        useLiveRates,
-      });
+      const result = isOptimizeRoute
+        ? await optimizeLivePortfolioMix(simInput)
+        : await runLivePortfolioMonteCarlo(simInput);
       reply(200, result);
     } catch (err) {
       reply(400, {
@@ -2085,6 +2169,8 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
         error:
           err instanceof Error
             ? err.message
+            : isOptimizeRoute
+            ? 'Failed to optimize Portfolio Monte Carlo allocation.'
             : 'Failed to run Portfolio Monte Carlo simulation.',
       });
     }
