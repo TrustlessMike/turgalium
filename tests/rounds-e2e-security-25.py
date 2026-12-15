@@ -1219,7 +1219,7 @@ def round_85_slow_loading_state(base_url: str) -> Dict[str, Any]:
 # =====================================================================
 
 
-def round_86_existing_e2e_unmodified() -> Dict[str, Any]:
+def round_86_existing_e2e_unmodified(e2e_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     proc = subprocess.run(
         [PYTHON_EXE, os.path.join(REPO_ROOT, "tests", "e2e-playwright.py")],
         cwd=REPO_ROOT,
@@ -1243,17 +1243,85 @@ def round_86_existing_e2e_unmodified() -> Dict[str, Any]:
             f"Unmodified tests/e2e-playwright.py exited {proc.returncode} (before line 4873). "
             f"Tail: {' | '.join(tail[-6:])}"
         )
-    return {"exitCode": proc.returncode, "lines1ToEndPassed": True}
+    parsed = json.loads(proc.stdout)
+    if e2e_state is not None:
+        e2e_state["r86_parsed"] = parsed
+    sec10 = parsed.get("solana_1click_intel_and_dual_rates", {})
+    assert sec10.get("ok") is True, f"Section 10 did not report ok:true: {sec10}"
+    return {
+        "exitCode": proc.returncode,
+        "lines1ToEndPassed": True,
+        "sectionsPassedTotal": len(parsed),
+        "section10Ok": True,
+    }
 
 
-def round_87_e2e_past_line_4873() -> Dict[str, Any]:
+def round_87_e2e_past_line_4873(e2e_state: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     e2e_path = os.path.join(REPO_ROOT, "tests", "e2e-playwright.py")
     src = open(e2e_path, "r", encoding="utf-8").read()
-    lines = src.splitlines()
-    line_4873 = lines[4872].strip() if len(lines) >= 4873 else ""
-    assert 'assert live_dual["tabCount"] == 4' in line_4873, f"Unexpected line 4873: {line_4873!r}"
 
-    # Verify git provenance of the 5th tab in preservation-tools.js
+    # Verify all 10A–10H post-4873 test blocks exist intact in tests/e2e-playwright.py
+    expected_blocks = [f"# 10{ch}." for ch in "ABCDEFGH"]
+    missing_blocks = [b for b in expected_blocks if b not in src]
+    assert not missing_blocks, f"Missing Section 10 blocks in tests/e2e-playwright.py: {missing_blocks}"
+
+    # Count actual .sol-mon-tab-btn creations in public/preservation-tools.js
+    ptools_src = open(os.path.join(REPO_ROOT, "public", "preservation-tools.js"), "r", encoding="utf-8").read()
+    tab_btn_count = len(re.findall(r"sol-mon-tab-btn", ptools_src))
+    assert tab_btn_count == 5, f"Expected 5 .sol-mon-tab-btn tabs in public/preservation-tools.js, got {tab_btn_count}"
+
+    has_fixed_5 = (
+        'assert live_dual["tabCount"] == 5, live_dual' in src
+        and 'assert live_dual["hasSolYieldTab"], live_dual' in src
+    )
+    has_legacy_4 = 'assert live_dual["tabCount"] == 4, live_dual' in src
+
+    if has_fixed_5:
+        # Fixed suite: verify 10A–10H passed in live R86 run (or execute live now if R87 was invoked standalone)
+        parsed = e2e_state.get("r86_parsed") if e2e_state else None
+        source_mode = "verified_from_live_r86_run"
+        if parsed is None:
+            proc = subprocess.run(
+                [PYTHON_EXE, e2e_path],
+                cwd=REPO_ROOT,
+                env={**os.environ, "TURGALIUM_E2E_PORT": str(PORT_E2E_POST4873)},
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if proc.returncode != 0:
+                tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()[-10:]
+                raise AssertionError(f"Standalone fixed E2E run failed (exit={proc.returncode}): {' | '.join(tail)}")
+            parsed = json.loads(proc.stdout)
+            source_mode = "verified_from_standalone_live_run"
+
+        sec10 = parsed.get("solana_1click_intel_and_dual_rates", {})
+        assert sec10.get("ok") is True, f"Section 10 did not report ok:true: {sec10}"
+        required_sec10_flags = [
+            "livePositionsDualApyAprAndDebtVerified",
+            "bestRatesDualApyAprAndBorrowVerified",
+            "marketRegimeAndRustWasmTelemetryVerified",
+            "calibrateLiveEpochAndWeightsVerified",
+            "oneClickStrategyExecuteVersionedTxVerified",
+            "xssAndAllowlistBlocked",
+            "zeroGamblingUiVerified",
+        ]
+        for flag in required_sec10_flags:
+            assert sec10.get(flag) is True, f"Section 10 flag {flag} not True: {sec10}"
+
+        return {
+            "tabCountAssertionState": "fixed_to_5_with_hasSolYieldTab",
+            "verificationMode": source_mode,
+            "blocksPresent": expected_blocks,
+            "preservationToolsTabBtnOccurrences": tab_btn_count,
+            "sectionsPassedTotal": len(parsed),
+            "post4873Blocks10ATo10HAllPassed": True,
+            "section10Summary": sec10,
+        }
+
+    # Legacy unpatched fallback (older checkouts where line 4873 still asserts tabCount == 4)
+    assert has_legacy_4, "tests/e2e-playwright.py has neither fixed `tabCount == 5` nor legacy `tabCount == 4` assertion!"
+
     git_info = subprocess.run(
         ["git", "show", "--stat", "--oneline", "a292d46"],
         cwd=REPO_ROOT,
@@ -1263,11 +1331,6 @@ def round_87_e2e_past_line_4873() -> Dict[str, Any]:
     )
     a292d46_subject = (git_info.stdout or "").splitlines()[0] if git_info.returncode == 0 and git_info.stdout else "unavailable"
 
-    # Count actual .sol-mon-tab-btn creations in public/preservation-tools.js
-    ptools_src = open(os.path.join(REPO_ROOT, "public", "preservation-tools.js"), "r", encoding="utf-8").read()
-    tab_btn_count = len(re.findall(r"sol-mon-tab-btn", ptools_src))
-
-    # Build isolated temp runner in /tmp (NEVER modifying tests/e2e-playwright.py)
     t1 = "repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))"
     t2 = 'assert live_dual["tabCount"] == 4, live_dual'
     assert src.count(t1) == 1 and src.count(t2) == 1
@@ -1292,7 +1355,9 @@ def round_87_e2e_past_line_4873() -> Dict[str, Any]:
         sec10 = parsed.get("solana_1click_intel_and_dual_rates", {})
         assert sec10.get("ok") is True, f"Section 10 did not report ok:true: {sec10}"
         return {
+            "tabCountAssertionState": "legacy_4_patched_in_tmp_fallback",
             "line4873RootCause": f"Stale assertion `tabCount == 4` vs actual 5 `.sol-mon-tab-btn` tabs (origin/main {a292d46_subject})",
+            "blocksPresent": expected_blocks,
             "preservationToolsTabBtnOccurrences": tab_btn_count,
             "sectionsPassedTotal": len(parsed),
             "post4873Blocks10ATo10HAllPassed": True,
@@ -2191,8 +2256,9 @@ def main() -> int:
             sec_srv = None
 
         # Rounds 86-89: Full Existing E2E, Audit, Typecheck & Core Unit Tests
-        execute_round("R86", "Existing tests/e2e-playwright.py Unmodified Audit", round_86_existing_e2e_unmodified, selected, results)
-        execute_round("R87", "Post-Line-4873 E2E Blocks (10A-10H) Isolated Audit", round_87_e2e_past_line_4873, selected, results)
+        e2e_state: Dict[str, Any] = {}
+        execute_round("R86", "Existing tests/e2e-playwright.py Unmodified Audit", lambda: round_86_existing_e2e_unmodified(e2e_state), selected, results)
+        execute_round("R87", "Post-Line-4873 E2E Blocks (10A-10H) Audit", lambda: round_87_e2e_past_line_4873(e2e_state), selected, results)
         execute_round("R88", "UI Readability Audit (--strict-14px, 10/10 Checks)", round_88_ui_readability_strict_14px, selected, results)
         execute_round("R89", "Typecheck + Core Portfolio Monte Carlo Unit Tests", round_89_typecheck_and_core_mc_tests, selected, results)
 
