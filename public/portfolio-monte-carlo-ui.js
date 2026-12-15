@@ -1791,7 +1791,7 @@
   function syncLiveRatesUI() {
     if (!dom.liveRatesToggle) return;
     const isOn = Boolean(state.useLiveRates);
-    const dataSource = state.data?.dataSource || null;
+    const dataSource = state.data?.liveRatesSummary?.source || state.data?.dataSource || null;
     const isFallback = isOn && !state.isLoading && dataSource === 'calibrated_baseline_fallback';
     const isLiveConfirmed = isOn && !state.isLoading && dataSource === 'live_solana_vaults';
 
@@ -2274,13 +2274,14 @@
     const badgeRow = el('div', 'pmc-badge-row');
     badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Your Current Wallet vs Recommended'));
     if (comp?.vsRecommended && Number.isFinite(Number(comp.vsRecommended.deltaGoalSuccessProbPct))) {
+      // Backend sign convention: vsRecommended deltas are (currentWallet - recommended)
       const deltaGoal = Number(comp.vsRecommended.deltaGoalSuccessProbPct);
-      const pillClass = deltaGoal > 0.5 ? 'pmc-pill-emerald' : deltaGoal < -0.5 ? 'pmc-pill-amber' : 'pmc-pill-neutral';
+      const pillClass = deltaGoal < -0.5 ? 'pmc-pill-emerald' : deltaGoal > 0.5 ? 'pmc-pill-teal' : 'pmc-pill-neutral';
       const pillText =
-        deltaGoal > 0.5
-          ? `Recommended boosts goal odds by +${Number(deltaGoal.toFixed(1))}%`
-          : deltaGoal < -0.5
-          ? `Your wallet leads goal odds by +${Number(Math.abs(deltaGoal).toFixed(1))}%`
+        deltaGoal < -0.5
+          ? `Recommended boosts goal odds by +${Number(Math.abs(deltaGoal).toFixed(1))}%`
+          : deltaGoal > 0.5
+          ? `Your wallet leads goal odds by +${Number(deltaGoal.toFixed(1))}%`
           : 'Similar goal odds to Recommended';
       badgeRow.appendChild(el('span', `pmc-pill ${pillClass}`, pillText));
     }
@@ -2322,6 +2323,15 @@
         el('span', 'pmc-wallet-metric-sub', 'Your wallet vs Recommended')
       );
 
+      const medDelta = Number(comp.vsRecommended?.deltaMedianEndUsd);
+      const medSubText = !Number.isFinite(medDelta)
+        ? 'Median simulated outcome'
+        : medDelta < -50
+        ? `Recommended adds +${fmtUsd(Math.abs(medDelta))}`
+        : medDelta > 50
+        ? `Your wallet adds +${fmtUsd(medDelta)}`
+        : 'Similar typical ending value';
+
       const medCell = el('div', 'pmc-wallet-metric');
       medCell.append(
         el('span', 'pmc-wallet-metric-k', 'Typical Ending Value'),
@@ -2330,14 +2340,17 @@
           'pmc-wallet-metric-v',
           `${fmtUsdCompact(wm.medianEndUsd)} vs ${fmtUsdCompact(rec?.medianEndUsd ?? rm.medianEndUsd)}`
         ),
-        el(
-          'span',
-          'pmc-wallet-metric-sub',
-          Number.isFinite(Number(comp.vsRecommended?.deltaMedianEndUsd))
-            ? `${fmtSignedUsd(comp.vsRecommended.deltaMedianEndUsd)} difference`
-            : 'Median simulated outcome'
-        )
+        el('span', 'pmc-wallet-metric-sub', medSubText)
       );
+
+      const ddDelta = Number(comp.vsRecommended?.deltaMaxDrawdownPct);
+      const ddSubText = !Number.isFinite(ddDelta)
+        ? 'Peak-to-trough dip'
+        : ddDelta > 0.5
+        ? `Your wallet dips ${Number(ddDelta.toFixed(1))}% deeper`
+        : ddDelta < -0.5
+        ? `Your wallet dips ${Number(Math.abs(ddDelta).toFixed(1))}% less`
+        : 'Similar peak-to-trough dip';
 
       const dropCell = el('div', 'pmc-wallet-metric');
       dropCell.append(
@@ -2347,7 +2360,7 @@
           'pmc-wallet-metric-v',
           `-${fmtPct(Math.abs(safeNum(wm.expectedMaxDrawdownPct, 0)), 1)} vs -${fmtPct(Math.abs(safeNum(rm.expectedMaxDrawdownPct, 0)), 1)}`
         ),
-        el('span', 'pmc-wallet-metric-sub', 'Peak-to-trough dip')
+        el('span', 'pmc-wallet-metric-sub', ddSubText)
       );
 
       metricsGrid.append(oddsCell, medCell, dropCell);
