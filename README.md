@@ -79,6 +79,26 @@ npm run start
 # Open http://127.0.0.1:4420
 ```
 
+## Historical backtests
+
+Open **Portfolio Simulator → Backtest these portfolios** to compare six allocations, a version with more USDC, and USDC lending. **Simulate More USDC** copies the previewed weights into the custom simulation. **Undo Change** restores your prior settings. The historical comparison always starts with $10,000 and no deposits. It is separate from the simulator's cash flows.
+
+Open **SOL Yield** to compare SOL and USD performance, collateral valuations, trade timing and a held-out period. Neither tool needs a wallet. The results are modeled scenarios and exclude some trading and protocol risks.
+
+From a source checkout with Node 22 and dependencies installed, save public data and replay it offline with new filenames.
+
+```bash
+mkdir -p .turgalium-data/backtests
+npm run backtest:portfolio -- --weights 35,25,25,15 --save-input .turgalium-data/backtests/portfolio-input.json --output .turgalium-data/backtests/portfolio.json
+npm run backtest:sol -- --save-input .turgalium-data/backtests/sol-input.json --output .turgalium-data/backtests/sol.json
+npm run backtest:portfolio -- --input .turgalium-data/backtests/portfolio-input.json --weights 35,20,45,0
+npm run backtest:sol -- --input .turgalium-data/backtests/sol-input.json
+```
+
+Portfolio weights are percentages for USDC lending, jupSOL, JLP and modeled growth, in that order. They must sum to 100 with at most one decimal per value. For a fixed download window use `--start YYYY-MM-DD --end YYYY-MM-DD` with 90 to 730 elapsed days. Both dates are included and must be completed UTC days. Offline snapshots fix the dates. Each command prints a SHA-256 digest of the normalized input and refuses to overwrite a file.
+
+See the [December 28, 2026 backtest](docs/research/backtest-2026-12-28.md) for the data, cost assumptions, cross-checks and limitations.
+
 ## Self-Hosting with Docker (`docker compose up`)
 
 Turgalium ships with a hardened multi-stage `node:22-slim` [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) (non-root user, persistent `/data` volume, `/api/health` healthcheck, fail-closed auth), and [`fly.toml`](fly.toml).

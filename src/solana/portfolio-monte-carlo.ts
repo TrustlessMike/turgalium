@@ -191,6 +191,8 @@ export interface PortfolioEvaluation {
 export interface PortfolioBestRecommendation {
   portfolioId: PortfolioArchetypeId;
   portfolioName: string;
+  selectionBasis: 'profile_score' | 'goal_and_drawdown';
+  cleanWinHits: number;
   headline: string;
   whyItWins: string[];
   mainRisk: string;
@@ -274,6 +276,8 @@ export interface PortfolioLiveRatesSummary {
   source: 'calibrated_baseline' | 'live_solana_vaults' | 'calibrated_baseline_fallback';
   fetchedAt: string | null;
   ratesCount: number;
+  degradedSources?: string[];
+  baselineSleeves?: PortfolioAllocationKey[];
   note: string;
 }
 
@@ -332,9 +336,21 @@ export interface PortfolioOptimizeResponse {
   baselineGoalSuccessProbPct: number;
   optimizedGoalSuccessProbPct: number;
   deltaGoalSuccessProbPct: number;
+  /** New simulated paths for the frozen winner and baseline, never used in the search. */
+  validation: PortfolioOptimizationValidation;
   headline: string;
   explanation: string;
   simulation: PortfolioMonteCarloResponse;
+}
+
+export interface PortfolioOptimizationValidation {
+  seed: number;
+  paths: number;
+  baselineCleanWinProbPct: number;
+  optimizedCleanWinProbPct: number;
+  deltaCleanWinProbPct: number;
+  optimizedOnlyWins: number;
+  baselineOnlyWins: number;
 }
 
 export interface PortfolioPresetSpec {
@@ -452,6 +468,9 @@ const REGIME_LABEL_MAP: Record<PortfolioRegimeId, string> = {
 };
 
 const RISK_FREE_PCT = 4.2;
+export const LOOP_TARGET_LEVERAGE = 2.1;
+export const LOOP_JLP_WEIGHT = 0.55;
+export const LOOP_SOL_WEIGHT = 0.45;
 
 // ---------------------------------------------------------------------------
 // Math & Formatting Utilities
@@ -813,46 +832,47 @@ function buildAllocationsArray(
   return items;
 }
 
+/** Reprice the modeled net carry for changes in the two collateral yields and debt cost. */
+function impliedLoopNetApyPct(rates: PortfolioMarketYieldCalibration): number {
+  const base = CALIBRATED_BASELINE_YIELDS;
+  const change = (key: keyof PortfolioMarketYieldCalibration) =>
+    Math.log1p(rates[key] / 100) - Math.log1p(base[key] / 100);
+  const carry = Math.log1p(base.solLoopNetApyPct / 100)
+    + LOOP_TARGET_LEVERAGE * (LOOP_JLP_WEIGHT * change('jlpFeeApyPct') + LOOP_SOL_WEIGHT * change('solStakingApyPct'))
+    - (LOOP_TARGET_LEVERAGE - 1) * change('borrowBaseApyPct');
+  return round2(Math.expm1(carry) * 100);
+}
+
+function validYieldOverrides(raw?: Partial<PortfolioMarketYieldCalibration>) {
+  const values: Partial<PortfolioMarketYieldCalibration> = {};
+  if (!raw) return values;
+  for (const key of Object.keys(CALIBRATED_BASELINE_YIELDS) as (keyof PortfolioMarketYieldCalibration)[]) {
+    const rate = raw[key];
+    if (Object.hasOwn(raw, key) && typeof rate === 'number' && Number.isFinite(rate)
+      && (rate >= 0 || (key === 'solLoopNetApyPct' && rate > -100))) {
+      values[key] = rate;
+    }
+  }
+  return values;
+}
+
 function normalizeYieldCalibration(
   overrides?: Partial<PortfolioMarketYieldCalibration>
 ): PortfolioMarketYieldCalibration {
-  return {
-    stableYieldApyPct: round2(
-      clamp(
-        overrides?.stableYieldApyPct ?? CALIBRATED_BASELINE_YIELDS.stableYieldApyPct,
-        2.0,
-        20.0
-      )
-    ),
-    solStakingApyPct: round2(
-      clamp(
-        overrides?.solStakingApyPct ?? CALIBRATED_BASELINE_YIELDS.solStakingApyPct,
-        3.0,
-        14.0
-      )
-    ),
-    jlpFeeApyPct: round2(
-      clamp(
-        overrides?.jlpFeeApyPct ?? CALIBRATED_BASELINE_YIELDS.jlpFeeApyPct,
-        10.0,
-        45.0
-      )
-    ),
-    solLoopNetApyPct: round2(
-      clamp(
-        overrides?.solLoopNetApyPct ?? CALIBRATED_BASELINE_YIELDS.solLoopNetApyPct,
-        12.0,
-        55.0
-      )
-    ),
-    borrowBaseApyPct: round2(
-      clamp(
-        overrides?.borrowBaseApyPct ?? CALIBRATED_BASELINE_YIELDS.borrowBaseApyPct,
-        2.0,
-        25.0
-      )
-    ),
+  // Keep conservative upper limits. Never turn a low observed rate into a higher one.
+  const supplied = validYieldOverrides(overrides);
+  const rates = { ...CALIBRATED_BASELINE_YIELDS, ...supplied };
+  const result = {
+    stableYieldApyPct: round2(Math.min(rates.stableYieldApyPct, 20)),
+    solStakingApyPct: round2(Math.min(rates.solStakingApyPct, 14)),
+    jlpFeeApyPct: round2(Math.min(rates.jlpFeeApyPct, 45)),
+    solLoopNetApyPct: round2(clamp(rates.solLoopNetApyPct, -99.99, 55)),
+    borrowBaseApyPct: round2(Math.min(rates.borrowBaseApyPct, 25)),
   };
+  if (supplied.solLoopNetApyPct === undefined) {
+    result.solLoopNetApyPct = Math.min(impliedLoopNetApyPct(result), 55);
+  }
+  return result;
 }
 
 interface ResolvedConfig {
@@ -1138,9 +1158,13 @@ function generateSleeveReturnGrid(
   const solStakeBaseRate = Math.log(1 + yields.solStakingApyPct / 100);
   const jlpFeeBaseRate = Math.log(1 + yields.jlpFeeApyPct / 100);
   const borrowBaseRate = Math.log(1 + yields.borrowBaseApyPct / 100);
+  // The base loop already earns the underlying SOL/JLP yield and pays its debt.
+  // Apply a supplied change in *net* loop APY to leveraged equity only once.
+  const loopSpread = Math.log1p(yields.solLoopNetApyPct / 100) -
+    Math.log1p(impliedLoopNetApyPct(yields) / 100);
+  const loopSpreadByStep = schedule.stepDays.map(days => Math.expm1(loopSpread * days / 365));
 
   // Loop leverage target parameters (capped Kelly loop ~2.1x with auto-delever at 72% LTV, liquidation at 84% LTV)
-  const loopTargetLev = 2.1;
   const loopDeleverLtv = 0.72;
   const loopMaintLtv = 0.84;
   const loopSwapSlippage = 0.0025; // 25 bps per unwind/relever leg
@@ -1185,10 +1209,9 @@ function generateSleeveReturnGrid(
       // Causal GARCH(1,1) conditional variance multiplier around unit mean (omega + alpha + beta = 1.0)
       let garchVar = regime === 'stress' ? 1.25 : 1.0;
 
-      // Explicit collateral/debt tracking for the leveraged `sol_loop` sleeve
-      let loopEquity = 1.0;
-      let loopCollateral = loopTargetLev;
-      let loopDebt = loopTargetLev - 1.0;
+      // Track debt per dollar of remaining loop equity. The actual balance
+      // lives in the portfolio ledger, so a wipeout cannot mint new capital.
+      let debtPerDollar = LOOP_TARGET_LEVERAGE - 1;
       let loopCooldownDays = 0;
       let pathLoopLiq = 0;
 
@@ -1260,56 +1283,40 @@ function generateSleeveReturnGrid(
 
         // 5. Smart Kelly Growth Loops sleeve (`sol_loop`):
         // Underlying collateral = 55% JLP + 45% SOL-LST with explicit debt, borrow spikes & liquidation modeling
-        const prevLoopEq = Math.max(0.03, loopEquity);
-        const colRet = 0.55 * rJlp[idx]! + 0.45 * rSol[idx]!;
-        // Slight extra active spread alpha when calm/bull from LST-SOL E-mode carry
-        const emodeCarryBonus = st === 0 || st === 1 ? 0.025 * dtYears : 0;
+        const colRet = LOOP_JLP_WEIGHT * rJlp[idx]! + LOOP_SOL_WEIGHT * rSol[idx]!;
+        const leveraged = debtPerDollar > 0;
+        const emodeCarryBonus = leveraged && (st === 0 || st === 1) ? 0.025 * dtYears : 0;
         const borrowMult = BORROW_RATE_MULT[st] ?? 1.0;
         const borrowRate = borrowBaseRate * borrowMult * (crashSolMult < 1 ? 1.35 : 1.0);
-        const debtGrowth = Math.exp(borrowRate * dtYears);
+        const extraCarry = leveraged ? loopSpreadByStep[s]! : 0;
+        const collateral = Math.max(0, (1 + debtPerDollar) * (1 + colRet + emodeCarryBonus) + extraCarry);
+        const debt = debtPerDollar * Math.exp(borrowRate * dtYears);
+        let equity = collateral - debt;
 
-        loopCollateral = Math.max(0, loopCollateral * (1 + colRet + emodeCarryBonus));
-        loopDebt = loopDebt * debtGrowth;
-        loopEquity = loopCollateral - loopDebt;
-
-        if (loopDebt > 1e-6) {
-          const ltv = loopCollateral > 1e-6 ? loopDebt / loopCollateral : 10;
-          if (ltv >= loopMaintLtv || loopEquity <= 0.04) {
-            // Forced liquidation: 10% collateral liquidation penalty, debt wiped
+        if (leveraged) {
+          const ltv = collateral > 0 ? debt / collateral : Infinity;
+          if (ltv >= loopMaintLtv) {
+            // Forced liquidation charges 10% of collateral before repaying debt.
+            // A shortfall writes off this sleeve. Fresh deposits can still enter.
             pathLoopLiq = 1;
-            const residual = Math.max(0.04, loopCollateral * 0.90 - loopDebt);
-            loopEquity = residual;
-            loopCollateral = residual;
-            loopDebt = 0;
+            equity = Math.max(0, collateral * 0.90 - debt);
+            debtPerDollar = 0;
             loopCooldownDays = 45;
           } else if (ltv >= loopDeleverLtv || (st === 3 && crashSolMult < 0.85)) {
-            // Guarded auto-delever back to 1x spot before liquidation
-            const unwindCost = loopDebt * loopSwapSlippage * 1.4;
-            loopEquity = Math.max(0.05, loopEquity - unwindCost);
-            loopCollateral = loopEquity;
-            loopDebt = 0;
+            equity = Math.max(0, equity - debt * loopSwapSlippage * 1.4);
+            debtPerDollar = 0;
             loopCooldownDays = 25;
+          } else {
+            debtPerDollar = debt / equity;
           }
         } else {
           loopCooldownDays = Math.max(0, loopCooldownDays - dtDays);
-          if (loopCooldownDays === 0 && (st === 0 || st === 1) && loopEquity > 0.08) {
-            // Re-enter guarded target leverage once market stabilizes
-            const addDebt = loopEquity * (loopTargetLev - 1);
-            const enterCost = addDebt * loopSwapSlippage;
-            loopEquity = Math.max(0.05, loopEquity - enterCost);
-            loopCollateral = loopEquity * loopTargetLev;
-            loopDebt = loopCollateral - loopEquity;
+          if (loopCooldownDays === 0 && (st === 0 || st === 1)) {
+            debtPerDollar = LOOP_TARGET_LEVERAGE - 1;
+            equity *= 1 - debtPerDollar * loopSwapSlippage;
           }
         }
-
-        const stepLoopRet = clamp(loopEquity / prevLoopEq - 1, -0.85, 2.8);
-        rLoop[idx] = stepLoopRet;
-        // Re-anchor loop equity cleanly to prevent float underflow on multi-year stress
-        if (loopEquity < 0.05) {
-          loopEquity = 0.05;
-          loopCollateral = 0.05;
-          loopDebt = 0;
-        }
+        rLoop[idx] = equity - 1;
 
         // Update causal GARCH(1,1) variance AFTER step s shock (standardized innovation keeps E[garchVar] ≈ 1.0)
         const sq = Math.min(7.5, rawTSol * rawTSol);
@@ -1339,6 +1346,7 @@ function generateSleeveReturnGrid(
 
 interface RawPortfolioSimOutput {
   metrics: PortfolioMetrics;
+  cleanWinHits: number;
   rawSuccessScore: number;
   fanChart: PortfolioFanChartPoint[];
   histogram: PortfolioHistogramBin[];
@@ -1421,26 +1429,34 @@ function buildHistogram(
     hi = Math.max(lo + 1, maxAll + 0.5);
   }
 
-  const binWidth = (hi - lo) / numBins;
-  const counts = new Int32Array(numBins);
-
-  for (let i = 0; i < n; i++) {
-    const val = sortedEnd[i]!;
-    let b = Math.floor((val - lo) / binWidth);
-    if (b < 0) b = 0;
-    else if (b >= numBins) b = numBins - 1;
-    counts[b] = (counts[b] ?? 0) + 1;
+  // Retain resolution around the central 98%, but label the outer buckets with
+  // their actual extent. No bucket can straddle either dollar threshold.
+  const edges = Array.from({ length: numBins + 1 }, (_, i) => round2(lo + (hi - lo) * i / numBins));
+  edges[0] = Math.min(edges[0]!, Math.floor(minAll * 100) / 100);
+  edges[numBins] = Math.max(edges[numBins]!, (Math.floor(maxAll * 100) + 1) / 100);
+  const thresholds = [totalContributedUsd, targetValueUsd];
+  for (const cutoff of thresholds) {
+    if (cutoff <= edges[0]! || cutoff >= edges[numBins]! || edges.includes(cutoff)) continue;
+    let nearest = -1;
+    for (let i = 1; i < numBins; i++) {
+      if (thresholds.includes(edges[i]!)) continue;
+      if (nearest < 0 || Math.abs(edges[i]! - cutoff) < Math.abs(edges[nearest]! - cutoff)) nearest = i;
+    }
+    edges[nearest] = cutoff;
+    edges.sort((a, b) => a - b);
   }
 
   const bins: PortfolioHistogramBin[] = [];
+  let cursor = 0;
   for (let b = 0; b < numBins; b++) {
-    const minUsd = round2(lo + b * binWidth);
-    const maxUsd = round2(lo + (b + 1) * binWidth);
-    const count = counts[b] ?? 0;
+    const minUsd = edges[b]!;
+    const maxUsd = edges[b + 1]!;
+    const start = cursor;
+    while (cursor < n && (b === numBins - 1 || sortedEnd[cursor]! < maxUsd)) cursor++;
+    const count = cursor - start;
     const pct = round2((count / n) * 100);
-    const midUsd = (minUsd + maxUsd) / 2;
-    const meetsGoal = midUsd >= targetValueUsd;
-    const isProfit = meetsGoal || midUsd >= totalContributedUsd;
+    const meetsGoal = minUsd >= targetValueUsd;
+    const isProfit = minUsd >= totalContributedUsd;
     bins.push({
       minUsd,
       maxUsd: Math.max(minUsd, maxUsd),
@@ -1453,20 +1469,40 @@ function buildHistogram(
   return bins;
 }
 
-function evaluatePortfolioOnGrid(
+/**
+ * Cross-path Sharpe/Sortino estimates from horizon returns. Match the risk-free
+ * rate to the horizon, then annualize the ratios, not every individual shock.
+ */
+function simulatedRiskRatios(terminalNav: Float64Array, horizonDays: number) {
+  const years = horizonDays / 365;
+  const riskFreeNav = Math.pow(1 + RISK_FREE_PCT / 100, years);
+  let sum = 0;
+  for (let p = 0; p < terminalNav.length; p++) sum += terminalNav[p]!;
+  const mean = sum / terminalNav.length;
+  let variance = 0;
+  let downside = 0;
+  for (let p = 0; p < terminalNav.length; p++) {
+    const nav = terminalNav[p]!;
+    variance += (nav - mean) ** 2;
+    downside += Math.min(0, nav - riskFreeNav) ** 2;
+  }
+  const std = Math.sqrt(variance / Math.max(1, terminalNav.length - 1));
+  const downDev = Math.sqrt(downside / terminalNav.length);
+  const excess = (mean - riskFreeNav) / Math.sqrt(years);
+  return {
+    sharpeRatio: round2(std > 0 ? clamp(excess / std, -10, 10) : 0),
+    sortinoRatio: round2(downDev > 0 ? clamp(excess / downDev, -10, 12) : excess > 0 ? 12 : 0),
+  };
+}
+
+// The scenario table, levers and validation sample need different summaries.
+// Keep a single path accounting loop and only sort distributions that are displayed.
+function simulatePortfolioPaths(
   weights: Record<PortfolioAllocationKey, number>,
   grid: SleeveReturnGrid,
-  params: {
-    principalUsd: number;
-    horizonDays: number;
-    monthlyContributionUsd: number;
-    totalContributedUsd: number;
-    targetValueUsd: number;
-    maxDrawdownTolerancePct: number;
-    riskProfile: PortfolioRiskProfile;
-    computeFanAndHistogram: boolean;
-  }
-): RawPortfolioSimOutput {
+  params: ResolvedConfig,
+  includeCharts = false
+) {
   const { paths, numSteps, schedule, rStable, rSol, rJlp, rLoop, loopLiquidated } = grid;
   const w0 = weights.stable_yield / 100;
   const w1 = weights.sol_staking / 100;
@@ -1475,42 +1511,27 @@ function evaluatePortfolioOnGrid(
 
   const endWealths = new Float64Array(paths);
   const maxDrawdowns = new Float64Array(paths);
-  const annReturns = new Float64Array(paths);
+  const terminalNav = new Float64Array(paths);
 
   const fanIndices = schedule.fanStepIndices;
-  const numFan = params.computeFanAndHistogram ? fanIndices.length : 0;
+  const numFan = includeCharts ? fanIndices.length : 0;
   const fanBuffers: Float64Array[] = [];
-  const stepToFanPos = new Int16Array(numSteps).fill(-1);
-  if (params.computeFanAndHistogram) {
+  const stepToFanPos = includeCharts ? new Int16Array(numSteps).fill(-1) : null;
+  const stepContribs = buildStepContribsForConfig(schedule, params);
+  const cumContribs = new Float64Array(includeCharts ? numSteps : 0);
+  if (stepToFanPos) {
     for (let k = 0; k < numFan; k++) {
       fanBuffers.push(new Float64Array(paths));
       stepToFanPos[fanIndices[k]!] = k;
     }
+    let runningContrib = params.principalUsd;
+    for (let s = 0; s < numSteps; s++) {
+      runningContrib += stepContribs[s]!;
+      cumContribs[s] = Math.min(params.totalContributedUsd, round2(runningContrib));
+    }
+    cumContribs[numSteps - 1] = params.totalContributedUsd;
   }
 
-  // Exact per-step contributions that sum to totalContributedUsd - principalUsd
-  const stepContribs = new Float64Array(numSteps);
-  const cumContribs = new Float64Array(numSteps);
-  const totalDca = Math.max(0, params.totalContributedUsd - params.principalUsd);
-  let runningContrib = params.principalUsd;
-  let prevRoundedContrib = round2(params.principalUsd);
-  for (let s = 0; s < numSteps; s++) {
-    const stepC =
-      s === numSteps - 1
-        ? Math.max(0, params.totalContributedUsd - runningContrib)
-        : totalDca * ((schedule.stepDays[s] ?? 0) / params.horizonDays);
-    stepContribs[s] = stepC;
-    runningContrib += stepC;
-    const clampedRounded = Math.min(
-      params.totalContributedUsd,
-      Math.max(prevRoundedContrib, round2(runningContrib))
-    );
-    cumContribs[s] = clampedRounded;
-    prevRoundedContrib = clampedRounded;
-  }
-  cumContribs[numSteps - 1] = params.totalContributedUsd;
-
-  const avgInvestedCapital = Math.max(1, params.principalUsd + 0.5 * totalDca);
   const survivalFloorUsd = 0.75 * params.totalContributedUsd;
 
   let goalHits = 0;
@@ -1533,18 +1554,18 @@ function evaluatePortfolioOnGrid(
       const idx = rowOff + s;
       const portRet =
         w0 * rStable[idx]! + w1 * rSol[idx]! + w2 * rJlp[idx]! + w3 * rLoop[idx]!;
-      const growth = Math.max(0.02, 1 + portRet);
+      const growth = Math.max(0, 1 + portRet);
 
       // Contribute half before step return and half after (clean midpoint DCA timing)
       const contrib = stepContribs[s]!;
-      wealth = Math.max(0.01, (wealth + 0.5 * contrib) * growth + 0.5 * contrib);
+      wealth = (wealth + 0.5 * contrib) * growth + 0.5 * contrib;
 
-      nav = Math.max(0.001, nav * growth);
+      nav *= growth;
       if (nav > peakNav) peakNav = nav;
       const ddPct = peakNav > 0 ? ((peakNav - nav) / peakNav) * 100 : 0;
       if (ddPct > maxDdPct) maxDdPct = ddPct;
 
-      if (params.computeFanAndHistogram) {
+      if (stepToFanPos) {
         const fanPos = stepToFanPos[s]!;
         if (fanPos >= 0) {
           fanBuffers[fanPos]![p] = wealth;
@@ -1552,7 +1573,7 @@ function evaluatePortfolioOnGrid(
       }
     }
 
-    const clampedDd = clamp(maxDdPct, 0, 99.9);
+    const clampedDd = clamp(maxDdPct, 0, 100);
     endWealths[p] = wealth;
     maxDrawdowns[p] = clampedDd;
     sumEnd += wealth;
@@ -1570,30 +1591,8 @@ function evaluatePortfolioOnGrid(
       survivalHits += 1;
     }
 
-    const dietzRet = (wealth - params.totalContributedUsd) / avgInvestedCapital;
-    const annRetPct = clamp(
-      (Math.pow(Math.max(0.02, 1 + dietzRet), 365 / params.horizonDays) - 1) * 100,
-      -99,
-      500
-    );
-    annReturns[p] = annRetPct;
+    terminalNav[p] = nav;
   }
-
-  const sortedEnd = Float64Array.from(endWealths).sort();
-  const sortedDd = Float64Array.from(maxDrawdowns).sort();
-
-  const p05EndUsd = round2(quantileSorted(sortedEnd, 0.05));
-  const p10EndUsd = Math.max(p05EndUsd, round2(quantileSorted(sortedEnd, 0.10)));
-  const p25EndUsd = Math.max(p10EndUsd, round2(quantileSorted(sortedEnd, 0.25)));
-  const p50EndUsd = Math.max(p25EndUsd, round2(quantileSorted(sortedEnd, 0.50)));
-  const p75EndUsd = Math.max(p50EndUsd, round2(quantileSorted(sortedEnd, 0.75)));
-  const p90EndUsd = Math.max(p75EndUsd, round2(quantileSorted(sortedEnd, 0.90)));
-  const p95EndUsd = Math.max(p90EndUsd, round2(quantileSorted(sortedEnd, 0.95)));
-
-  const medianEndUsd = p50EndUsd;
-  const meanEndUsd = round2(sumEnd / paths);
-  const medianProfitUsd = round2(medianEndUsd - params.totalContributedUsd);
-  const medianReturnPct = round2((medianProfitUsd / Math.max(1, params.totalContributedUsd)) * 100);
 
   const cleanWinProbPct = round1(clamp((cleanWinHits / paths) * 100, 0, 100));
   const goalSuccessProbPct = round1(clamp((goalHits / paths) * 100, 0, 100));
@@ -1601,46 +1600,32 @@ function evaluatePortfolioOnGrid(
   const safeDrawdownProbPct = round1(clamp((safeDdHits / paths) * 100, 0, 100));
   const survivalProbPct = round1(clamp((survivalHits / paths) * 100, 0, 100));
 
-  const expectedMaxDrawdownPct = round1(clamp(sumDd / paths, 0, 99.9));
-  const p95MaxDrawdownPct = round1(
-    clamp(Math.max(expectedMaxDrawdownPct, quantileSorted(sortedDd, 0.95)), 0, 99.9)
-  );
+  const expectedMaxDrawdownPct = round1(clamp(sumDd / paths, 0, 100));
+  return {
+    endWealths, maxDrawdowns, terminalNav, sumEnd, fanBuffers, cumContribs,
+    cleanWinHits, cleanWinProbPct, goalSuccessProbPct, profitProbPct,
+    safeDrawdownProbPct, survivalProbPct, expectedMaxDrawdownPct,
+  };
+}
 
-  // Risk-adjusted ratios (Sharpe, Sortino, annualized CAGR)
-  let sumAnn = 0;
-  for (let p = 0; p < paths; p++) sumAnn += annReturns[p]!;
-  const meanAnn = sumAnn / paths;
-  let varAnn = 0;
-  let downSq = 0;
-  for (let p = 0; p < paths; p++) {
-    const r = annReturns[p]!;
-    const dMean = r - meanAnn;
-    varAnn += dMean * dMean;
-    const dRf = r - RISK_FREE_PCT;
-    if (dRf < 0) downSq += dRf * dRf;
-  }
-  const stdAnn = Math.sqrt(varAnn / Math.max(1, paths - 1));
-  const downDev = Math.sqrt(downSq / paths);
-  const sharpeRatio = round2(
-    stdAnn > 0.25 ? clamp((meanAnn - RISK_FREE_PCT) / stdAnn, -10, 10) : meanAnn > RISK_FREE_PCT ? 4.0 : 0
-  );
-  const sortinoRatio = round2(
-    downDev > 0.25
-      ? clamp((meanAnn - RISK_FREE_PCT) / downDev, -10, 12)
-      : meanAnn > RISK_FREE_PCT
-      ? 6.0
-      : 0
-  );
+type PortfolioPaths = ReturnType<typeof simulatePortfolioPaths>;
 
-  const medianDietzRet = medianProfitUsd / avgInvestedCapital;
-  const cagrPct = round2(
-    clamp(
-      (Math.pow(Math.max(0.02, 1 + medianDietzRet), 365 / params.horizonDays) - 1) * 100,
-      -99.9,
-      500
-    )
-  );
+function medianOutcome(sortedEnd: Float64Array, params: ResolvedConfig) {
+  const medianEndUsd = round2(quantileSorted(sortedEnd, 0.50));
+  const medianProfitUsd = round2(medianEndUsd - params.totalContributedUsd);
+  const medianReturnPct = round2((medianProfitUsd / Math.max(1, params.totalContributedUsd)) * 100);
+  return { medianEndUsd, medianProfitUsd, medianReturnPct };
+}
 
+function drawdownTail(sortedDd: Float64Array, expected: number) {
+  return round1(clamp(Math.max(expected, quantileSorted(sortedDd, 0.95)), 0, 100));
+}
+
+function rankPaths(sim: PortfolioPaths, sortedEnd: Float64Array, params: ResolvedConfig) {
+  const { goalSuccessProbPct, profitProbPct, safeDrawdownProbPct, survivalProbPct } = sim;
+  const outcome = medianOutcome(sortedEnd, params);
+  const { sharpeRatio, sortinoRatio } = simulatedRiskRatios(sim.terminalNav, params.horizonDays);
+  const { medianReturnPct } = outcome;
   const scoreObj = computeSuccessScore({
     riskProfile: params.riskProfile,
     goalSuccessProbPct,
@@ -1650,6 +1635,43 @@ function evaluatePortfolioOnGrid(
     sharpeRatio,
     medianReturnPct,
   });
+
+  return { ...outcome, sharpeRatio, sortinoRatio, scoreObj };
+}
+
+function evaluatePortfolioOnGrid(
+  weights: Record<PortfolioAllocationKey, number>,
+  grid: SleeveReturnGrid,
+  params: ResolvedConfig,
+  includeCharts = false
+): RawPortfolioSimOutput {
+  const sim = simulatePortfolioPaths(weights, grid, params, includeCharts);
+  const { paths, numSteps, schedule } = grid;
+  const fanIndices = schedule.fanStepIndices;
+  const {
+    endWealths, maxDrawdowns, terminalNav, sumEnd, fanBuffers, cumContribs,
+    cleanWinHits, cleanWinProbPct, goalSuccessProbPct, profitProbPct,
+    safeDrawdownProbPct, survivalProbPct, expectedMaxDrawdownPct,
+  } = sim;
+  const numFan = fanBuffers.length;
+  // Preserve path pairing for best-by-goal comparisons.
+  const sortedEnd = endWealths.slice().sort();
+  const p95MaxDrawdownPct = drawdownTail(maxDrawdowns.slice().sort(), expectedMaxDrawdownPct);
+  const { medianEndUsd, medianProfitUsd, medianReturnPct, sharpeRatio, sortinoRatio, scoreObj } =
+    rankPaths(sim, sortedEnd, params);
+  const p05EndUsd = round2(quantileSorted(sortedEnd, 0.05));
+  const p10EndUsd = Math.max(p05EndUsd, round2(quantileSorted(sortedEnd, 0.10)));
+  const p25EndUsd = Math.max(p10EndUsd, round2(quantileSorted(sortedEnd, 0.25)));
+  const p50EndUsd = medianEndUsd;
+  const p75EndUsd = Math.max(p50EndUsd, round2(quantileSorted(sortedEnd, 0.75)));
+  const p90EndUsd = Math.max(p75EndUsd, round2(quantileSorted(sortedEnd, 0.90)));
+  const p95EndUsd = Math.max(p90EndUsd, round2(quantileSorted(sortedEnd, 0.95)));
+
+  const meanEndUsd = round2(sumEnd / paths);
+
+  // Deposits change wealth and goal odds, but unit NAV measures investment performance.
+  const medianNav = quantileSorted(terminalNav.sort(), 0.5);
+  const cagrPct = round2(Math.expm1(Math.log(medianNav) * 365 / params.horizonDays) * 100);
 
   const metrics: PortfolioMetrics = {
     successScore: scoreObj.rounded,
@@ -1679,7 +1701,7 @@ function evaluatePortfolioOnGrid(
   let fanChart: PortfolioFanChartPoint[] = [];
   let histogram: PortfolioHistogramBin[] = [];
 
-  if (params.computeFanAndHistogram) {
+  if (includeCharts) {
     const startVal = round2(params.principalUsd);
     fanChart = [
       {
@@ -1734,6 +1756,7 @@ function evaluatePortfolioOnGrid(
 
   return {
     metrics,
+    cleanWinHits,
     rawSuccessScore: scoreObj.raw,
     fanChart,
     histogram,
@@ -1768,8 +1791,8 @@ function buildBestScenarioByGoal(
       const candidate = bundles[i]!;
       const res = scoreFn(candidate);
       if (
-        res.winRatePct > bestRes.winRatePct + 0.05 ||
-        (Math.abs(res.winRatePct - bestRes.winRatePct) <= 0.05 && res.tieBreak > bestRes.tieBreak)
+        res.winRatePct > bestRes.winRatePct ||
+        (res.winRatePct === bestRes.winRatePct && res.tieBreak > bestRes.tieBreak)
       ) {
         best = candidate;
         bestRes = res;
@@ -1823,7 +1846,7 @@ function buildBestScenarioByGoal(
   });
 
   // 4. High-Upside Target: hit stretch upside milestone (at least +40% or 1.4x user target)
-  const stretchPct = Math.min(200, Math.max(40, Math.round(cfg.targetReturnPct * 1.4)));
+  const stretchPct = Math.max(40, Math.round(cfg.targetReturnPct * 1.4));
   const stretchTargetUsd = cfg.totalContributedUsd + cfg.principalUsd * (stretchPct / 100);
   const upsidePick = pickWinner((b) => {
     let hits = 0;
@@ -1899,33 +1922,29 @@ function evaluateBestGoalProbOnGrid(
   };
 
   for (const item of specsWithWeights) {
-    const res = evaluatePortfolioOnGrid(item.weights, grid, {
-      principalUsd: cfg.principalUsd,
-      horizonDays: cfg.horizonDays,
-      monthlyContributionUsd: cfg.monthlyContributionUsd,
-      totalContributedUsd: cfg.totalContributedUsd,
-      targetValueUsd: cfg.targetValueUsd,
-      maxDrawdownTolerancePct: cfg.maxDrawdownTolerancePct,
-      riskProfile: cfg.riskProfile,
-      computeFanAndHistogram: false,
-    });
+    const sim = simulatePortfolioPaths(item.weights, grid, cfg);
+    const { scoreObj, medianEndUsd } = rankPaths(sim, sim.endWealths.sort(), cfg);
     if (
-      res.rawSuccessScore > best.rawScore + 1e-6 ||
-      (Math.abs(res.rawSuccessScore - best.rawScore) <= 1e-6 &&
-        res.metrics.goalSuccessProbPct > best.goalSuccessProbPct)
+      scoreObj.raw > best.rawScore + 1e-6 ||
+      (Math.abs(scoreObj.raw - best.rawScore) <= 1e-6 &&
+        sim.goalSuccessProbPct > best.goalSuccessProbPct)
     ) {
       best = {
         bestPortfolioId: item.spec.id,
         bestPortfolioName: item.spec.name,
-        goalSuccessProbPct: res.metrics.goalSuccessProbPct,
-        safeDrawdownProbPct: res.metrics.safeDrawdownProbPct,
-        medianEndUsd: res.metrics.medianEndUsd,
-        successScore: res.metrics.successScore,
-        rawScore: res.rawSuccessScore,
+        goalSuccessProbPct: sim.goalSuccessProbPct,
+        safeDrawdownProbPct: sim.safeDrawdownProbPct,
+        medianEndUsd,
+        successScore: scoreObj.rounded,
+        rawScore: scoreObj.raw,
       };
     }
   }
   return best;
+}
+
+function percentagePoints(delta: number): string {
+  return `${delta} percentage ${Math.abs(delta) === 1 ? 'point' : 'points'}`;
 }
 
 function buildWinningLevers(
@@ -1981,8 +2000,8 @@ function buildWinningLevers(
         title: `Give your plan ${formatHorizonHuman(nextHorizon)} instead of ${formatHorizonHuman(cfg.horizonDays)}`,
         impactSummary:
           delta > 0
-            ? `Boosts your odds of hitting your goal by +${delta}% (to ${sim.goalSuccessProbPct}%) with a typical balance of ${formatUsdShort(sim.medianEndUsd)}.`
-            : `Grows your typical ending balance to ${formatUsdShort(sim.medianEndUsd)} by giving yields more time to compound.`,
+            ? `Boosts your odds of hitting your goal by +${percentagePoints(delta)} (to ${sim.goalSuccessProbPct}%) with a typical balance of ${formatUsdShort(sim.medianEndUsd)}.`
+            : `The median ending balance is ${formatUsdShort(sim.medianEndUsd)} at this horizon.`,
         deltaGoalSuccessProbPct: delta,
         patch: { horizonDays: nextHorizon },
         priority: delta > 0 ? 100 + delta : 10,
@@ -1991,12 +2010,15 @@ function buildWinningLevers(
   }
 
   // Lever 2: Increase monthly contribution (DCA) — reuses mainGrid instantaneously!
-  if (cfg.monthlyContributionUsd < 50_000) {
+  // Suggested patches must be executable in the simulator. API callers can
+  // still supply a larger monthly budget directly.
+  const monthlyControlMax = 10_000;
+  if (cfg.monthlyContributionUsd < monthlyControlMax) {
     const addAmount =
       cfg.monthlyContributionUsd === 0
         ? Math.min(2_500, roundStep50(Math.max(250, cfg.principalUsd * 0.02)))
         : Math.min(5_000, roundStep50(Math.max(250, cfg.monthlyContributionUsd * 0.5)));
-    const nextMonthly = round2(Math.min(MAX_PORTFOLIO_MC_MONTHLY_CONTRIBUTION_USD, cfg.monthlyContributionUsd + addAmount));
+    const nextMonthly = round2(Math.min(monthlyControlMax, cfg.monthlyContributionUsd + addAmount));
     const patchedCfg = normalizePortfolioMonteCarloInput({
       principalUsd: cfg.principalUsd,
       horizonDays: cfg.horizonDays,
@@ -2017,11 +2039,11 @@ function buildWinningLevers(
       title:
         cfg.monthlyContributionUsd === 0
           ? `Add ${formatUsdShort(nextMonthly)}/month automatically`
-          : `Boost monthly additions by +${formatUsdShort(addAmount)} (to ${formatUsdShort(nextMonthly)}/mo)`,
+          : `Boost monthly additions by +${formatUsdShort(nextMonthly - cfg.monthlyContributionUsd)} (to ${formatUsdShort(nextMonthly)}/mo)`,
       impactSummary:
         delta > 0
-          ? `Raises goal odds by +${delta}% (to ${sim.goalSuccessProbPct}%) and lifts typical ending value to ${formatUsdShort(sim.medianEndUsd)}.`
-          : `Lifts your typical ending value to ${formatUsdShort(sim.medianEndUsd)} through steady dollar-cost averaging.`,
+          ? `Raises goal odds by +${percentagePoints(delta)} (to ${sim.goalSuccessProbPct}%) and lifts typical ending value to ${formatUsdShort(sim.medianEndUsd)}.`
+          : `The median ending balance is ${formatUsdShort(sim.medianEndUsd)} with these contributions.`,
       deltaGoalSuccessProbPct: delta,
       patch: { monthlyContributionUsd: nextMonthly },
       priority: delta > 0 ? 90 + delta : 15,
@@ -2052,8 +2074,8 @@ function buildWinningLevers(
         title: `Aim for a +${nextTarget}% milestone instead of +${cfg.targetReturnPct}%`,
         impactSummary:
           delta > 0
-            ? `Jumps your odds of success by +${delta}% (to ${sim.goalSuccessProbPct}%) without taking extra downside risk.`
-            : `Creates a steadier target path with ${sim.goalSuccessProbPct}% goal odds.`,
+            ? `Jumps your odds of success by +${percentagePoints(delta)} (to ${sim.goalSuccessProbPct}%) without taking extra downside risk.`
+            : `The revised target is reached in ${sim.goalSuccessProbPct}% of simulations.`,
         deltaGoalSuccessProbPct: delta,
         patch: { targetReturnPct: nextTarget },
         priority: delta > 0 ? 85 + delta : 8,
@@ -2100,9 +2122,9 @@ function buildWinningLevers(
         : `Switch to a Balanced mix (${sim.bestPortfolioName})`;
     const impactSummary =
       delta > 0
-        ? `Improves goal odds by +${delta}% (to ${sim.goalSuccessProbPct}%) with ${sim.bestPortfolioName}.`
+        ? `Improves goal odds by +${percentagePoints(delta)} (to ${sim.goalSuccessProbPct}%) with ${sim.bestPortfolioName}.`
         : isDefensiveShift
-        ? `Lifts drawdown safety to ${sim.safeDrawdownProbPct}% by reducing crypto and leverage swings.`
+        ? `Drawdowns stay within your limit in ${sim.safeDrawdownProbPct}% of simulations.`
         : `Aligns your portfolio pick with ${sim.bestPortfolioName} (${sim.goalSuccessProbPct}% goal odds).`;
     candidates.push({
       id: 'switch_strategy_focus',
@@ -2138,8 +2160,8 @@ function buildWinningLevers(
       title: `Allow temporary dips up to ${nextDd}%`,
       impactSummary:
         delta > 0
-          ? `Unlocks ${sim.bestPortfolioName} and lifts goal odds by +${delta}% (to ${sim.goalSuccessProbPct}%).`
-          : `Raises comfort-zone success to ${sim.safeDrawdownProbPct}% (+${Math.max(0, ddGain)}%) so short dips don't knock you off plan.`,
+          ? `Unlocks ${sim.bestPortfolioName} and lifts goal odds by +${percentagePoints(delta)} (to ${sim.goalSuccessProbPct}%).`
+          : `Drawdowns stay within that limit in ${sim.safeDrawdownProbPct}% of simulations.`,
       deltaGoalSuccessProbPct: delta,
       patch: { maxDrawdownTolerancePct: nextDd },
       priority: delta > 0 ? 84 + delta : 30 + Math.max(0, ddGain) * 0.2,
@@ -2188,7 +2210,9 @@ function buildWinningLevers(
 
 function buildBestRecommendation(
   winner: PortfolioEvaluation,
-  cfg: ResolvedConfig
+  cfg: ResolvedConfig,
+  selectionBasis: PortfolioBestRecommendation['selectionBasis'],
+  cleanWinHits: number
 ): PortfolioBestRecommendation {
   const m = winner.metrics;
 
@@ -2216,26 +2240,32 @@ function buildBestRecommendation(
   const regimeArticle = /^[AEIOU]/i.test(regimeText) ? 'an' : 'a';
   const toughestArticle = /^[AEIOU]/i.test(toughestRow.regimeLabel) ? 'an' : 'a';
   const headline =
-    m.goalSuccessProbPct >= 65
+    cleanWinHits === 0
+      ? `${winner.name} did not reach the goal within your drawdown limit in any of the ${cfg.paths.toLocaleString('en-US')} simulated paths.`
+      : selectionBasis === 'goal_and_drawdown'
+      ? `${winner.name} met both the balance goal and the drawdown limit in ${cleanWinHits.toLocaleString('en-US')} of ${cfg.paths.toLocaleString('en-US')} search paths.`
+      : m.goalSuccessProbPct >= 65
       ? `${winner.name} gives you a strong ${m.goalSuccessProbPct}% chance to reach your +${cfg.targetReturnPct}% goal in ${regimeArticle} ${regimeText} market.`
       : m.profitProbPct >= 75
       ? `${winner.name} offers the best balance for your goal (${m.goalSuccessProbPct}% goal odds, ${m.profitProbPct}% chance to finish ahead).`
       : `${winner.name} holds up best under ${regimeText} conditions, protecting your downside while targeting ${formatUsdShort(m.medianEndUsd)}.`;
 
   const whyItWins: string[] = [
-    `Reaches your ${formatUsdShort(cfg.targetValueUsd)} goal in ${m.goalSuccessProbPct}% of ${cfg.paths.toLocaleString('en-US')} simulated runs, with a typical ending balance of ${formatUsdShort(m.medianEndUsd)}.`,
-    `Stays inside your ${cfg.maxDrawdownTolerancePct}% temporary-drop limit in ${m.safeDrawdownProbPct}% of runs (typical dip: ${m.expectedMaxDrawdownPct}%).`,
-    `Finishes profitably in ${m.profitProbPct}% of scenarios, with strong-market upside up to ${formatUsdShort(m.p90EndUsd)} and a conservative floor of ${formatUsdShort(m.p10EndUsd)}.`,
+    `The share of paths ending at or above ${formatUsdShort(cfg.targetValueUsd)} was ${m.goalSuccessProbPct}%. The median ending balance was ${formatUsdShort(m.medianEndUsd)}.`,
+    `Stays inside your ${cfg.maxDrawdownTolerancePct}% temporary-drop limit in ${m.safeDrawdownProbPct}% of runs (average maximum drop of ${m.expectedMaxDrawdownPct}%).`,
+    `Finishes profitably in ${m.profitProbPct}% of scenarios, with the middle 80% of simulated endings between ${formatUsdShort(m.p10EndUsd)} and ${formatUsdShort(m.p90EndUsd)}.`,
   ];
 
   const mainRisk =
     winner.id === 'safe_vaults'
       ? `Yields can drift lower in quiet markets, and hitting aggressive growth goals (+${cfg.targetReturnPct}%) may require more time or extra monthly additions.`
-      : `In ${toughestArticle} ${toughestRow.regimeLabel} market, worst-case dips can reach ${toughestRow.p95MaxDrawdownPct}% (conservative ending floor: ${formatUsdShort(m.p10EndUsd)}).`;
+      : `In ${toughestArticle} ${toughestRow.regimeLabel} market, the 95th percentile drawdown is ${toughestRow.p95MaxDrawdownPct}%. Losses can be larger.`;
 
   return {
     portfolioId: winner.id,
     portfolioName: winner.name,
+    selectionBasis,
+    cleanWinHits,
     headline,
     whyItWins,
     mainRisk,
@@ -2259,17 +2289,7 @@ function buildCurrentWalletComparison(
   cfg: ResolvedConfig,
   winner: PortfolioEvaluation
 ): PortfolioCurrentWalletComparison {
-  const walletSim = evaluatePortfolioOnGrid(walletWeights, mainGrid, {
-    principalUsd: cfg.principalUsd,
-    horizonDays: cfg.horizonDays,
-    monthlyContributionUsd: cfg.monthlyContributionUsd,
-    totalContributedUsd: cfg.totalContributedUsd,
-    targetValueUsd: cfg.targetValueUsd,
-    maxDrawdownTolerancePct: cfg.maxDrawdownTolerancePct,
-    riskProfile: cfg.riskProfile,
-    computeFanAndHistogram: false,
-  });
-
+  const walletSim = evaluatePortfolioOnGrid(walletWeights, mainGrid, cfg);
   const wm = walletSim.metrics;
   const rm = winner.metrics;
 
@@ -2288,12 +2308,12 @@ function buildCurrentWalletComparison(
     const ddCut = round1(Math.max(0, deltaMaxDrawdownPct));
     headline =
       cleanLift > 0
-        ? `Switching from your current wallet to ${winner.name} lifts clean-win odds by +${cleanLift}% (${wm.cleanWinProbPct}% → ${rm.cleanWinProbPct}%)${ddCut >= 0.5 ? ` and trims typical dips by ${ddCut}%` : ''}.`
-        : `Switching from your current wallet to ${winner.name} lifts goal odds by +${goalLift}% (${wm.goalSuccessProbPct}% → ${rm.goalSuccessProbPct}%)${ddCut >= 0.5 ? ` with ${ddCut}% smaller typical dips` : ''}.`;
+        ? `Switching from your current wallet to ${winner.name} lifts clean-win odds by +${percentagePoints(cleanLift)} (${wm.cleanWinProbPct}% → ${rm.cleanWinProbPct}%)${ddCut >= 0.5 ? ` and reduces the average maximum drop by ${percentagePoints(ddCut)}` : ''}.`
+        : `Switching from your current wallet to ${winner.name} lifts goal odds by +${percentagePoints(goalLift)} (${wm.goalSuccessProbPct}% → ${rm.goalSuccessProbPct}%)${ddCut >= 0.5 ? ` with an average maximum drop ${percentagePoints(ddCut)} smaller` : ''}.`;
   } else if (deltaCleanWinProbPct > 0.5 || deltaGoalSuccessProbPct > 0.5) {
     const leadMetric = deltaCleanWinProbPct > 0.5 ? 'clean-win' : 'goal';
     const leadVal = round1(deltaCleanWinProbPct > 0.5 ? deltaCleanWinProbPct : deltaGoalSuccessProbPct);
-    headline = `Your current wallet leads ${winner.name} by +${leadVal}% on ${leadMetric} odds${deltaMaxDrawdownPct > 1 ? `, with +${deltaMaxDrawdownPct}% deeper typical dips` : ' with comparable downside risk'}.`;
+    headline = `Your current wallet leads ${winner.name} by +${percentagePoints(leadVal)} on ${leadMetric} odds${deltaMaxDrawdownPct > 1 ? `, with an average maximum drop ${percentagePoints(deltaMaxDrawdownPct)} larger` : ' with comparable downside risk'}.`;
   } else {
     headline = `Your current wallet is closely aligned with ${winner.name} (${wm.cleanWinProbPct}% vs ${rm.cleanWinProbPct}% clean-win odds, typical balance ${formatUsdShort(wm.medianEndUsd)}).`;
   }
@@ -2318,7 +2338,8 @@ function buildCurrentWalletComparison(
 function runPortfolioMonteCarloInternal(
   input?: PortfolioMonteCarloInput,
   precomputedMainGrid?: SleeveReturnGrid,
-  liveRatesSummary?: PortfolioLiveRatesSummary
+  liveRatesSummary?: PortfolioLiveRatesSummary,
+  selectionBasis: PortfolioBestRecommendation['selectionBasis'] = 'profile_score'
 ): PortfolioMonteCarloResponse {
   const t0 = performance.now();
   const cfg = normalizePortfolioMonteCarloInput(input);
@@ -2366,16 +2387,7 @@ function runPortfolioMonteCarloInternal(
 
   // 3. Evaluate all 6 portfolios on the focused regime + all 5 regimes for scenarioBreakdown
   const bundles: EvaluatedPortfolioBundle[] = specsWithWeights.map(({ spec, weights }) => {
-    const mainSim = evaluatePortfolioOnGrid(weights, mainGrid, {
-      principalUsd: cfg.principalUsd,
-      horizonDays: cfg.horizonDays,
-      monthlyContributionUsd: cfg.monthlyContributionUsd,
-      totalContributedUsd: cfg.totalContributedUsd,
-      targetValueUsd: cfg.targetValueUsd,
-      maxDrawdownTolerancePct: cfg.maxDrawdownTolerancePct,
-      riskProfile: cfg.riskProfile,
-      computeFanAndHistogram: true,
-    });
+    const mainSim = evaluatePortfolioOnGrid(weights, mainGrid, cfg, true);
 
     const breakdown: PortfolioScenarioBreakdownRow[] = PORTFOLIO_REGIMES.map((reg) => {
       if (reg.id === cfg.regimeFocus) {
@@ -2391,33 +2403,29 @@ function runPortfolioMonteCarloInternal(
         };
       }
       const regGrid = gridByRegime.get(reg.id)!;
-      const regSim = evaluatePortfolioOnGrid(weights, regGrid, {
-        principalUsd: cfg.principalUsd,
-        horizonDays: cfg.horizonDays,
-        monthlyContributionUsd: cfg.monthlyContributionUsd,
-        totalContributedUsd: cfg.totalContributedUsd,
-        targetValueUsd: cfg.targetValueUsd,
-        maxDrawdownTolerancePct: cfg.maxDrawdownTolerancePct,
-        riskProfile: cfg.riskProfile,
-        computeFanAndHistogram: false,
-      });
+      const sim = simulatePortfolioPaths(weights, regGrid, cfg);
+      const { medianEndUsd, medianReturnPct } = medianOutcome(sim.endWealths.sort(), cfg);
       return {
         regimeId: reg.id,
         regimeLabel: reg.label,
-        goalSuccessProbPct: regSim.metrics.goalSuccessProbPct,
-        profitProbPct: regSim.metrics.profitProbPct,
-        safeDrawdownProbPct: regSim.metrics.safeDrawdownProbPct,
-        medianEndUsd: regSim.metrics.medianEndUsd,
-        medianReturnPct: regSim.metrics.medianReturnPct,
-        p95MaxDrawdownPct: regSim.metrics.p95MaxDrawdownPct,
+        goalSuccessProbPct: sim.goalSuccessProbPct,
+        profitProbPct: sim.profitProbPct,
+        safeDrawdownProbPct: sim.safeDrawdownProbPct,
+        medianEndUsd,
+        medianReturnPct,
+        p95MaxDrawdownPct: drawdownTail(sim.maxDrawdowns.sort(), sim.expectedMaxDrawdownPct),
       };
     });
 
     return { spec, weights, mainSim, breakdown };
   });
 
-  // 4. Rank portfolios by successScore descending (strict deterministic tie-breaking)
+  // The optimizer already selected its custom mix by both targets. Do not
+  // replace it with a different profile-score winner in the embedded report.
   bundles.sort((a, b) => {
+    if (selectionBasis === 'goal_and_drawdown' && a.spec.isCustom !== b.spec.isCustom) {
+      return a.spec.isCustom ? -1 : 1;
+    }
     if (b.mainSim.metrics.successScore !== a.mainSim.metrics.successScore) {
       return b.mainSim.metrics.successScore - a.mainSim.metrics.successScore;
     }
@@ -2454,7 +2462,7 @@ function runPortfolioMonteCarloInternal(
   }));
 
   const winnerPortfolio = portfolios[0]!;
-  const bestRecommendation = buildBestRecommendation(winnerPortfolio, cfg);
+  const bestRecommendation = buildBestRecommendation(winnerPortfolio, cfg, selectionBasis, bundles[0]!.mainSim.cleanWinHits);
   const bestScenarioByGoal = buildBestScenarioByGoal(bundles, cfg);
   const winningLevers = buildWinningLevers(cfg, mainGrid, specsWithWeights, winnerPortfolio);
 
@@ -2469,7 +2477,7 @@ function runPortfolioMonteCarloInternal(
   const computeMs = round2(Math.max(0.1, performance.now() - t0));
 
   const resolvedLiveRatesSummary: PortfolioLiveRatesSummary = liveRatesSummary ?? {
-    source: cfg.dataSource,
+    source: cfg.dataSource === 'calibrated_baseline_fallback' ? cfg.dataSource : 'calibrated_baseline',
     fetchedAt: null,
     ratesCount: 0,
     note: 'Using deterministic calibrated Solana DeFi baseline rates.',
@@ -2483,7 +2491,7 @@ function runPortfolioMonteCarloInternal(
     pathsPerPortfolio: cfg.paths,
     totalSimulatedPaths,
     computeMs,
-    dataSource: cfg.dataSource,
+    dataSource: resolvedLiveRatesSummary.source,
     liveRatesSummary: resolvedLiveRatesSummary,
     inputs: {
       principalUsd: cfg.principalUsd,
@@ -2582,7 +2590,7 @@ function compareCandidateObjectiveDesc(
 
 function buildStepContribsForConfig(
   schedule: SimSchedule,
-  cfg: ResolvedConfig
+  cfg: Pick<ResolvedConfig, 'totalContributedUsd' | 'principalUsd' | 'horizonDays'>
 ): Float64Array {
   const numSteps = schedule.numSteps;
   const stepContribs = new Float64Array(numSteps);
@@ -2602,29 +2610,24 @@ function buildStepContribsForConfig(
 function evaluateCandidateFastOnGrid(
   weights: Record<PortfolioAllocationKey, number>,
   grid: SleeveReturnGrid,
-  evalPaths: number,
   stepContribs: Float64Array,
   cfg: ResolvedConfig,
-  annScratch: Float64Array
+  navScratch: Float64Array
 ): CandidateObjectiveEval {
-  const paths = Math.min(evalPaths, grid.paths);
+  const paths = grid.paths;
   const { numSteps, rStable, rSol, rJlp, rLoop, loopLiquidated } = grid;
   const w0 = weights.stable_yield / 100;
   const w1 = weights.sol_staking / 100;
   const w2 = weights.jlp_fees / 100;
   const w3 = weights.sol_loop / 100;
 
-  const totalDca = Math.max(0, cfg.totalContributedUsd - cfg.principalUsd);
-  const avgInvestedCapital = Math.max(1, cfg.principalUsd + 0.5 * totalDca);
   const survivalFloorUsd = 0.75 * cfg.totalContributedUsd;
-  const annPow = 365 / cfg.horizonDays;
 
   let goalHits = 0;
   let safeDdHits = 0;
   let cleanWinHits = 0;
   let survivalHits = 0;
   let sumEnd = 0;
-  let sumAnn = 0;
 
   for (let p = 0; p < paths; p++) {
     const rowOff = p * numSteps;
@@ -2637,17 +2640,17 @@ function evaluateCandidateFastOnGrid(
       const idx = rowOff + s;
       const portRet =
         w0 * rStable[idx]! + w1 * rSol[idx]! + w2 * rJlp[idx]! + w3 * rLoop[idx]!;
-      const growth = Math.max(0.02, 1 + portRet);
+      const growth = Math.max(0, 1 + portRet);
       const contrib = stepContribs[s]!;
-      wealth = Math.max(0.01, (wealth + 0.5 * contrib) * growth + 0.5 * contrib);
+      wealth = (wealth + 0.5 * contrib) * growth + 0.5 * contrib;
 
-      nav = Math.max(0.001, nav * growth);
+      nav *= growth;
       if (nav > peakNav) peakNav = nav;
       const ddPct = peakNav > 0 ? ((peakNav - nav) / peakNav) * 100 : 0;
       if (ddPct > maxDdPct) maxDdPct = ddPct;
     }
 
-    const clampedDd = clamp(maxDdPct, 0, 99.9);
+    const clampedDd = clamp(maxDdPct, 0, 100);
     sumEnd += wealth;
 
     const hitGoal = wealth >= cfg.targetValueUsd;
@@ -2661,26 +2664,10 @@ function evaluateCandidateFastOnGrid(
       survivalHits += 1;
     }
 
-    const dietzRet = (wealth - cfg.totalContributedUsd) / avgInvestedCapital;
-    const annRetPct = clamp(
-      (Math.pow(Math.max(0.02, 1 + dietzRet), annPow) - 1) * 100,
-      -99,
-      500
-    );
-    annScratch[p] = annRetPct;
-    sumAnn += annRetPct;
+    navScratch[p] = nav;
   }
 
-  const meanAnn = sumAnn / paths;
-  let varAnn = 0;
-  for (let p = 0; p < paths; p++) {
-    const dMean = annScratch[p]! - meanAnn;
-    varAnn += dMean * dMean;
-  }
-  const stdAnn = Math.sqrt(varAnn / Math.max(1, paths - 1));
-  const sharpeRatio = round2(
-    stdAnn > 0.25 ? clamp((meanAnn - RISK_FREE_PCT) / stdAnn, -10, 10) : meanAnn > RISK_FREE_PCT ? 4.0 : 0
-  );
+  const { sharpeRatio } = simulatedRiskRatios(navScratch, cfg.horizonDays);
 
   const cleanWinRate = cleanWinHits / paths;
   const cleanWinProbPct = round1(clamp(cleanWinRate * 100, 0, 100));
@@ -2760,13 +2747,12 @@ function generateStage1SimplexCandidates(): Array<Record<PortfolioAllocationKey,
 
 const STAGE1_CANDIDATES = generateStage1SimplexCandidates();
 
-function generateLocal5PctNeighbors(
+function generateLocalNeighbors(
   center: Record<PortfolioAllocationKey, number>,
-  include10Pct: boolean
+  steps: readonly number[]
 ): Array<Record<PortfolioAllocationKey, number>> {
   const vals = [center.stable_yield, center.sol_staking, center.jlp_fees, center.sol_loop];
   const out: Array<Record<PortfolioAllocationKey, number>> = [];
-  const steps = include10Pct ? [5, 10] : [5];
 
   for (const step of steps) {
     for (let i = 0; i < 4; i++) {
@@ -2785,6 +2771,8 @@ function generateLocal5PctNeighbors(
       }
     }
   }
+
+  if (!steps.includes(5)) return out;
 
   // Balanced 2-pair 5% transfers (+5, +5, -5, -5)
   const pairSplits: ReadonlyArray<readonly [number, number, number, number]> = [
@@ -2823,6 +2811,38 @@ function formatWeightsSummary(w: Record<PortfolioAllocationKey, number>): string
   return parts.join(' / ');
 }
 
+/** Freeze both choices before generating a separate set of simulated paths. */
+function validateOptimizedMix(
+  cfg: ResolvedConfig,
+  schedule: SimSchedule,
+  optimized: Record<PortfolioAllocationKey, number>,
+  baseline: Record<PortfolioAllocationKey, number>
+): PortfolioOptimizationValidation {
+  const seed = (cfg.seed ^ 0x9e3779b9) >>> 0;
+  const grid = generateSleeveReturnGrid(cfg.regimeFocus, cfg.paths, schedule, cfg.yields, seed);
+  const candidate = simulatePortfolioPaths(optimized, grid, cfg);
+  const reference = simulatePortfolioPaths(baseline, grid, cfg);
+  const cleanWin = (sim: PortfolioPaths, p: number) =>
+    sim.endWealths[p]! >= cfg.targetValueUsd && sim.maxDrawdowns[p]! <= cfg.maxDrawdownTolerancePct;
+  let optimizedOnlyWins = 0;
+  let baselineOnlyWins = 0;
+  for (let p = 0; p < cfg.paths; p++) {
+    const wins = cleanWin(candidate, p);
+    const baselineWins = cleanWin(reference, p);
+    if (wins && !baselineWins) optimizedOnlyWins++;
+    if (baselineWins && !wins) baselineOnlyWins++;
+  }
+  return {
+    seed,
+    paths: cfg.paths,
+    baselineCleanWinProbPct: reference.cleanWinProbPct,
+    optimizedCleanWinProbPct: candidate.cleanWinProbPct,
+    deltaCleanWinProbPct: round1(((optimizedOnlyWins - baselineOnlyWins) / cfg.paths) * 100),
+    optimizedOnlyWins,
+    baselineOnlyWins,
+  };
+}
+
 function optimizePortfolioMixInternal(
   input?: PortfolioMonteCarloInput,
   liveRatesSummary?: PortfolioLiveRatesSummary
@@ -2832,114 +2852,45 @@ function optimizePortfolioMixInternal(
   const schedule = buildSimSchedule(cfg.horizonDays);
   const stepContribs = buildStepContribsForConfig(schedule, cfg);
 
-  // Common Random Numbers (CRN): generate ONE correlated market grid at max(cfg.paths, 500).
-  // Because `generateSleeveReturnGrid` fills paths sequentially in antithetic pairs, the first
-  // 300, 500, and `cfg.paths` rows are bit-for-bit identical to separate grids with the same seed.
-  const gridPaths = Math.max(cfg.paths, 500);
-  const crnGrid = generateSleeveReturnGrid(
-    cfg.regimeFocus,
-    gridPaths,
-    schedule,
-    cfg.yields,
-    cfg.seed
-  );
-  const annScratch = new Float64Array(gridPaths);
-
-  let candidatesEvaluated = 0;
-
-  // Stage 1: Coarse simplex grid (~74 candidates) at fast paths = 300
-  const stage1Paths = Math.min(300, gridPaths);
-  const stage1Results: CandidateObjectiveEval[] = [];
-  for (const w of STAGE1_CANDIDATES) {
-    stage1Results.push(
-      evaluateCandidateFastOnGrid(w, crnGrid, stage1Paths, stepContribs, cfg, annScratch)
-    );
-    candidatesEvaluated += 1;
-  }
-  stage1Results.sort(compareCandidateObjectiveDesc);
-  const topStage1 = stage1Results.slice(0, 4);
-
-  // Stage 2: Local 5%-step refinement around top 4 candidates (+ all 5 baselines) at paths = 500
-  const stage2Paths = Math.min(500, gridPaths);
-  const stage2Map = new Map<string, Record<PortfolioAllocationKey, number>>();
-  const addStage2 = (w: Record<PortfolioAllocationKey, number>) => {
-    const k = weightTupleKey(w);
-    if (!stage2Map.has(k)) stage2Map.set(k, w);
+  // All comparisons use the same requested paths, including on small runs.
+  // Cache normalized mixes so a repeat in the local search isn't a new candidate.
+  const crnGrid = generateSleeveReturnGrid(cfg.regimeFocus, cfg.paths, schedule, cfg.yields, cfg.seed);
+  const navScratch = new Float64Array(cfg.paths);
+  const evaluated = new Map<string, CandidateObjectiveEval>();
+  const evaluate = (weights: Record<PortfolioAllocationKey, number>) => {
+    const w = normalizeCustomWeights(weights);
+    const key = weightTupleKey(w);
+    let result = evaluated.get(key);
+    if (!result) {
+      result = evaluateCandidateFastOnGrid(w, crnGrid, stepContribs, cfg, navScratch);
+      evaluated.set(key, result);
+    }
+    return result;
   };
-  for (const top of topStage1) {
-    addStage2(top.weights);
-    for (const n of generateLocal5PctNeighbors(top.weights, true)) {
-      addStage2(n);
-    }
-  }
-  for (const spec of BASELINE_ARCHETYPE_SPECS) {
-    addStage2({ ...spec.weights });
-  }
+  const ranked = () => Array.from(evaluated.values()).sort(compareCandidateObjectiveDesc);
 
-  const stage2Evaluated = new Map<string, CandidateObjectiveEval>();
-  for (const [k, w] of stage2Map) {
-    const res = evaluateCandidateFastOnGrid(w, crnGrid, stage2Paths, stepContribs, cfg, annScratch);
-    stage2Evaluated.set(k, res);
-    candidatesEvaluated += 1;
-  }
+  for (const weights of STAGE1_CANDIDATES) evaluate(weights);
+  evaluate(cfg.customWeights);
+  if (cfg.currentWalletWeights) evaluate(cfg.currentWalletWeights);
 
-  // Quick 5%-step coordinate hill-climb (up to 2 passes) from Stage 2 leader
-  let stage2List = Array.from(stage2Evaluated.values()).sort(compareCandidateObjectiveDesc);
-  let stage2Leader = stage2List[0]!;
-  for (let pass = 0; pass < 2; pass++) {
-    let improved = false;
-    for (const n of generateLocal5PctNeighbors(stage2Leader.weights, false)) {
-      const k = weightTupleKey(n);
-      if (stage2Evaluated.has(k)) continue;
-      const res = evaluateCandidateFastOnGrid(n, crnGrid, stage2Paths, stepContribs, cfg, annScratch);
-      stage2Evaluated.set(k, res);
-      candidatesEvaluated += 1;
-      if (compareCandidateObjectiveDesc(res, stage2Leader) < 0) {
-        stage2Leader = res;
-        improved = true;
-      }
-    }
-    if (!improved) break;
+  // Refine the leading regions, then inspect smaller transfers near the leader.
+  // This is a bounded local search, not proof of a globally optimal allocation.
+  for (const top of ranked().slice(0, 4)) {
+    for (const neighbor of generateLocalNeighbors(top.weights, [5, 10])) evaluate(neighbor);
+  }
+  for (const steps of [[5], [5], [1, 2]]) {
+    const leader = ranked()[0]!;
+    for (const neighbor of generateLocalNeighbors(leader.weights, steps)) evaluate(neighbor);
   }
 
-  stage2List = Array.from(stage2Evaluated.values()).sort(compareCandidateObjectiveDesc);
+  const bestBaselineSpec = [...BASELINE_ARCHETYPE_SPECS].sort((a, b) =>
+    compareCandidateObjectiveDesc(evaluate(a.weights), evaluate(b.weights))
+  )[0]!;
+  const winner = ranked()[0]!;
+  const optimizedWeights = winner.weights;
+  const candidatesEvaluated = evaluated.size;
+  const validation = validateOptimizedMix(cfg, schedule, optimizedWeights, bestBaselineSpec.weights);
 
-  // Stage 3: Exact CRN finalist comparison on full `cfg.paths` (guarantees dominance over all 5 baselines!)
-  const finalistMap = new Map<string, Record<PortfolioAllocationKey, number>>();
-  for (const top of stage2List.slice(0, 6)) {
-    finalistMap.set(top.key, top.weights);
-  }
-  for (const spec of BASELINE_ARCHETYPE_SPECS) {
-    const w = { ...spec.weights };
-    finalistMap.set(weightTupleKey(w), w);
-  }
-
-  const finalistResults = new Map<string, CandidateObjectiveEval>();
-  for (const [k, w] of finalistMap) {
-    const res = evaluateCandidateFastOnGrid(w, crnGrid, cfg.paths, stepContribs, cfg, annScratch);
-    finalistResults.set(k, res);
-    candidatesEvaluated += 1;
-  }
-
-  // Pick strict best baseline archetype under exact clean-win objective
-  let bestBaselineSpec = BASELINE_ARCHETYPE_SPECS[0]!;
-  let bestBaselineEval = finalistResults.get(weightTupleKey(bestBaselineSpec.weights))!;
-  for (let i = 1; i < BASELINE_ARCHETYPE_SPECS.length; i++) {
-    const spec = BASELINE_ARCHETYPE_SPECS[i]!;
-    const ev = finalistResults.get(weightTupleKey(spec.weights))!;
-    if (compareCandidateObjectiveDesc(ev, bestBaselineEval) < 0) {
-      bestBaselineSpec = spec;
-      bestBaselineEval = ev;
-    }
-  }
-
-  // Pick strict overall winner across all finalists (including baselines)
-  const rankedFinalists = Array.from(finalistResults.values()).sort(compareCandidateObjectiveDesc);
-  const winnerEval = rankedFinalists[0]!;
-  const optimizedWeights = normalizeCustomWeights(winnerEval.weights);
-
-  // Final exact full simulation with `riskProfile: 'custom'` and `customWeights = optimizedWeights`
-  const reusableMainGrid = crnGrid.paths === cfg.paths ? crnGrid : undefined;
   const simulation = runPortfolioMonteCarloInternal(
     {
       ...input,
@@ -2948,8 +2899,9 @@ function optimizePortfolioMixInternal(
       dataSource: cfg.dataSource,
       marketYields: cfg.yields,
     },
-    reusableMainGrid,
-    liveRatesSummary
+    crnGrid,
+    liveRatesSummary,
+    'goal_and_drawdown'
   );
 
   const customPortfolio = simulation.portfolios.find((p) => p.id === 'custom')!;
@@ -2965,19 +2917,13 @@ function optimizePortfolioMixInternal(
 
   const regimeLabel = REGIME_LABEL_MAP[cfg.regimeFocus];
   const mixText = formatWeightsSummary(optimizedWeights);
-  const matchesBaselineWeights =
-    weightTupleKey(optimizedWeights) === weightTupleKey(bestBaselineSpec.weights);
-
-  const headline =
-    deltaCleanWinProbPct > 0
-      ? `Optimized mix boosts clean-win odds to ${optimizedCleanWinProbPct}% (+${deltaCleanWinProbPct}% vs ${bestBaselineSpec.name}) for your +${cfg.targetReturnPct}% goal within your ${cfg.maxDrawdownTolerancePct}% dip limit.`
-      : matchesBaselineWeights
-      ? `${bestBaselineSpec.name} is already at the efficient frontier (${optimizedCleanWinProbPct}% clean-win odds) for your +${cfg.targetReturnPct}% goal in ${regimeLabel}.`
-      : `Optimized mix matches top clean-win odds (${optimizedCleanWinProbPct}%) while refining risk-adjusted balance vs ${bestBaselineSpec.name}.`;
-
+  const headline = winner.cleanWinRate === 0
+    ? 'No tested mix reached your goal within the drawdown limit on the search paths.'
+    : `The selected mix met both targets in ${optimizedCleanWinProbPct}% of search paths, compared with ${baselineCleanWinProbPct}% for ${bestBaselineSpec.name}.`;
   const explanation =
-    `Searched ${candidatesEvaluated} portfolio mixes across the 4-sleeve Solana simplex using Common Random Numbers (${cfg.paths.toLocaleString('en-US')} paths, ${regimeLabel}). ` +
-    `Optimal allocation: ${mixText} — achieving ${optimizedCleanWinProbPct}% joint clean-win probability (${optimizedGoalSuccessProbPct}% goal odds, ${customPortfolio.metrics.safeDrawdownProbPct}% drawdown comfort, ${formatUsdShort(customPortfolio.metrics.medianEndUsd)} typical ending balance) vs ${bestBaselineSpec.name} (${baselineCleanWinProbPct}% clean-win, ${baselineGoalSuccessProbPct}% goal odds).`;
+    `Compared ${candidatesEvaluated} distinct mixes on the same ${cfg.paths.toLocaleString('en-US')} simulated ${regimeLabel} paths. ` +
+    `The selected allocation was ${mixText}. The balance goal alone was met in ${optimizedGoalSuccessProbPct}% of paths. Drawdowns stayed within the limit in ${customPortfolio.metrics.safeDrawdownProbPct}%. ` +
+    `On a separate sample, it met both conditions in ${validation.optimizedCleanWinProbPct}% of paths versus ${validation.baselineCleanWinProbPct}% for the same preset. Both samples use the same market model.`;
 
   const computeMs = round2(Math.max(0.1, performance.now() - t0));
 
@@ -2995,6 +2941,7 @@ function optimizePortfolioMixInternal(
     baselineGoalSuccessProbPct,
     optimizedGoalSuccessProbPct,
     deltaGoalSuccessProbPct,
+    validation,
     headline,
     explanation,
     simulation,
@@ -3003,7 +2950,7 @@ function optimizePortfolioMixInternal(
 
 /**
  * Reverse Monte Carlo Goal Optimizer.
- * Finds the 4-sleeve allocation maximizing joint clean-win probability
+ * Selects the best tested 4-sleeve allocation by joint clean-win probability
  * (`goalSuccess` AND `maxDrawdown <= maxDrawdownTolerancePct`) with smart
  * tie-breaking across `goalSuccessProbPct`, `safeDrawdownProbPct`,
  * `survivalProbPct`, and `sharpeRatio`.
@@ -3019,7 +2966,8 @@ export function optimizePortfolioMix(
 // ---------------------------------------------------------------------------
 
 function extractLiveMarketYieldsWithStats(
-  vaults: SolanaVaultItem[]
+  vaults: SolanaVaultItem[],
+  supplied: Partial<PortfolioMarketYieldCalibration>
 ): { yields: Partial<PortfolioMarketYieldCalibration> | null; ratesCount: number } {
   if (!Array.isArray(vaults) || vaults.length === 0) {
     return { yields: null, ratesCount: 0 };
@@ -3029,23 +2977,41 @@ function extractLiveMarketYieldsWithStats(
   const solApys: number[] = [];
   const jlpApys: number[] = [];
 
+  // A curated vault is a blend of the underlying quotes. Counting its APY
+  // alongside the direct vaults would count some rates two or three times.
+  const seen = new Set<string>();
+  const add = (dest: number[], key: string, rate: number | null) => {
+    if (seen.has(key) || rate === null || !Number.isFinite(rate) || rate <= 0 || rate > 120) return;
+    seen.add(key);
+    dest.push(rate);
+  };
   for (const v of vaults) {
-    const apy = Number(v.apyPct);
-    if (!Number.isFinite(apy) || apy <= 0 || apy > 120) continue;
-    const sym = `${v.symbol} ${v.assetSymbol} ${v.receiptSymbol}`.toUpperCase();
-    if (/JLP|TGVOL/.test(sym)) {
-      jlpApys.push(apy);
-    } else if (/SOL/.test(sym) && !v.ilRisk) {
-      solApys.push(apy);
-    } else if (/USD/.test(sym) && !v.ilRisk) {
-      stableApys.push(apy);
+    if (v.provider === 'turgalium' || v.ilRisk) continue;
+    if (supplied.stableYieldApyPct === undefined && /USD/i.test(v.assetSymbol)) {
+      add(stableApys, v.vaultAddress, v.apyPct);
+    }
+  }
+  const useStableLegs = !stableApys.length && supplied.stableYieldApyPct === undefined;
+  for (const v of vaults) {
+    if (v.provider !== 'turgalium' || v.ilRisk) continue;
+    for (const leg of v.allocations) {
+      // One underlying JLP quote also appears in the Kelly blend. Use it once.
+      if (leg.id === 'tg-vol:jlp' && supplied.jlpFeeApyPct === undefined) {
+        add(jlpApys, leg.id, leg.apyPct);
+      } else if (leg.id.startsWith('tg-sol:') && supplied.solStakingApyPct === undefined) {
+        // SOL lending APY and staking yield are different. Only use the LST legs.
+        add(solApys, leg.id, leg.apyPct);
+      } else if (useStableLegs && leg.id.startsWith('tg-usdc:') && /USD/i.test(leg.label)) {
+        add(stableApys, leg.id, leg.apyPct);
+      }
     }
   }
 
   const medianOf = (arr: number[]): number | undefined => {
     if (arr.length === 0) return undefined;
     const s = [...arr].sort((a, b) => a - b);
-    return s[Math.floor(s.length / 2)];
+    const mid = Math.floor(s.length / 2);
+    return s.length % 2 === 0 ? (s[mid - 1]! + s[mid]!) / 2 : s[mid]!;
   };
 
   const stableMed = medianOf(stableApys);
@@ -3057,13 +3023,13 @@ function extractLiveMarketYieldsWithStats(
   }
 
   const overrides: Partial<PortfolioMarketYieldCalibration> = {};
-  if (stableMed !== undefined) overrides.stableYieldApyPct = clamp(stableMed, 4.0, 15.0);
-  if (solMed !== undefined) overrides.solStakingApyPct = clamp(solMed, 4.5, 11.0);
+  if (stableMed !== undefined) overrides.stableYieldApyPct = Math.min(stableMed, 15.0);
+  if (solMed !== undefined) overrides.solStakingApyPct = Math.min(solMed, 11.0);
   if (jlpMed !== undefined) {
-    // Blend live JLP fee APY conservatively with long-run 24% mean-reversion anchor
-    const blendedJlp = 0.45 * clamp(jlpMed, 12.0, 42.0) + 0.55 * CALIBRATED_BASELINE_YIELDS.jlpFeeApyPct;
-    overrides.jlpFeeApyPct = round2(blendedJlp);
-    overrides.solLoopNetApyPct = round2(clamp(blendedJlp * 1.22, 18.0, 46.0));
+    // Limit the upside of a high fee quote. The loop already holds JLP
+    // collateral, so the same fee change must not be credited again there.
+    const blended = 0.45 * Math.min(jlpMed, 42) + 0.55 * CALIBRATED_BASELINE_YIELDS.jlpFeeApyPct;
+    overrides.jlpFeeApyPct = round2(Math.min(jlpMed, blended));
   }
   return { yields: overrides, ratesCount };
 }
@@ -3074,7 +3040,9 @@ async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput
   liveRatesSummary: PortfolioLiveRatesSummary;
 }> {
   if (!input?.useLiveRates) {
-    const source = input?.dataSource ?? 'calibrated_baseline';
+    const source = input?.dataSource === 'calibrated_baseline_fallback'
+      ? 'calibrated_baseline_fallback'
+      : 'calibrated_baseline';
     return {
       marketYields: input?.marketYields,
       dataSource: source,
@@ -3087,10 +3055,13 @@ async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput
     };
   }
 
+  const supplied = validYieldOverrides(input.marketYields);
   const timeoutMs = clamp(input.liveTimeoutMs ?? 1_200, 40, 1_500);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let liveYields: Partial<PortfolioMarketYieldCalibration> | null = null;
   let ratesCount = 0;
   let fetchedAt: string | null = null;
+  let degradedSources: string[] = [];
 
   try {
     const liveVaultsPromise = fetchSolanaVaults({
@@ -3098,32 +3069,51 @@ async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput
       timeoutMs,
     });
     const timeoutPromise = new Promise<null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), timeoutMs);
-      timer.unref?.();
+      timer = setTimeout(() => resolve(null), timeoutMs);
     });
     const result = await Promise.race([liveVaultsPromise, timeoutPromise]);
+    degradedSources = result?.degradedSources.slice() ?? [];
     if (result && Array.isArray(result.vaults) && result.vaults.length > 0) {
-      const extracted = extractLiveMarketYieldsWithStats(result.vaults);
+      const extracted = extractLiveMarketYieldsWithStats(result.vaults, supplied);
       liveYields = extracted.yields;
       ratesCount = extracted.ratesCount;
       if (liveYields) {
-        fetchedAt = typeof result.fetchedAt === 'string' && result.fetchedAt ? result.fetchedAt : new Date().toISOString();
+        fetchedAt = Number.isFinite(Date.parse(result.fetchedAt)) ? result.fetchedAt : null;
       }
     }
   } catch {
     liveYields = null;
     ratesCount = 0;
+  } finally {
+    clearTimeout(timer);
   }
 
+  const missing = degradedSources.map(id =>
+    id === 'kamino_kvaults' ? 'Kamino vaults' : id === 'jupiter_earn_vaults' ? 'Jupiter Earn' : id
+  );
+  const warning = missing.length ? ` Missing quotes from ${missing.join(' and ')}.` : '';
   if (liveYields) {
+    const categories = [
+      ['stable_yield', 'stableYieldApyPct', 'USD vaults'],
+      ['sol_staking', 'solStakingApyPct', 'SOL staking'],
+      ['jlp_fees', 'jlpFeeApyPct', 'JLP fees'],
+    ] as const;
+    const applied = liveYields;
+    const sourceLabels = categories.filter(([, key]) => applied[key] !== undefined).map(([, , label]) => label);
+    const fallback = categories.filter(([, key]) => applied[key] === undefined && supplied[key] === undefined);
+    const fallbackNote = fallback.length
+      ? ` Using model assumptions for ${fallback.map(([, , label]) => label).join(', ')}.`
+      : ' Other rates use model assumptions or supplied values.';
     return {
-      marketYields: { ...liveYields, ...input.marketYields },
+      marketYields: { ...liveYields, ...supplied },
       dataSource: 'live_solana_vaults',
       liveRatesSummary: {
         source: 'live_solana_vaults',
         fetchedAt,
         ratesCount,
-        note: `Calibrated from ${ratesCount} live Solana vault rate${ratesCount === 1 ? '' : 's'}.`,
+        ...(degradedSources.length && { degradedSources }),
+        ...(fallback.length && { baselineSleeves: fallback.map(([sleeve]) => sleeve) }),
+        note: `Applied ${ratesCount} live rate${ratesCount === 1 ? '' : 's'} to ${sourceLabels.join(', ')}.${warning}${fallbackNote}`,
       },
     };
   }
@@ -3135,7 +3125,8 @@ async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput
       source: 'calibrated_baseline_fallback',
       fetchedAt: null,
       ratesCount: 0,
-      note: 'Live Solana vault rates unavailable or timed out; using calibrated baseline rates.',
+      ...(degradedSources.length && { degradedSources }),
+      note: `No usable live rates applied.${warning} Using model assumptions or supplied values.`,
     },
   };
 }

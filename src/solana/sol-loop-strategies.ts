@@ -2,16 +2,15 @@ import { decodeMarginfiBankData } from './marginfi.js';
 import { aprToApyPct } from './position-monitor.js';
 import { BoundedTtlCache } from '../server/cache.js';
 import { redactRpcUrl } from '../scanner/rpc.js';
+import { JUPSOL_MINT, KAMINO_MAIN_MARKET, KAMINO_MAIN_SOL_RESERVE, WSOL_MINT } from './kamino-market.js';
 
 type DecodedMarginfiBank = ReturnType<typeof decodeMarginfiBankData>;
 
 export const SOL_LOOP_ENGINE_VERSION = 'turgalium-sol-loops-v1';
 
-export const WSOL_MINT = 'So11111111111111111111111111111111111111112';
+export { KAMINO_MAIN_MARKET, KAMINO_MAIN_SOL_RESERVE, WSOL_MINT };
 export const MARGINFI_MAIN_SOL_BANK = 'CCKtUs6Cgwo4aaQUmBPmyoApH2gUDErxNZCAntD6LYGh';
 export const MARGINFI_SOL_EMODE_TAG = 501;
-export const KAMINO_MAIN_MARKET = '7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF';
-export const KAMINO_MAIN_SOL_RESERVE = 'd4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q';
 
 export const DEFAULT_SOLANA_RPC_URL =
   process.env.SOLANA_RPC_URL?.trim() || 'https://api.mainnet-beta.solana.com';
@@ -62,7 +61,7 @@ export const SOL_LST_CATALOG: readonly SolLstCatalogEntry[] = [
   {
     symbol: 'jupSOL',
     name: 'Jupiter Staked SOL',
-    mint: 'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v',
+    mint: JUPSOL_MINT,
     marginfiBank: '8LaUZadNqtzuCG7iCvZd7d5cbquuYfv19KjAg6GPuuCb',
     kaminoSupported: true,
     kaminoEmodeInitWt: 0.9,
@@ -419,7 +418,7 @@ export const SOL_LOOP_STRATEGY_SPECS: readonly SolLoopStrategySpec[] = [
     maxBorrowUtilPct: 89.0,
     minHoldDays: 6,
     description:
-      '622-day backtest #1 all-weather SOL winner (+8.82% CAGR, 0.11% DD): loops 7.5x jupSOL on Kamino in calm spreads and flips into native Kamino/Marginfi SOL lending during >90% kink panic spikes.',
+      'Switches between 1x jupSOL, a leveraged Kamino loop and SOL lending as spreads change. Review the dated backtest and borrowing costs before comparing scenarios.',
   },
   {
     id: 'tg-sol-zerolev-flip',
@@ -436,7 +435,7 @@ export const SOL_LOOP_STRATEGY_SPECS: readonly SolLoopStrategySpec[] = [
     maxBorrowUtilPct: 100,
     minHoldDays: 3,
     description:
-      'Zero borrowing and zero liquidation risk ever (+6.71% 622-day CAGR, 0.00% DD): holds 1x jupSOL in calm markets and flips to native SOL lending whenever Kamino/Marginfi supply APY spikes above staking.',
+      'Holds 1x jupSOL or lends SOL when supply rates exceed staking yield. This strategy has no borrowing and remains exposed to market and protocol risks.',
   },
 ];
 

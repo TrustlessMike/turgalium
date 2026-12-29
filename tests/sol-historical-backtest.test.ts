@@ -201,11 +201,12 @@ test('tgSOL-AllWeather computes live signal, 5 benchmarks (incl. 50/50, BTC, SPY
   const awNoSpy = runSolHistoricalBacktest(noSpy, []).allWeatherScorecard!;
   assert.equal(awNoSpy.benchmarks.find((b) => b.id === 'bench-sp500-spy'), undefined);
 
-  // Zero-flip flat series: daysInCurrentRegime equals exact series length (no n+1 off-by-one) and clean recommendedAction
+  // A position held between the first and last of 80 closes spans 79 days.
   const flatSeries = series.slice(0, 80).map((r) => ({ ...r, solPriceUsd: 100 }));
   const awFlat = runSolHistoricalBacktest(flatSeries, []).allWeatherScorecard!;
   assert.equal(awFlat.strategy.flips, 0);
-  assert.equal(awFlat.liveSignal.daysInCurrentRegime, 80);
+  assert.equal(awFlat.liveSignal.daysInCurrentRegime,
+    (Date.parse(flatSeries.at(-1)!.day) - Date.parse(flatSeries[0]!.day)) / 86_400_000);
   assert.ok(!awFlat.liveSignal.recommendedAction.includes('below') && !awFlat.liveSignal.recommendedAction.includes('above'));
 });
 
@@ -238,11 +239,12 @@ test('solYieldScorecard computes pure 100% SOL Bull vs Bear scorecard, live mode
   assert.ok(['LOOP_7_5X', 'SPOT_1X_JUPSOL'].includes(sy.liveSignal.mode));
   assert.ok(sy.liveSignal.daysInCurrentMode > 0 && sy.liveSignal.daysInCurrentMode <= series.length);
 
-  // Zero-flip flat high-borrow series stays strictly in SPOT_1X_JUPSOL with exact daysInCurrentMode === n & null lastFlipDate
+  // An unchanged holding counts the same elapsed intervals as the equity curve.
   const flatHighSupply = series.slice(0, 80).map((r) => ({ ...r, kaminoSupply: 12.0, kaminoBorrow: 15.0 }));
   const syFlat = runSolHistoricalBacktest(flatHighSupply, []).solYieldScorecard;
   assert.equal(syFlat.liveSignal.mode, 'SPOT_1X_JUPSOL');
-  assert.equal(syFlat.liveSignal.daysInCurrentMode, 80);
+  assert.equal(syFlat.liveSignal.daysInCurrentMode,
+    (Date.parse(flatHighSupply.at(-1)!.day) - Date.parse(flatHighSupply[0]!.day)) / 86_400_000);
   assert.equal(syFlat.liveSignal.lastFlipDate, null);
 
   // beats_passive_lsts gate MUST fail if 1x JitoSOL beats strategy in Bear leg

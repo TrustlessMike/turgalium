@@ -1708,7 +1708,7 @@ def round_63(browser: Browser, base_url: str) -> Dict[str, Any]:
             )
 
         tier_snapshots: Dict[str, Any] = {}
-        for tier_id, tier_label in (("3x", "3x Conservative"), ("5.5x", "5.5x Balanced"), ("7.5x", "7.5x Recommended")):
+        for tier_id, tier_label in (("3x", "3x"), ("5.5x", "5.5x"), ("7.5x", "7.5x")):
             btn = page.locator(f'#solLoopTierSelector button[data-loop-tier="{tier_id}"]')
             if btn.count() == 0:
                 failures.append(f"SOL Yield missing leverage toggle {tier_label} ({tier_id})")
@@ -1717,7 +1717,7 @@ def round_63(browser: Browser, base_url: str) -> Dict[str, Any]:
             page.wait_for_function(
                 f"""() => {{
                   const b = document.querySelector('#solLoopTierSelector button[data-loop-tier="{tier_id}"]');
-                  return b && b.classList.contains('is-active') && !b.disabled;
+                  return b && b.classList.contains('is-active') && b.getAttribute('aria-pressed') === 'true' && !b.disabled;
                 }}""",
                 timeout=10000,
             )

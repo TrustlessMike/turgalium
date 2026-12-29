@@ -261,7 +261,7 @@ async function fetchJupiterEarnVaults(
         ? assetObj.address.trim()
         : '';
     const assetSymbol = sanitizeText(
-      assetObj?.symbol ?? KNOWN_ASSET_BY_MINT[assetMint]?.symbol,
+      KNOWN_ASSET_BY_MINT[assetMint]?.symbol ?? assetObj?.symbol,
       '',
       16
     );
@@ -671,9 +671,17 @@ function buildTurgaliumCuratedVaults(
   };
 
   // 1. Turgalium Peak SOL LST Vault — dynamically picks top 3 highest-APY verified no-IL SOL LSTs
+  // solYields includes lending SOL and lending LSTs. Sanctum is keyed by
+  // staking mint upstream. For DeFiLlama require an actual staking protocol.
+  const stakingProtocols = new Set([
+    'jupiter-staked-sol', 'jito-liquid-staking', 'marinade-liquid-staking', 'hylo-lsts',
+    'phantom-sol', 'backpack-sol', 'bonk-staked-sol', 'sanctum-infinity', 'sanctum',
+  ]);
   const solCandidates = (opps?.solYields ?? [])
     .filter(
       (s) =>
+        (s.source === 'sanctum' || (s.source === 'defillama' && stakingProtocols.has(s.protocolSlug))) &&
+        !/^W?SOL$/i.test(s.symbol) &&
         !s.ilRisk &&
         s.apyPct > 0 &&
         s.apyPct <= 250 &&
@@ -787,6 +795,8 @@ function buildTurgaliumCuratedVaults(
     });
   }
   for (const opp of opps?.stablecoinYields ?? []) {
+    // Jupiter Earn is already present above, keyed by its actual asset mint.
+    if (opp.source === 'jupiter_lend') continue;
     if (opp.ilRisk || opp.riskTier === 'elevated') continue;
     if (opp.apyPct <= 0 || opp.apyPct > 250) continue;
     if (opp.tvlUsd === null || opp.tvlUsd < 1_500_000) continue;
@@ -816,6 +826,8 @@ function buildTurgaliumCuratedVaults(
   // 2. Turgalium Volatility Harvest Vault (85% Live JLP Perp Fees + 15% Top Live USD Buffer — 1-Click JLP route)
   const jlp = opps?.otherAssetYields.find(
     (s) =>
+      (s.source === 'jupiter_perps' ||
+        (s.source === 'defillama' && s.protocolSlug === 'jupiter-perpetual-exchange')) &&
       s.symbol.toUpperCase() === 'JLP' &&
       Number.isFinite(s.apyPct) &&
       s.apyPct > 0 &&
@@ -1204,7 +1216,7 @@ export async function fetchSolanaVaults(
   return {
     vaultsVersion: SOLANA_VAULTS_VERSION,
     protocolFeeBps: PROTOCOL_FEE_BPS as 0,
-    fetchedAt: new Date(nowFn()).toISOString(),
+    fetchedAt: new Date(snap.fetchedAtMs).toISOString(),
     durationMs: Math.max(1, Math.round(performance.now() - startedAt)),
     cacheHit,
     address: cleanAddress,

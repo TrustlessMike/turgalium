@@ -8,6 +8,7 @@
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
+import { renderSolHistory } from './sol-history.js?v=2';
 import {
   getConnectedEvmAddress,
   getConnectedSolanaAddress,
@@ -190,6 +191,8 @@ const state = {
   solLoopsError: null,
   solLoopsSeq: 0,
   solLoopsBacktestData: null,
+  solHistoryError: false,
+  solHistoryView: 'sol',
   solLoopsShowAll: false,
   solLoopsShowJlpAll: false,
   solLoopsLeverageTier: '7.5x', // '3x' | '5.5x' | '7.5x'
@@ -3624,6 +3627,8 @@ async function fetchSolanaLoopsData({ principalSol = 100, leverageTier = state.s
   const seq = state.solLoopsSeq;
   state.solLoopsLoading = true;
   state.solLoopsError = null;
+  state.solHistoryError = false;
+  if (refresh) state.solLoopsBacktestData = null;
   renderSolanaPositionMonitor();
 
   try {
@@ -3634,19 +3639,21 @@ async function fetchSolanaLoopsData({ principalSol = 100, leverageTier = state.s
       horizonDays: '365',
       ...(refresh ? { refresh: '1' } : {}),
     });
-    const [data, btData] = await Promise.all([
+    // A missing historical feed should not invalidate live quotes (and vice versa).
+    const [live, history] = await Promise.allSettled([
       apiJson(`/api/solana/sol-loops?${qs.toString()}`),
       state.solLoopsBacktestData && !refresh
         ? Promise.resolve(state.solLoopsBacktestData)
-        : apiJson(`/api/solana/sol-backtest${refresh ? '?refresh=1' : ''}`).catch(() => state.solLoopsBacktestData),
+        : apiJson(`/api/solana/sol-backtest${refresh ? '?refresh=1' : ''}`),
     ]);
     if (seq !== state.solLoopsSeq) return;
-    state.solLoopsData = data;
-    if (btData) state.solLoopsBacktestData = btData;
-    state.solLoopsError = null;
-  } catch (err) {
-    if (seq !== state.solLoopsSeq) return;
-    state.solLoopsError = err instanceof Error ? err.message : 'Failed to load live SOL loop analysis.';
+    state.solLoopsData = live.status === 'fulfilled' && Array.isArray(live.value?.condensedWinners) ? live.value : null;
+    if (!state.solLoopsData) state.solLoopsError = 'SOL rate comparison unavailable. Refresh rates to try again.';
+    const bt = history.status === 'fulfilled' ? history.value : null;
+    state.solLoopsBacktestData =
+      bt?.version === 'turgalium-sol-hist-backtest-v2' && bt.dataQuality && bt.solYieldScorecard?.strategy &&
+      Array.isArray(bt.allStrategies) && Array.isArray(bt.degradedSources) ? bt : null;
+    state.solHistoryError = !state.solLoopsBacktestData;
   } finally {
     if (seq === state.solLoopsSeq) {
       state.solLoopsLoading = false;
@@ -3689,7 +3696,7 @@ async function requestSolLoopPlan(strategyId, action = 'enter', { isJlp = false 
 function fmtLoopRoleLabel(role) {
   if (role === 'aggressive_carry') return 'Top Yield Loop';
   if (role === 'balanced_carry') return 'Auto-Switching Router';
-  if (role === 'defensive_floor') return 'Zero-Borrow Safe Floor';
+  if (role === 'defensive_floor') return 'No borrowing';
   return 'Top Strategy';
 }
 
@@ -3697,7 +3704,7 @@ function fmtLoopLiveMode(lm) {
   if (!lm) return '—';
   if (lm.liveMode === 'lend_native_sol') return `Lend Native SOL (${lm.activeVenue === 'marginfi' ? 'Marginfi' : 'Kamino'})`;
   if (lm.liveMode === 'spot_1x') return `Staked 1x ${lm.activeLst} (No Borrow)`;
-  if (lm.liveMode === 'parked_1x_defensive') return `Safe Mode · 1x ${lm.activeLst}`;
+  if (lm.liveMode === 'parked_1x_defensive') return `Unlevered · 1x ${lm.activeLst}`;
   if (lm.liveMode === 'negative_carry_warning') return `Borrow Cost Exceeds Yield (${lm.liveRecommendedLeverage}x)`;
   return `Active ${lm.liveRecommendedLeverage}x ${lm.activeLst} Loop`;
 }
@@ -3709,39 +3716,16 @@ function fmtSignedPct(val, decimals = 2) {
   return `${n >= 0 ? '+' : ''}${n.toFixed(decimals)}%`;
 }
 
-function formatSolSignalPlainEnglish(sig) {
-  if (!sig) return '';
-  const jup = Number(sig.jupSolApyPct);
-  const bor = Number(sig.kaminoBorrowApyPct);
-  const spread = Number(sig.spotSpreadPct ?? sig.emaSpreadPct);
-  const jupStr = Number.isFinite(jup) ? `${jup.toFixed(2)}%` : '—';
-  const borStr = Number.isFinite(bor) ? `${bor.toFixed(2)}%` : '—';
-  const spreadStr = Number.isFinite(spread) ? fmtSignedPct(spread, 2) : '—';
-  if (sig.mode === 'LOOP_7_5X') {
-    return `Staking yield (${jupStr}) is comfortably above Kamino's borrow cost (${borStr}), leaving a ${spreadStr} net spread — the 7.5x staked SOL loop is active.`;
-  }
-  return `Kamino's borrow cost (${borStr}) is too close to staking yield (${jupStr}) for leverage to pay off — staying in safe 1x staked SOL mode until the spread widens.`;
-}
-
 function formatSolLoopPlainSummary(w) {
   const apy = Number(w?.simulation?.realizedMeanSolApyPct);
   const dd = Number(w?.simulation?.maxSolDrawdownP95Pct);
   const lossPct = Number(w?.simulation?.probLoseSolPct);
   const apyStr = Number.isFinite(apy) ? fmtSignedPct(apy, 2) : '—';
-  const ddPhrase =
-    Number.isFinite(dd) && dd <= 0.05
-      ? '0% historical drop risk'
-      : Number.isFinite(dd)
-      ? `${dd.toFixed(1)}% worst-case drop`
-      : 'low historical drop risk';
-  const lossStr = Number.isFinite(lossPct) ? `${lossPct.toFixed(1)}%` : 'low';
-  if (w?.condensation?.role === 'defensive_floor' || w?.spec?.kind === 'zero_lev_flip' || w?.spec?.kind === 'spot_1x') {
-    return `Zero borrowing and zero liquidation risk — earns ${apyStr} expected SOL yield with ${ddPhrase}.`;
-  }
-  if (w?.condensation?.role === 'balanced_carry') {
-    return `Automatically picks the lower borrow venue and steps down if borrow rates spike — targets ${apyStr} expected SOL yield (${ddPhrase}).`;
-  }
-  return `Top-rated SOL loop targeting ${apyStr} expected SOL yield — ${ddPhrase} and ${lossStr} chance of SOL loss.`;
+  const ddPhrase = Number.isFinite(dd) ? `${dd.toFixed(2)}% at the 95th percentile` : 'unavailable';
+  const lossStr = Number.isFinite(lossPct) ? `${lossPct.toFixed(1)}% of paths lost SOL.` : '';
+  const mode = w?.spec?.kind === 'zero_lev_flip' || w?.spec?.kind === 'spot_1x'
+    ? 'No borrowing. ' : '';
+  return `${mode}Simulated mean yield was ${apyStr}, with a SOL drawdown of ${ddPhrase}. ${lossStr}`;
 }
 
 function formatJlpLoopPlainSummary(w) {
@@ -3796,7 +3780,7 @@ function renderSolLoopCondensedPanel() {
     el(
       'div',
       'sol-loop-sub',
-      'Real net SOL yield after live Kamino & Marginfi borrow rates and Jupiter swap costs.'
+      'One-year simulations use quoted or fallback rates and modeled swap costs. Leverage settings affect only these simulations.'
     )
   );
   head.appendChild(titleWrap);
@@ -3806,16 +3790,19 @@ function renderSolLoopCondensedPanel() {
   // Leverage Tier Selector
   const tierGroup = el('div', 'sol-psim-pill-group');
   tierGroup.id = 'solLoopTierSelector';
+  tierGroup.setAttribute('role', 'group');
+  tierGroup.setAttribute('aria-label', 'Simulated leverage tier');
   const tiers = [
-    { id: '3x', label: '3x Conservative' },
-    { id: '5.5x', label: '5.5x Balanced' },
-    { id: '7.5x', label: '7.5x Recommended' },
+    { id: '3x', label: '3x' },
+    { id: '5.5x', label: '5.5x' },
+    { id: '7.5x', label: '7.5x' },
   ];
   const activeTier = state.solLoopsLeverageTier || '7.5x';
   for (const t of tiers) {
     const btn = el('button', `sol-psim-pill${activeTier === t.id ? ' is-active' : ''}`, t.label);
     btn.type = 'button';
     btn.dataset.loopTier = t.id;
+    btn.setAttribute('aria-pressed', String(activeTier === t.id));
     btn.disabled = state.solLoopsLoading;
     btn.addEventListener('click', () => {
       if (state.solLoopsLeverageTier === t.id) return;
@@ -3825,7 +3812,7 @@ function renderSolLoopCondensedPanel() {
     });
     tierGroup.appendChild(btn);
   }
-  actions.appendChild(tierGroup);
+  actions.append(el('span', 'history-leverage-label', 'Leverage'), tierGroup);
 
   const toggleBtn = el(
     'button',
@@ -3864,167 +3851,7 @@ function renderSolLoopCondensedPanel() {
 
   if (!data || !Array.isArray(data.condensedWinners)) return sec;
 
-  const bt = state.solLoopsBacktestData;
-
-  // 1. Lead with ONE clear Plain-English Recommendation Card (Live Mode Signal)
-  const sy = bt && bt.solYieldScorecard ? bt.solYieldScorecard : null;
-  if (sy && sy.liveSignal && sy.strategy) {
-    const sig = sy.liveSignal;
-    const isActiveBoost = sig.mode === 'LOOP_7_5X';
-    const modeLabel = isActiveBoost ? 'Active: 7.5x Staked SOL Loop' : 'Safe Mode: 1x Staked SOL';
-
-    const syCard = el('div', 'sol-aw-card');
-    syCard.id = 'solYieldScorecardCard';
-
-    const syHead = el('div', 'sol-aw-head');
-    const syTitleWrap = el('div', 'sol-aw-title-wrap');
-    syTitleWrap.appendChild(
-      el('span', 'sol-aw-kicker', `CURRENT SOL STRATEGY SIGNAL · AS OF ${sig.asOfDate || 'TODAY'}`)
-    );
-    syTitleWrap.appendChild(el('h4', 'sol-aw-title', 'Automated SOL Yield Strategy (100% SOL)'));
-    syHead.appendChild(syTitleWrap);
-
-    syHead.appendChild(
-      el('span', `sol-aw-regime-pill ${isActiveBoost ? 'is-bull' : 'is-bear'}`, modeLabel)
-    );
-    syCard.appendChild(syHead);
-
-    const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
-    const fmtPct2 = (v) => (isNum(v) ? `${Number(v).toFixed(2)}%` : '—');
-    const fmtUsd2 = (v) => (isNum(v) ? `$${Number(v).toFixed(2)}` : '—');
-    const fmtDays = (v) => (isNum(v) ? `${Math.round(Number(v))}d` : '—');
-    const fmtSol2 = (v) => (isNum(v) ? `${Number(v).toFixed(2)} SOL` : '—');
-
-    const plainSignalAction = formatSolSignalPlainEnglish(sig);
-    if (plainSignalAction) {
-      syCard.appendChild(el('p', 'sol-aw-action', plainSignalAction));
-    }
-
-    const sigMetrics = el(
-      'div',
-      'sol-aw-sig-metrics tabular-nums',
-      `Staking Yield (jupSOL): ${fmtPct2(sig.jupSolApyPct)}  ·  Borrow Cost (Kamino): ${fmtPct2(sig.kaminoBorrowApyPct)}  ·  Net Spread: ${fmtSignedPct(sig.spotSpreadPct ?? sig.emaSpreadPct, 2)}` +
-        (isNum(sig.daysInCurrentMode) ? `  ·  ${fmtDays(sig.daysInCurrentMode)} in current mode` : '')
-    );
-    syCard.appendChild(sigMetrics);
-
-    // Group dense Bull vs Bear Scorecard, 4 Hurdles & 8-Row Benchmark Table inside collapsible disclosure
-    const scorecardChildren = [];
-    const passedCount = isNum(sy.gatesPassedCount) ? Math.round(Number(sy.gatesPassedCount)) : 0;
-    const totalCount = isNum(sy.gatesTotalCount)
-      ? Math.round(Number(sy.gatesTotalCount))
-      : Array.isArray(sy.gates)
-      ? sy.gates.length
-      : 0;
-
-    if (Array.isArray(sy.gates) && sy.gates.length > 0) {
-      if (sy.cycleSplit) {
-        const cs = sy.cycleSplit;
-        const cycleText =
-          cs.splitMode === 'sol_price_cycle'
-            ? `Bull ${fmtDays(cs.bullDays)} (${fmtSignedPct(cs.bullSolPriceChangePct, 1)}) → Peak ${fmtUsd2(cs.peakSolUsd)} (${cs.splitDate || '—'}) → Bear ${fmtDays(cs.bearDays)} (${fmtSignedPct(cs.bearSolPriceChangePct, 1)})`
-            : `Period 1 (${fmtDays(cs.bullDays)}) → Split ${cs.splitDate || '—'} → Period 2 (${fmtDays(cs.bearDays)})`;
-        scorecardChildren.push(el('div', 'sol-aw-cycle-meta tabular-nums', cycleText));
-      }
-
-      const gatesGrid = el('div', 'sol-aw-gates-grid');
-      for (const g of sy.gates) {
-        const gEl = el('div', `sol-aw-gate-item ${g.passed ? 'is-pass' : 'is-fail'}`);
-        const gTop = el('div', 'sol-aw-gate-top');
-        gTop.appendChild(el('span', `sol-aw-gate-badge ${g.passed ? 'is-pass' : 'is-fail'}`, g.passed ? 'Pass' : 'Fail'));
-        gTop.appendChild(el('span', 'sol-aw-gate-label', g.label));
-        gEl.appendChild(gTop);
-        gEl.appendChild(el('div', 'sol-aw-gate-summary tabular-nums', g.summary));
-        gatesGrid.appendChild(gEl);
-      }
-      scorecardChildren.push(gatesGrid);
-    }
-
-    const rows = Array.isArray(sy.rows) ? sy.rows : [sy.strategy];
-    const tblWrap = el('div', 'sol-loop-table-wrap sol-aw-table-wrap');
-    const tbl = el('table', 'sol-loop-table sol-aw-table');
-    const thead = el('thead');
-    const hRow = el('tr');
-    const leg1Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'Period 1 APY' : 'Bull Market APY';
-    const leg2Col = sy.cycleSplit && sy.cycleSplit.splitMode === 'walk_forward_halves' ? 'Period 2 APY' : 'Bear Market APY';
-    for (const h of ['Strategy / Benchmark', leg1Col, leg2Col, 'Full-Period APY', 'End SOL / 100', 'vs Standard Staking', 'Worst Drop', '3x Stress Test']) {
-      hRow.appendChild(el('th', '', h));
-    }
-    thead.appendChild(hRow);
-    tbl.appendChild(thead);
-
-    const tbody = el('tbody');
-    for (const row of rows) {
-      const tr = el('tr', row.role === 'strategy' ? 'is-strategy-row' : '');
-      const nameTd = el('td');
-      nameTd.appendChild(el('div', 'sol-loop-tbl-name', row.label));
-      if (isNum(row.flips) && Number(row.flips) > 0) {
-        nameTd.appendChild(el('div', 'sol-loop-tbl-sub', `${Math.round(Number(row.flips))} mode switches`));
-      }
-      tr.appendChild(nameTd);
-
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${isNum(row.bullSolCagrPct) && Number(row.bullSolCagrPct) >= 8 ? 'is-emerald' : ''}`,
-          fmtSignedPct(row.bullSolCagrPct, 2)
-        )
-      );
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${isNum(row.bearSolCagrPct) && Number(row.bearSolCagrPct) >= 6.1 ? 'is-emerald' : isNum(row.bearSolCagrPct) && Number(row.bearSolCagrPct) < 2 ? 'is-danger' : ''}`,
-          fmtSignedPct(row.bearSolCagrPct, 2)
-        )
-      );
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${isNum(row.fullSolCagrPct) && Number(row.fullSolCagrPct) >= 8 ? 'is-emerald' : isNum(row.fullSolCagrPct) && Number(row.fullSolCagrPct) < 4.5 ? 'is-danger' : ''}`,
-          fmtSignedPct(row.fullSolCagrPct, 2)
-        )
-      );
-      tr.appendChild(el('td', 'mono tabular-nums', fmtSol2(row.endSolPer100)));
-      const extraVal = isNum(row.extraSolVsLegacyNative) ? Number(row.extraSolVsLegacyNative) : null;
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${extraVal !== null && extraVal > 0 ? 'is-emerald' : extraVal !== null && extraVal < 0 ? 'is-danger' : ''}`,
-          extraVal === null ? '—' : `${extraVal >= 0 ? '+' : ''}${extraVal.toFixed(2)} SOL`
-        )
-      );
-      const ddVal = isNum(row.maxSolDrawdownPct) ? Number(row.maxSolDrawdownPct) : null;
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${ddVal !== null && ddVal >= 1 ? 'is-danger' : ''}`,
-          ddVal === null ? '—' : `${ddVal > 0 ? '-' : ''}${ddVal.toFixed(2)}%`
-        )
-      );
-      tr.appendChild(
-        el(
-          'td',
-          `mono tabular-nums ${isNum(row.stressSolCagrPct) && Number(row.stressSolCagrPct) >= 6.5 ? 'is-emerald' : isNum(row.stressSolCagrPct) && Number(row.stressSolCagrPct) < 4 ? 'is-danger' : ''}`,
-          fmtSignedPct(row.stressSolCagrPct, 2)
-        )
-      );
-      tbody.appendChild(tr);
-    }
-    tbl.appendChild(tbody);
-    tblWrap.appendChild(tbl);
-    scorecardChildren.push(tblWrap);
-
-    syCard.appendChild(
-      createMoreDetails(
-        `Bull vs. Bear scorecard & full comparison (${passedCount}/${totalCount} safety checks passed)`,
-        scorecardChildren,
-        { id: 'solYieldScorecardDetails' }
-      )
-    );
-    sec.appendChild(syCard);
-  }
-
-  // 2. Top Risk-Adjusted Strategy Cards (balanced grid — never orphaned at 1/3 width!)
+  // Simulated strategies, separate from the historical comparison.
   const winCount = data.condensedWinners.length;
   const grid = el(
     'div',
@@ -4051,7 +3878,7 @@ function renderSolLoopCondensedPanel() {
 
     const heroNums = el('div', 'sol-loop-hero-nums');
     const realCol = el('div', 'sol-loop-num-col');
-    realCol.appendChild(el('span', 'sol-loop-num-label', 'Expected SOL APY'));
+    realCol.appendChild(el('span', 'sol-loop-num-label', 'Simulated SOL APY'));
     realCol.appendChild(
       el(
         'strong',
@@ -4062,7 +3889,7 @@ function renderSolLoopCondensedPanel() {
     heroNums.appendChild(realCol);
 
     const floorCol = el('div', 'sol-loop-num-col');
-    floorCol.appendChild(el('span', 'sol-loop-num-label', 'Bad-Market Floor (5%)'));
+    floorCol.appendChild(el('span', 'sol-loop-num-label', '5th percentile yield'));
     floorCol.appendChild(
       el(
         'strong',
@@ -4078,7 +3905,7 @@ function renderSolLoopCondensedPanel() {
     const stats = el('div', 'sol-loop-stat-row tabular-nums');
     stats.appendChild(el('span', '', `Current Headline APY: ${Number(w.liveMetrics.headlineInstantApyPct).toFixed(2)}%`));
     stats.appendChild(el('span', '', `Sharpe Ratio: ${Number(w.simulation.solSharpe).toFixed(2)}`));
-    stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxSolDrawdownP95Pct).toFixed(2)}%`));
+    stats.appendChild(el('span', '', `Drawdown (95th percentile): ${Number(w.simulation.maxSolDrawdownP95Pct).toFixed(2)}%`));
     stats.appendChild(el('span', '', `Chance of SOL Loss: ${Number(w.simulation.probLoseSolPct).toFixed(1)}%`));
     card.appendChild(createMoreDetails('Risk & model details', [stats]));
 
@@ -4109,7 +3936,7 @@ function renderSolLoopCondensedPanel() {
   }
   sec.appendChild(grid);
 
-  // 3. Collapsible Live Borrow Rates & Historical Backtest Proof (Secondary Telemetry)
+  // Rate assumptions for the current simulation.
   const proofDetailsChildren = [];
   const bv = data.market?.borrowVenues;
   if (bv?.kamino && bv?.marginfi) {
@@ -4140,66 +3967,8 @@ function renderSolLoopCondensedPanel() {
     proofDetailsChildren.push(venueStrip);
   }
 
-  if (bt && Array.isArray(bt.condensedWinners) && bt.condensedWinners.length > 0) {
-    const btStrip = el('div', 'sol-loop-hist-strip');
-    btStrip.id = 'solLoopHistProofStrip';
-    const btHead = el('div', 'sol-loop-hist-head');
-    btHead.appendChild(
-      el('span', 'sol-loop-hist-kicker', `${bt.totalDays}-Day On-Chain Historical Results (${bt.startDate} to ${bt.endDate})`)
-    );
-    const staticCtrl = (bt.allStrategies || []).find((s) => s.id === 'static-kamino-jupsol-6x');
-    if (staticCtrl) {
-      btHead.appendChild(
-        el(
-          'span',
-          'sol-loop-hist-ctrl tabular-nums',
-          `Fixed 6x Baseline: ${fmtSignedPct(staticCtrl.last365d?.cagrPct, 2)} (1Y) · ${Number(staticCtrl.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% max drop`
-        )
-      );
-    }
-    btStrip.appendChild(btHead);
-
-    const btItems = el('div', 'sol-loop-hist-grid');
-    for (const hw of bt.condensedWinners) {
-      const cell = el('div', 'sol-loop-hist-cell');
-      cell.appendChild(el('span', 'sol-loop-hist-name', hw.shortLabel));
-      const extraNative = hw.alphaVsLegacy?.extraSolPer100VsNativeValidator;
-      const usdAlpha = hw.usdMetrics?.usdAlphaVsSpotSolPct;
-      cell.appendChild(
-        el(
-          'span',
-          'sol-loop-hist-val tabular-nums',
-          `${fmtSignedPct(hw.fullHistory?.cagrPct, 2)} annual return · ${Number(hw.fullHistory?.maxDrawdownPct || 0).toFixed(2)}% max drop` +
-            (Number.isFinite(extraNative) ? ` · +${Number(extraNative).toFixed(1)} extra SOL vs staking` : '') +
-            (Number.isFinite(usdAlpha) ? ` · ${fmtSignedPct(usdAlpha, 1)} USD vs holding SOL` : '')
-        )
-      );
-      btItems.appendChild(cell);
-    }
-    btStrip.appendChild(btItems);
-
-    if (bt.marketBenchmark && Array.isArray(bt.legacyBenchmarks)) {
-      const legNative = bt.legacyBenchmarks.find((b) => b.id === 'legacy-native-validator');
-      const legCex = bt.legacyBenchmarks.find((b) => b.id === 'legacy-exchange-staking');
-      const mb = bt.marketBenchmark;
-      const legLine = el(
-        'div',
-        'sol-loop-hist-val sol-loop-hist-bench tabular-nums',
-        `Market benchmarks (${bt.totalDays} days): SOL price ${fmtSignedPct(mb.solSpotReturnPct, 1)} ($${mb.solStartUsd} → $${mb.solEndUsd})` +
-          (legCex ? ` · Exchange Staking ${fmtSignedPct(legCex.fullHistory?.cagrPct, 2)}` : '') +
-          (legNative ? ` · Standard Staking ${fmtSignedPct(legNative.fullHistory?.cagrPct, 2)}` : '') +
-          (Number.isFinite(mb.btcReturnPct) ? ` · BTC ${fmtSignedPct(mb.btcReturnPct, 1)}` : '')
-      );
-      btStrip.appendChild(legLine);
-    }
-    proofDetailsChildren.push(btStrip);
-  }
-
   if (proofDetailsChildren.length > 0) {
-    const proofLabel = bt?.totalDays
-      ? `Live borrow rates & ${bt.totalDays}-day historical proof`
-      : 'Live borrow venue comparison (Kamino vs. Marginfi)';
-    sec.appendChild(createMoreDetails(proofLabel, proofDetailsChildren, { id: 'solLoopBacktestDetails' }));
+    sec.appendChild(createMoreDetails('Borrow venue comparison (Kamino and Marginfi)', proofDetailsChildren, { id: 'solLoopBacktestDetails' }));
   }
 
   // Atomic Flash-Loop / Unwind Execution Plan Preview (supports both SOL-loop and JLP USD plans)
@@ -4274,7 +4043,7 @@ function renderSolLoopCondensedPanel() {
     const tbl = el('table', 'sol-loop-table');
     const thead = el('thead');
     const htr = el('tr');
-    for (const col of ['Rank', 'Strategy', 'Headline APY', 'Expected SOL APY', 'Fee Drag', 'Low-Spread Days', 'SOL Loss Risk', 'Rating', 'Status']) {
+    for (const col of ['Rank', 'Strategy', 'Headline APY', 'Simulated SOL APY', 'Fee Drag', 'Low-Spread Days', 'SOL Loss Risk', 'Rating', 'Status']) {
       htr.appendChild(el('th', '', col));
     }
     thead.appendChild(htr);
@@ -4401,7 +4170,7 @@ function renderSolLoopCondensedPanel() {
       nums.appendChild(medCol);
 
       const floorCol = el('div', 'sol-loop-num-col');
-      floorCol.appendChild(el('span', 'sol-loop-num-label', 'Bad-Market Floor (5%)'));
+      floorCol.appendChild(el('span', 'sol-loop-num-label', '5th percentile yield'));
       floorCol.appendChild(
         el(
           'strong',
@@ -4417,7 +4186,7 @@ function renderSolLoopCondensedPanel() {
       const stats = el('div', 'sol-loop-stat-row tabular-nums');
       stats.appendChild(el('span', '', `Headline Fee APY: ${Number(w.liveMetrics.headlineFeeApyPct).toFixed(1)}%`));
       stats.appendChild(el('span', '', `Sharpe Ratio: ${Number(w.simulation.usdSharpe).toFixed(2)}`));
-      stats.appendChild(el('span', '', `Worst Drop (95%): ${Number(w.simulation.maxUsdDrawdownP95Pct).toFixed(1)}%`));
+      stats.appendChild(el('span', '', `Drawdown (95th percentile): ${Number(w.simulation.maxUsdDrawdownP95Pct).toFixed(1)}%`));
       stats.appendChild(el('span', '', `Liquidation Chance: ${Number(w.simulation.liquidationRatePct).toFixed(1)}%`));
       card.appendChild(createMoreDetails('Risk & model details', [stats]));
 
@@ -5703,12 +5472,24 @@ function renderSolYieldTabPanel() {
   const wrap = el('div', 'sol-vaults-desk sol-yield-tab-desk');
   wrap.id = 'solYieldTabDesk';
 
-  const sy = state.solLoopsBacktestData?.solYieldScorecard || null;
-  const strat = sy?.strategy || null;
-  const sig = sy?.liveSignal || null;
-  const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  if (state.solLoopsBacktestData) {
+    try {
+      wrap.appendChild(renderSolHistory(state.solLoopsBacktestData, state, createMoreDetails));
+    } catch {
+      // Keep malformed or incompatible responses away from the live quote controls.
+      state.solLoopsBacktestData = null;
+      state.solHistoryError = true;
+    }
+  }
+  if (!state.solLoopsBacktestData) {
+    const status = el('div', state.solHistoryError ? 'sol-mon-degraded is-error' : 'sol-mon-empty',
+      state.solHistoryError ? 'Historical backtest unavailable. Refresh rates to retry.' : 'Loading daily rates and closing prices…');
+    status.setAttribute('role', 'status');
+    status.id = 'solHistoryStatus';
+    wrap.appendChild(status);
+  }
 
-  // Clear Portfolio Simulator bridge banner
+  // Portfolio simulator handoff
   const bridgeBar = el('div', 'card sol-yield-sim-bridge');
   bridgeBar.style.display = 'flex';
   bridgeBar.style.alignItems = 'center';
@@ -5720,12 +5501,12 @@ function renderSolYieldTabPanel() {
   bridgeCopy.style.display = 'flex';
   bridgeCopy.style.flexDirection = 'column';
   bridgeCopy.style.gap = '4px';
-  bridgeCopy.appendChild(el('strong', '', 'Want to test your full portfolio across Bull, Sideways, Bear & Crash markets?'));
+  bridgeCopy.appendChild(el('strong', '', 'Test your full portfolio across market conditions'));
   bridgeCopy.appendChild(
     el(
       'span',
       '',
-      'Run 1,000+ Monte Carlo scenarios comparing USD Vaults, SOL Staking, JLP, and custom mixes.'
+      'Compare simulated outcomes for USD vaults, SOL staking, JLP and custom mixes.'
     )
   );
   const bridgeBtn = el('button', 'btn-pill-dark btn-sm', 'Open Portfolio Simulator');
@@ -5734,65 +5515,6 @@ function renderSolYieldTabPanel() {
   bridgeBtn.dataset.jumpSource = 'sol-yield';
   bridgeBar.append(bridgeCopy, bridgeBtn);
   wrap.appendChild(bridgeBar);
-
-  const kpiStrip = el('div', 'sol-mon-kpi-strip');
-  const modeVal = sig
-    ? sig.mode === 'LOOP_7_5X'
-      ? '7.5x Staked Loop'
-      : '1x Staked SOL'
-    : 'Syncing...';
-  const totalDays = state.solLoopsBacktestData?.totalDays;
-  const kpiDefs = [
-    {
-      label: 'Historical Annual SOL Return',
-      val: strat && isNum(strat.fullSolCagrPct) ? fmtSignedPct(strat.fullSolCagrPct, 2) : '—',
-      sub:
-        strat && isNum(strat.bullSolCagrPct) && isNum(strat.bearSolCagrPct)
-          ? `Bull ${fmtSignedPct(strat.bullSolCagrPct, 1)} · Bear ${fmtSignedPct(strat.bearSolCagrPct, 1)}`
-          : isNum(totalDays)
-          ? `${Math.round(Number(totalDays))}-day verified history`
-          : '100% SOL-denominated yield',
-      cls: 'is-emerald',
-    },
-    {
-      label: 'Current Strategy Mode',
-      val: modeVal,
-      sub:
-        sig && isNum(sig.spotSpreadPct ?? sig.emaSpreadPct)
-          ? `Net spread ${fmtSignedPct(sig.spotSpreadPct ?? sig.emaSpreadPct, 2)}${isNum(sig.daysInCurrentMode) ? ` · ${Math.round(Number(sig.daysInCurrentMode))}d` : ''}`
-          : 'Live Kamino & Sanctum rates',
-      cls: sig && sig.mode === 'LOOP_7_5X' ? 'is-emerald' : '',
-    },
-    {
-      label: 'Worst Historical SOL Drop',
-      val: strat && isNum(strat.maxSolDrawdownPct) ? `${Number(strat.maxSolDrawdownPct).toFixed(2)}%` : '—',
-      sub:
-        strat && isNum(strat.stressSolCagrPct)
-          ? `3x Stress Test: ${fmtSignedPct(strat.stressSolCagrPct, 2)} SOL`
-          : 'Auto-switches to 1x when spreads dip',
-      cls: 'is-emerald',
-    },
-    {
-      label: 'Extra SOL Earned (per 100)',
-      val:
-        strat && isNum(strat.extraSolVsLegacyNative)
-          ? `${Number(strat.extraSolVsLegacyNative) >= 0 ? '+' : ''}${Number(strat.extraSolVsLegacyNative).toFixed(2)} SOL`
-          : '—',
-      sub:
-        strat && isNum(strat.endSolPer100)
-          ? `${Number(strat.endSolPer100).toFixed(2)} SOL total vs standard staking`
-          : 'vs standard validator staking',
-      cls: 'is-emerald',
-    },
-  ];
-  for (const k of kpiDefs) {
-    const tile = el('div', 'sol-mon-kpi');
-    tile.appendChild(el('span', 'sol-mon-kpi-label', k.label));
-    tile.appendChild(el('strong', `sol-mon-kpi-val mono tabular-nums ${k.cls}`.trim(), k.val));
-    tile.appendChild(el('span', 'sol-mon-kpi-sub', k.sub));
-    kpiStrip.appendChild(tile);
-  }
-  wrap.appendChild(kpiStrip);
 
   const solLoopsCard = renderSolLoopCondensedPanel();
   if (solLoopsCard) wrap.appendChild(solLoopsCard);

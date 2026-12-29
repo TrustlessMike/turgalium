@@ -1400,6 +1400,68 @@ def run_r39(page: Page, tel: BrowserTelemetry, ctx: Dict[str, Any]) -> Tuple[Lis
     return evidence, failures
 
 
+def check_optimizer_roundtrip(page: Page, tel: BrowserTelemetry, seed: int, width: int) -> str:
+    """[MOCK / SYNTHETIC] Fixed allocations and seeded paths via the local optimizer and UI."""
+    tab = page.context.new_page()
+    tab.set_viewport_size({"width": width, "height": 900})
+    tab.emulate_media(reduced_motion="reduce")
+    tel.attach(tab)
+    try:
+        tiny = width == 320
+        mix = [33.3, 33.3, 33.3, 0.1] if tiny else [24.2, 0, 75.8, 0]
+        wallet = dict(zip(BUCKET_KEYS, [30.4, 39.4, 30.1, 0.1] if tiny else [28.9, 0, 71.1, 0]))
+        origin = page.evaluate("location.origin")
+        weights = ",".join(map(str, mix))
+        tab.goto(f"{origin}/?view=portfolio&seed={seed}&portfolio=custom&weights={weights}", wait_until="domcontentloaded")
+        wait_settled(tab, min_wait_ms=0)
+        tab.evaluate("walletWeights => window.switchView('portfolio', {walletWeights})", wallet)
+        tab.wait_for_selector("#pmcWalletBenchmarkCard")
+        original = tab.evaluate("TurgaliumPortfolioStudio.buildShareUrl()")
+        with tab.expect_response("**/portfolio-monte-carlo/optimize") as response:
+            tab.locator("#pmcOptimizeMixBtn").click()
+        request = response.value.request.post_data_json
+        assert request["customWeights"] == dict(zip(BUCKET_KEYS, mix)), request
+        assert request["currentWalletWeights"] == wallet and request["seed"] == seed, request
+        result = response.value.json()
+        check = result["validation"]
+        delta = check["optimizedOnlyWins"] - check["baselineOnlyWins"]
+        direction = "higher" if delta > 0 else "lower" if delta < 0 else "Same success rate"
+        banner = tab.locator("#pmcOptimizeValidation")
+        banner.wait_for(state="visible")
+        assert direction in banner.inner_text(), (check, banner.inner_text())
+        assert result["baselineBestPortfolioName"] in banner.inner_text()
+        assert tab.evaluate("""() =>
+          document.querySelector('#pmcOptimizeBanner').getBoundingClientRect().top >=
+            document.querySelector('.app-topbar').getBoundingClientRect().bottom &&
+          document.documentElement.scrollWidth <= innerWidth
+        """), f"Optimizer obscured or overflowing at {width}px"
+        # The goal line belongs between the last non-goal bin and the first goal bin.
+        assert tab.locator("#pmcHistogramSvg").evaluate("""svg => {
+          const bars = Array.from(svg.querySelectorAll('rect[role="button"]'));
+          const idx = bars.findIndex(b => b.getAttribute('fill') === '#059669');
+          const line = svg.querySelector('line[stroke="#065f46"]');
+          if (idx < 1 || !line) return false;
+          const prev = bars[idx - 1].getBBox();
+          const edge = (prev.x + prev.width + bars[idx].getBBox().x) / 2;
+          return Math.abs(edge - Number(line.getAttribute('x1'))) < 0.2;
+        }"""), "Goal line is detached from the first goal bin"
+        selected = result["optimizedWeights"]
+        assert read_controls_state(tab)["customWeights"] == selected, selected
+        shared = tab.evaluate("TurgaliumPortfolioStudio.buildShareUrl()")
+        tab.locator("#pmcOptimizeUndoBtn").click()
+        wait_settled(tab, min_wait_ms=0)
+        assert tab.evaluate("TurgaliumPortfolioStudio.buildShareUrl()") == original
+        assert not banner.is_visible()
+        with tab.expect_response("**/portfolio-monte-carlo") as replay:
+            tab.goto(shared, wait_until="domcontentloaded")
+        replay_request = replay.value.request.post_data_json
+        assert replay_request["customWeights"] == selected and replay_request["seed"] == seed, replay_request
+        assert replay_request["riskProfile"] == "custom" and "currentWalletWeights" not in replay_request
+        return f"[MOCK / SYNTHETIC] {width}px seed {seed}, second sample {direction}, shared and restored {selected}"
+    finally:
+        tab.close()
+
+
 def run_r40(page: Page, tel: BrowserTelemetry, ctx: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """R40: Clicking Your Custom Mix + tweaking sliders + pressing Simulate My Mix updates cleanly with zero duplicate DOM nodes."""
     evidence: List[str] = []
@@ -1460,6 +1522,8 @@ def run_r40(page: Page, tel: BrowserTelemetry, ctx: Dict[str, Any]) -> Tuple[Lis
     evidence.append(
         f"2 tweak+simulate cycles complete; DOM counts stable (before={before_dom['totalNodes']}, after={after_dom['totalNodes']}, delta={node_delta:+d}); weights={st['customWeights']}"
     )
+    for seed, width in ((0, 1440), (1, 390), (9, 320)):
+        evidence.append(check_optimizer_roundtrip(page, tel, seed, width))
     return evidence, failures
 
 

@@ -1,7 +1,8 @@
 import { BoundedTtlCache } from '../server/cache.js';
 import { redactRpcUrl } from '../scanner/rpc.js';
+import { JUPSOL_MINT, KAMINO_MAIN_JUPSOL_RESERVE, KAMINO_MAIN_MARKET, KAMINO_MAIN_SOL_RESERVE, WSOL_MINT } from './kamino-market.js';
 
-export const SOL_HISTORICAL_BACKTEST_VERSION = 'turgalium-sol-hist-backtest-v1';
+export const SOL_HISTORICAL_BACKTEST_VERSION = 'turgalium-sol-hist-backtest-v2';
 
 export const DEFILLAMA_SOL_HISTORICAL_POOLS = {
   JitoSOL: '0e7d0722-9054-4907-8593-567b353c0900',
@@ -33,15 +34,25 @@ export interface HistoricalDayRates {
   msol: number;
   jupsol: number;
   inf: number;
+  /** False means no INF observation. Ignore the numeric placeholder on that date. */
+  infAvailable?: boolean;
   kaminoSupply: number;
   kaminoBorrow: number;
+  kaminoBorrowSource?: 'kamino_reserve' | 'supply_estimate';
+  /** Paired daily Kamino valuations, SOL per jupSOL. Diagnostic only, never an entry signal. */
+  jupSolOracleRatio?: number;
+  jupSolReserveRatio?: number;
   marginfiSupply: number;
   marginfiBorrow: number;
-  /** Optional real daily SOL/USD closing price (from Binance.US klines) for exact USD market-return attribution. */
+  /** False means neither Marginfi field is available for that date. */
+  marginfiAvailable?: boolean;
+  /** Daily SOL/USDT closing price from Binance.US, treating one USDT as one USD. */
   solPriceUsd?: number;
+  /** Independent Coinbase Exchange SOL/USD close. Never fills a gap in the primary series. */
+  coinbaseSolPriceUsd?: number;
   /** Optional real daily Kamino USDC supply APY (%) for All-Weather cash-leg & 50/50 benchmark backtesting. */
   kaminoUsdcApy?: number;
-  /** Optional real daily BTC/USD closing price (from Binance.US klines). */
+  /** Daily BTC/USDT closing price from Binance.US, treating one USDT as one USD. */
   btcPriceUsd?: number;
   /** Optional real daily S&P 500 SPY adjusted closing price (from Yahoo Finance). */
   spyPriceUsd?: number;
@@ -64,7 +75,7 @@ export interface AllWeatherBenchmarkRow {
   endUsdPer10k: number;
   maxDrawdownPct: number;
   usdSharpe: number;
-  calmarRatio: number;
+  calmarRatio: number | null;
   endSolPer10k: number;
   flips: number;
   usdCurve: Array<{ day: string; usd: number }>;
@@ -96,6 +107,7 @@ export interface SolYieldBenchmarkRow {
   extraSolVsLegacyNative: number;
   maxSolDrawdownPct: number;
   stressSolCagrPct: number;
+  fixedStressSolCagrPct: number;
   flips: number;
   solCurve: Array<{ day: string; sol: number }>;
 }
@@ -108,6 +120,7 @@ export interface SolYieldScorecard {
     mode: 'LOOP_7_5X' | 'SPOT_1X_JUPSOL';
     jupSolApyPct: number;
     kaminoBorrowApyPct: number;
+    kaminoBorrowSource: 'kamino_reserve' | 'supply_estimate' | 'provided';
     kaminoSupplyApyPct: number;
     emaSpreadPct: number;
     spotSpreadPct: number;
@@ -150,14 +163,18 @@ export interface AllWeatherScorecard {
     recommendedAction: string;
   };
   cycleSplit: {
-    peakDate: string;
-    peakSolUsd: number;
+    splitMode: 'sol_price_cycle' | 'walk_forward_halves';
+    splitDate: string;
+    peakDate: string | null;
+    peakSolUsd: number | null;
     bullLegDays: number;
     bullLegSolPct: number;
     bearLegDays: number;
     bearLegSolPct: number;
   };
   strategy: AllWeatherBenchmarkRow;
+  entryComparisons: AllWeatherComparison[];
+  holdoutCash: UsdReplaySummary | null;
   benchmarks: AllWeatherBenchmarkRow[];
   gates: AllWeatherGateResult[];
   gatesPassedCount: number;
@@ -236,6 +253,8 @@ export interface SolHistoricalStrategyResult {
     cagrPct: number;
     maxDrawdownPct: number;
   };
+  /** Same positions and trades as the base path. Only costs are stressed. */
+  fixedExposureStress: { cagrPct: number; maxDrawdownPct: number };
   riskAdjustedScore: number;
   condensation: {
     status: 'winner' | 'benchmark' | 'pruned';
@@ -249,21 +268,41 @@ export interface SolHistoricalStrategyResult {
 export interface SolHistoricalBacktestResponse {
   version: string;
   generatedAt: string;
-  source: 'defillama_historical_charts';
+  source: 'defillama_historical_charts' | 'defillama_and_kamino' | 'provided_series';
+  /** Count of observations retained for v1 clients. Elapsed days are one fewer. */
   totalDays: number;
+  elapsedDays: number;
+  dataQuality: {
+    kaminoBorrowObservedDays: number;
+    kaminoBorrowEstimatedDays: number;
+    kaminoBorrowProvidedDays: number;
+    missingMarginfiDays: number;
+    missingInfDays: number;
+    missingSolPriceDays: number;
+    missingUsdcDays: number;
+  };
+  forwardTest: SolForwardTest | null;
   startDate: string;
   endDate: string;
   window1Range: { start: string; end: string; days: number };
   window2Range: { start: string; end: string; days: number };
   marketBenchmark: MarketBenchmarkSummary | null;
   solYieldScorecard: SolYieldScorecard;
+  collateralSensitivity: {
+    oracle: CollateralReplay | null;
+    reserve: CollateralReplay | null;
+  };
   allWeatherScorecard: AllWeatherScorecard | null;
+  /** Identical USD scenarios with only SOL closes changed, on the exact same dates. */
+  coinbaseComparison: Array<Omit<AllWeatherComparison, 'usdCurve'>> | null;
   regimeStatsLast365d: {
     avgJupSolApyPct: number;
     avgMsolApyPct: number;
     avgJitoSolApyPct: number;
     avgKaminoSolSupplyPct: number;
+    /** @deprecated Alias for avgKaminoSolBorrowPct. Check dataQuality for the source mix. */
     avgEstKaminoSolBorrowPct: number;
+    avgKaminoSolBorrowPct: number;
     negativeLoopCarryDays: number;
     negativeLoopCarryPct: number;
     lendSolBeatsStakingDays: number;
@@ -276,16 +315,19 @@ export interface SolHistoricalBacktestResponse {
   degradedSources: string[];
 }
 
-const HISTORY_CACHE = new BoundedTtlCache<
-  string,
-  { series: HistoricalDayRates[]; marketExtras: { btcReturnPct: number | null; ethReturnPct: number | null } }
->({
+interface HistoricalInputs {
+  series: HistoricalDayRates[];
+  marketExtras: { btcReturnPct: number | null; ethReturnPct: number | null };
+  degradedSources: string[];
+}
+
+const HISTORY_CACHE = new BoundedTtlCache<string, HistoricalInputs>({
   maxEntries: 4,
   ttlMs: 30 * 60_000, // 30m cache for daily historical series
 });
 
 function roundTo(n: number, d = 2): number {
-  if (!Number.isFinite(n)) return 0;
+  if (!Number.isFinite(n)) throw new Error('Non-finite historical backtest result.');
   const p = 10 ** d;
   return Math.round(n * p) / p;
 }
@@ -294,14 +336,9 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
-/**
- * Maps observed Kamino/Marginfi daily SOL lending supply APY to utilization-consistent SOL borrow APY,
- * smoothly and monotonically calibrated against live on-chain ratios (Kamino 3.37% -> 4.62%; Marginfi 4.46% -> 5.12%).
- */
+/** Legacy supply-based approximation, used only when the Kamino reserve quote is unavailable. */
 export function estimateKaminoSolBorrowFromSupply(supplyApyPct: number, stressShiftPct = 0): number {
   const s = Math.max(0, supplyApyPct);
-  // Smooth monotonic curve: mult decays gently with utilization while keeping d(borrow)/d(supply) > 0 everywhere
-  // At s=3.37% -> 4.66%; at s=10% -> 12.80%; at s=30% -> 37.80%
   return s * 1.24 + Math.min(s, 3.5) * 0.14 + stressShiftPct;
 }
 
@@ -311,228 +348,411 @@ export function estimateMarginfiSolBorrowFromSupply(supplyApyPct: number, stress
   return s * 1.12 + Math.min(s, 4.5) * 0.03 + stressShiftPct;
 }
 
-async function fetchPoolChart(poolId: string): Promise<Map<string, number>> {
+const HISTORY_DAY_MS = 86_400_000;
+
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function parseChartTimestamp(value: unknown): number | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)?$/.test(value)) return null;
+  const ms = Date.parse(value);
+  // Date.parse rolls 2025-02-30 forward into March.
+  return Number.isFinite(ms) && utcDay(ms) === value.slice(0, 10) ? ms : null;
+}
+
+async function historyJson<T>(url: string, signal: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal, headers: { 'user-agent': 'Mozilla/5.0' } });
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${redactRpcUrl(url)}`);
+  return (await res.json()) as T;
+}
+
+// Keep the latest observation per UTC day, independent of input order. Two
+// different values at the same timestamp leave the day unavailable.
+function dailyObservations() {
+  const values = new Map<string, number>();
+  const latest = new Map<string, number>();
+  const add = (ms: number, value: number) => {
+    const day = utcDay(ms);
+    if (ms > (latest.get(day) ?? -Infinity)) {
+      latest.set(day, ms);
+      values.set(day, value);
+    } else if (ms === latest.get(day) && values.get(day) !== value) {
+      values.delete(day);
+    }
+  };
+  return { values, add };
+}
+
+async function fetchPoolChart(poolId: string, closedBeforeMs: number): Promise<Map<string, number>> {
   const url = `https://yields.llama.fi/chart/${encodeURIComponent(poolId)}`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 8_000);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${redactRpcUrl(url)}`);
-    const json = (await res.json()) as { data?: Array<{ timestamp?: string; apy?: number }> };
-    const out = new Map<string, number>();
-    for (const p of json?.data ?? []) {
-      const day = typeof p.timestamp === 'string' ? p.timestamp.slice(0, 10) : '';
-      const apy = Number(p.apy);
-      if (day && Number.isFinite(apy) && apy >= 0 && apy < 200) {
-        out.set(day, apy);
-      }
-    }
-    return out;
-  } finally {
-    clearTimeout(timer);
+  const json = await historyJson<{ data?: Array<{ timestamp?: string; apy?: number }> }>(url, AbortSignal.timeout(8_000));
+  if (!Array.isArray(json?.data)) throw new Error('Missing daily APY data');
+  const out = dailyObservations();
+  for (const p of json.data) {
+    const ms = parseChartTimestamp(p?.timestamp);
+    const apy = p?.apy;
+    // A negative yield or high-rate spike is material to a risk backtest.
+    if (ms === null || ms >= closedBeforeMs || typeof apy !== 'number' || !Number.isFinite(apy) || apy <= -100) continue;
+    out.add(ms, apy);
   }
+  return out.values;
 }
 
-async function fetchBinanceDailyCloses(symbol: string, startMs: number): Promise<Map<string, number>> {
-  const url = `https://api.binance.us/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=1d&startTime=${startMs}&limit=1000`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 7_000);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${redactRpcUrl(url)}`);
-    const rows = (await res.json()) as Array<[number, string, string, string, string]>;
-    const out = new Map<string, number>();
-    for (const r of rows ?? []) {
-      if (!Array.isArray(r) || r.length < 5) continue;
-      const day = new Date(Number(r[0])).toISOString().slice(0, 10);
-      const close = Number(r[4]);
-      if (day && Number.isFinite(close) && close > 0) {
-        out.set(day, close);
-      }
-    }
-    return out;
-  } finally {
-    clearTimeout(timer);
+async function fetchKaminoReserve(symbol: 'SOL' | 'JupSOL', startMs: number, endExclusiveMs: number) {
+  const reserve = symbol === 'SOL' ? KAMINO_MAIN_SOL_RESERVE : KAMINO_MAIN_JUPSOL_RESERVE;
+  const mint = symbol === 'SOL' ? WSOL_MINT : JUPSOL_MINT;
+  const url = new URL(`https://api.kamino.finance/kamino-market/${KAMINO_MAIN_MARKET}/reserves/${reserve}/metrics/history`);
+  url.searchParams.set('env', 'mainnet-beta');
+  url.searchParams.set('start', new Date(startMs).toISOString());
+  url.searchParams.set('end', new Date(endExclusiveMs).toISOString());
+  url.searchParams.set('frequency', 'day');
+  const json = await historyJson<{
+    reserve?: string;
+    history?: Array<{
+      timestamp?: string;
+      metrics?: Record<string, unknown>;
+    }>;
+  }>(url.toString(), AbortSignal.timeout(7_000));
+  if (json?.reserve !== reserve || !Array.isArray(json.history)) {
+    throw new Error(`Missing or mismatched Kamino ${symbol} reserve`);
   }
+  const borrow = dailyObservations();
+  const oracle = dailyObservations();
+  const price = dailyObservations();
+  for (const r of json.history) {
+    const ms = parseChartTimestamp(r?.timestamp);
+    if (ms === null || ms < startMs || ms >= endExclusiveMs || ms % HISTORY_DAY_MS !== 0) continue;
+    const m = r?.metrics;
+    if (m?.symbol !== symbol || m.mintAddress !== mint || m.status !== 'Active') continue;
+    const oracleUsd = candleNumber(m.assetOraclePriceUSD);
+    const priceUsd = candleNumber(m.assetPriceUSD);
+    if (Number.isFinite(oracleUsd) && oracleUsd > 0) oracle.add(ms, oracleUsd);
+    if (Number.isFinite(priceUsd) && priceUsd > 0) price.add(ms, priceUsd);
+    // Daily buckets are dated 00:00 UTC. Kamino reports decimal APYs, unlike DeFiLlama's percentages.
+    const apy = m.borrowInterestAPY;
+    if (symbol === 'SOL' && typeof apy === 'number' && Number.isFinite(apy * 100) && apy >= 0) {
+      borrow.add(ms, apy * 100);
+    }
+  }
+  if (symbol === 'SOL' ? !borrow.values.size : !price.values.size && !oracle.values.size) {
+    throw new Error(`No valid Kamino ${symbol} observations`);
+  }
+  return { borrow: borrow.values, oracle: oracle.values, price: price.values };
 }
 
-async function fetchYahooDailyCloses(symbol: string, startMs: number, endMs: number): Promise<Map<string, number>> {
-  const period1 = Math.floor((startMs - 7 * 86_400_000) / 1000); // 7d pre-buffer so day 0 has a valid trading close on weekends
-  const period2 = Math.floor((endMs + 86_400_000) / 1000);
+function pairedRatios(collateral: Map<string, number>, underlying: Map<string, number>) {
+  const ratios = new Map<string, number>();
+  for (const [day, mark] of collateral) {
+    const sol = underlying.get(day);
+    if (sol && Number.isFinite(mark / sol) && mark / sol > 0) ratios.set(day, mark / sol);
+  }
+  return ratios;
+}
+
+function candleNumber(value: unknown): number {
+  if (typeof value === 'number') return value;
+  return typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+}
+
+// Binance.US orders OHLC fields as open/high/low/close, Coinbase as low/high/open/close.
+function validCandleClose(row: unknown[], lowIndex: 1 | 3): number | null {
+  const low = candleNumber(row[lowIndex]);
+  const high = candleNumber(row[2]);
+  const open = candleNumber(row[lowIndex === 1 ? 3 : 1]);
+  const close = candleNumber(row[4]);
+  const volume = candleNumber(row[5]);
+  if (![low, high, open, close, volume].every(Number.isFinite) || low <= 0 || volume <= 0) return null;
+  return low <= open && open <= high && low <= close && close <= high ? close : null;
+}
+
+async function fetchBinanceDailyCloses(symbol: string, startMs: number, endExclusiveMs: number): Promise<Map<string, number>> {
+  // Binance.US caps the response at 1,000 bars. Bound each page by date so a malformed
+  // or repeated page can never advance the cursor unpredictably or stall the request.
+  const pageMs = 1_000 * HISTORY_DAY_MS;
+  const signal = AbortSignal.timeout(7_000);
+  const out = dailyObservations();
+  for (let cursor = startMs; cursor < endExclusiveMs; cursor += pageMs) {
+    const pageEnd = Math.min(cursor + pageMs, endExclusiveMs);
+    const url = `https://api.binance.us/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=1d&startTime=${cursor}&endTime=${pageEnd - 1}&limit=1000`;
+    const rows = await historyJson<unknown[]>(url, signal);
+    if (!Array.isArray(rows)) throw new Error('Missing daily candles');
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 7) continue;
+      const open = r[0];
+      if (!Number.isSafeInteger(open) || open < cursor || open >= pageEnd || open % HISTORY_DAY_MS !== 0) continue;
+      if (r[6] !== open + HISTORY_DAY_MS - 1) continue;
+      if (r.length > 8 && (!Number.isSafeInteger(r[8]) || r[8] <= 0)) continue;
+      const close = validCandleClose(r, 3);
+      if (close !== null) out.add(open, close);
+    }
+  }
+  return out.values;
+}
+
+async function fetchCoinbaseSolDailyCloses(startMs: number, endExclusiveMs: number): Promise<Map<string, number>> {
+  // Exchange returns up to 300 buckets, newest first. Adjacent requests can
+  // include a shared endpoint, and the service sometimes returns earlier rows.
+  const pageMs = 275 * HISTORY_DAY_MS;
+  const signal = AbortSignal.timeout(7_000);
+  const out = dailyObservations();
+  for (let cursor = startMs; cursor < endExclusiveMs; cursor += pageMs) {
+    const pageEnd = Math.min(cursor + pageMs, endExclusiveMs);
+    const url = 'https://api.exchange.coinbase.com/products/SOL-USD/candles?granularity=86400' +
+      `&start=${utcDay(cursor)}T00:00:00Z&end=${utcDay(pageEnd)}T00:00:00Z`;
+    const rows = await historyJson<unknown[]>(url, signal);
+    if (!Array.isArray(rows)) throw new Error('Missing daily SOL-USD candles');
+    for (const r of rows) {
+      if (!Array.isArray(r) || r.length < 6 || !Number.isSafeInteger(r[0])) continue;
+      const ms = r[0] * 1000;
+      if (ms < cursor || ms > pageEnd || ms >= endExclusiveMs || ms % HISTORY_DAY_MS !== 0) continue;
+      const close = validCandleClose(r, 1);
+      if (close !== null) out.add(ms, close);
+    }
+  }
+  return out.values;
+}
+
+async function fetchYahooDailyCloses(symbol: string, startMs: number, endExclusiveMs: number): Promise<Map<string, number>> {
+  const period1 = (startMs - 3 * HISTORY_DAY_MS) / 1000;
+  const period2 = endExclusiveMs / 1000;
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?period1=${period1}&period2=${period2}&interval=1d`;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 7_000);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: { 'user-agent': 'Mozilla/5.0' },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} from ${redactRpcUrl(url)}`);
-    const json = (await res.json()) as {
-      chart?: {
-        result?: Array<{
-          timestamp?: number[];
-          indicators?: {
-            adjclose?: Array<{ adjclose?: Array<number | null> }>;
-            quote?: Array<{ close?: Array<number | null> }>;
-          };
-        }>;
-      };
+  const json = await historyJson<{
+    chart?: {
+      result?: Array<{
+        timestamp?: number[];
+        indicators?: { adjclose?: Array<{ adjclose?: Array<number | null> }> };
+      }>;
     };
-    const r0 = json?.chart?.result?.[0];
-    const ts = r0?.timestamp ?? [];
-    const adj = r0?.indicators?.adjclose?.[0]?.adjclose ?? r0?.indicators?.quote?.[0]?.close ?? [];
-    const out = new Map<string, number>();
-    for (let i = 0; i < Math.min(ts.length, adj.length); i++) {
-      const t = ts[i];
-      const px = adj[i];
-      if (typeof t === 'number' && typeof px === 'number' && Number.isFinite(px) && px > 0) {
-        const day = new Date(t * 1000).toISOString().slice(0, 10);
-        out.set(day, px);
-      }
+  }>(url, AbortSignal.timeout(7_000));
+  const result = json?.chart?.result?.[0];
+  const ts = result?.timestamp;
+  const adj = result?.indicators?.adjclose?.[0]?.adjclose;
+  if (!Array.isArray(ts) || !Array.isArray(adj)) throw new Error('Missing adjusted closes');
+  const out = dailyObservations();
+  for (let i = 0; i < Math.min(ts.length, adj.length); i++) {
+    const t = ts[i];
+    const px = adj[i];
+    if (Number.isSafeInteger(t) && t >= period1 && t < period2 && typeof px === 'number' && Number.isFinite(px) && px > 0) {
+      out.add(t * 1000, px);
     }
-    return out;
-  } finally {
-    clearTimeout(timer);
   }
+  return out.values;
 }
 
-export async function fetchRealSolHistoricalSeries(options?: {
-  forceRefresh?: boolean;
-}): Promise<{
-  series: HistoricalDayRates[];
-  marketExtras: { btcReturnPct: number | null; ethReturnPct: number | null };
-  degradedSources: string[];
-}> {
-  const cacheKey = 'defillama-sol-hist:v3';
-  if (!options?.forceRefresh) {
-    const cached = HISTORY_CACHE.get(cacheKey);
-    if (cached && cached.series.length >= 60) {
-      return { series: cached.series, marketExtras: cached.marketExtras, degradedSources: [] };
-    }
-  }
+export async function fetchRealSolHistoricalSeries(options?: { forceRefresh?: boolean }): Promise<HistoricalInputs> {
+  // Take one UTC cutoff across all providers, including calls that straddle midnight.
+  const closedBeforeMs = Math.floor(Date.now() / HISTORY_DAY_MS) * HISTORY_DAY_MS;
+  const cacheKey = `defillama-sol-hist:v6:${closedBeforeMs}`;
+  if (options?.forceRefresh) HISTORY_CACHE.delete(cacheKey);
+  const cached = HISTORY_CACHE.get(cacheKey);
+  if (cached) return structuredClone(cached);
 
   const degradedSources: string[] = [];
-  const entries = Object.entries(DEFILLAMA_SOL_HISTORICAL_POOLS) as Array<
-    [keyof typeof DEFILLAMA_SOL_HISTORICAL_POOLS, string]
-  >;
+  let failedFetch = false;
+  const read = async (key: string, request: Promise<Map<string, number>>): Promise<Map<string, number>> => {
+    try {
+      const values = await request;
+      if (!values.size) throw new Error('No valid observations');
+      return values;
+    } catch (err) {
+      failedFetch = true;
+      degradedSources.push(`${key}: ${err instanceof Error ? err.message : 'failed'}`);
+      return new Map();
+    }
+  };
+  type PoolKey = keyof typeof DEFILLAMA_SOL_HISTORICAL_POOLS;
+  const keys = Object.keys(DEFILLAMA_SOL_HISTORICAL_POOLS) as PoolKey[];
+  const pools = new Map(await Promise.all(keys.map(async (key) => [
+    key, await read(key, fetchPoolChart(DEFILLAMA_SOL_HISTORICAL_POOLS[key], closedBeforeMs)),
+  ] as const)));
 
-  const maps = new Map<keyof typeof DEFILLAMA_SOL_HISTORICAL_POOLS, Map<string, number>>();
-  await Promise.all(
-    entries.map(async ([key, poolId]) => {
-      try {
-        maps.set(key, await fetchPoolChart(poolId));
-      } catch (err) {
-        degradedSources.push(`${key}:${err instanceof Error ? err.message : 'failed'}`);
-        maps.set(key, new Map());
-      }
-    }),
-  );
+  const jitoMap = pools.get('JitoSOL')!;
+  const msolMap = pools.get('mSOL')!;
+  const jupMap = pools.get('jupSOL')!;
+  const infMap = pools.get('INF')!;
+  const kamMap = pools.get('kaminoSOL')!;
+  const mfiMap = pools.get('marginfiSOL')!;
+  const kamUsdcMap = pools.get('kaminoUSDC')!;
 
-  const jitoMap = maps.get('JitoSOL')!;
-  const msolMap = maps.get('mSOL')!;
-  const jupMap = maps.get('jupSOL')!;
-  const infMap = maps.get('INF')!;
-  const kamMap = maps.get('kaminoSOL')!;
-  const mfiMap = maps.get('marginfiSOL')!;
-  const kamUsdcMap = maps.get('kaminoUSDC')!;
-
-  const commonDays = Array.from(jitoMap.keys())
+  // Every replay step represents one calendar day. A gap must not silently collapse into one step.
+  const aligned = Array.from(jitoMap.keys())
     .filter((d) => msolMap.has(d) && jupMap.has(d) && kamMap.has(d))
     .sort();
-
+  let start = Math.max(0, aligned.length - 1);
+  while (start > 0 && Date.parse(aligned[start]!) - Date.parse(aligned[start - 1]!) === HISTORY_DAY_MS) start--;
+  const commonDays = aligned.slice(start);
   if (commonDays.length < 60) {
-    throw new Error('Insufficient aligned historical DeFiLlama SOL yield series (<60 days); refusing to fabricate backtest.');
+    throw new Error('Insufficient aligned historical DeFiLlama SOL yield series (<60 consecutive completed days).');
   }
+  if (start > 0) degradedSources.push(`core_yields: excluded ${start} observations before the latest gap`);
 
-  // Fetch real daily SOL, BTC, ETH (Binance.US) and S&P 500 SPY (Yahoo Finance) closing prices
   const firstDay = commonDays[0]!;
   const lastDay = commonDays[commonDays.length - 1]!;
-  const startMs = Date.parse(`${firstDay}T00:00:00Z`);
-  const endMs = Date.parse(`${lastDay}T23:59:59Z`);
-  let solPriceMap = new Map<string, number>();
-  let btcPriceMap = new Map<string, number>();
-  let spyPriceMap = new Map<string, number>();
-  let btcReturnPct: number | null = null;
-  let ethReturnPct: number | null = null;
+  const startMs = Date.parse(firstDay);
+  const endExclusiveMs = Date.parse(lastDay) + HISTORY_DAY_MS;
+  if (endExclusiveMs < closedBeforeMs) {
+    degradedSources.push(`core_yields: last aligned day ${lastDay}, expected ${utcDay(closedBeforeMs - HISTORY_DAY_MS)}`);
+  }
 
-  await Promise.all([
-    fetchBinanceDailyCloses('SOLUSDT', startMs)
-      .then((m) => {
-        solPriceMap = m;
-      })
-      .catch((err) => degradedSources.push(`sol_usd_klines:${err instanceof Error ? err.message : 'failed'}`)),
-    fetchBinanceDailyCloses('BTCUSDT', startMs)
-      .then((m) => {
-        btcPriceMap = m;
-        const p0 = m.get(firstDay);
-        const p1 = m.get(lastDay);
-        if (p0 && p1 && p0 > 0) btcReturnPct = roundTo(((p1 / p0) - 1) * 100, 2);
-      })
-      .catch((err) => degradedSources.push(`btc_usd_klines:${err instanceof Error ? err.message : 'failed'}`)),
-    fetchBinanceDailyCloses('ETHUSDT', startMs)
-      .then((m) => {
-        const p0 = m.get(firstDay);
-        const p1 = m.get(lastDay);
-        if (p0 && p1 && p0 > 0) ethReturnPct = roundTo(((p1 / p0) - 1) * 100, 2);
-      })
-      .catch((err) => degradedSources.push(`eth_usd_klines:${err instanceof Error ? err.message : 'failed'}`)),
-    fetchYahooDailyCloses('SPY', startMs, endMs)
-      .then((m) => {
-        spyPriceMap = m;
-      })
-      .catch((err) => degradedSources.push(`spy_yahoo:${err instanceof Error ? err.message : 'failed'}`)),
+  const readReserve = async (symbol: 'SOL' | 'JupSOL') => {
+    try {
+      return await fetchKaminoReserve(symbol, startMs, endExclusiveMs);
+    } catch (err) {
+      failedFetch = true;
+      degradedSources.push(`Kamino ${symbol}: ${err instanceof Error ? err.message : 'failed'}`);
+      return { borrow: new Map<string, number>(), price: new Map<string, number>(), oracle: new Map<string, number>() };
+    }
+  };
+  const [solPriceMap, coinbasePriceMap, btcPriceMap, ethPriceMap, spyPriceMap, native, staked] = await Promise.all([
+    read('sol_usd_klines', fetchBinanceDailyCloses('SOLUSDT', startMs, endExclusiveMs)),
+    read('coinbase_sol_usd', fetchCoinbaseSolDailyCloses(startMs, endExclusiveMs)),
+    read('btc_usd_klines', fetchBinanceDailyCloses('BTCUSDT', startMs, endExclusiveMs)),
+    read('eth_usd_klines', fetchBinanceDailyCloses('ETHUSDT', startMs, endExclusiveMs)),
+    read('spy_yahoo', fetchYahooDailyCloses('SPY', startMs, endExclusiveMs)),
+    readReserve('SOL'),
+    readReserve('JupSOL'),
   ]);
+  const kaminoBorrowMap = native.borrow;
+  const oracleRatios = pairedRatios(staked.oracle, native.oracle);
+  const reserveRatios = pairedRatios(staked.price, native.price);
 
-  // Seed initial SPY price from the latest trading day <= firstDay (causal weekend carry-forward)
-  let lastKnownSolUsd: number | undefined;
-  let lastKnownBtcUsd: number | undefined;
-  let lastKnownSpyUsd: number | undefined;
-  let lastKnownKamUsdcApy: number | undefined;
-  for (const [d, px] of Array.from(spyPriceMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
-    if (d <= firstDay) lastKnownSpyUsd = px;
-  }
-  for (const [d, apy] of Array.from(kamUsdcMap.entries()).sort(([a], [b]) => a.localeCompare(b))) {
-    if (d <= firstDay) lastKnownKamUsdcApy = apy;
+  // Only the exchange-traded SPY benchmark observes weekends and holidays. Never
+  // carry a stale 24/7 close, an absent stablecoin yield, or a different asset's APY.
+  const spyAligned = new Map<string, number>();
+  for (const day of commonDays) {
+    for (let age = 0; age <= 3; age++) {
+      const px = spyPriceMap.get(utcDay(Date.parse(day) - age * HISTORY_DAY_MS));
+      if (px !== undefined) {
+        spyAligned.set(day, px);
+        break;
+      }
+    }
   }
 
-  const series: HistoricalDayRates[] = commonDays.map((day) => {
-    const jito = jitoMap.get(day)!;
-    const msol = msolMap.get(day)!;
-    const jupsol = jupMap.get(day)!;
-    const inf = infMap.get(day) ?? msol;
+  const checkCoverage = (source: string, data: Map<string, number>, consequence: string) => {
+    const missing = commonDays.reduce((n, day) => n + Number(!data.has(day)), 0);
+    if (missing) degradedSources.push(`${source}: ${missing}/${commonDays.length} days missing, ${consequence}`);
+  };
+  checkCoverage('INF', infMap, 'full-period INF benchmark unavailable');
+  checkCoverage('marginfiSOL', mfiMap, 'venue unavailable on those dates');
+  checkCoverage('kaminoUSDC', kamUsdcMap, 'cash comparison unavailable');
+  checkCoverage('kamino_borrow', kaminoBorrowMap, 'borrow estimated from supply on those dates');
+  checkCoverage('jupSOL_oracle', oracleRatios, 'oracle sensitivity unavailable');
+  checkCoverage('jupSOL_reserve', reserveRatios, 'reserve price sensitivity unavailable');
+  checkCoverage('sol_usd_klines', solPriceMap, 'USD comparisons unavailable');
+  checkCoverage('coinbase_sol_usd', coinbasePriceMap, 'Coinbase price comparison unavailable');
+  checkCoverage('btc_usd_klines', btcPriceMap, 'BTC curve unavailable');
+  checkCoverage('spy_yahoo', spyAligned, 'SPY curve unavailable');
+
+  const series = commonDays.map((day): HistoricalDayRates => {
     const kaminoSupply = kamMap.get(day)!;
-    const marginfiSupply = mfiMap.get(day) ?? kaminoSupply;
-    const kaminoUsdcRaw = kamUsdcMap.get(day);
-    if (kaminoUsdcRaw !== undefined) lastKnownKamUsdcApy = kaminoUsdcRaw;
-    const closeUsd = solPriceMap.get(day);
-    if (closeUsd !== undefined) lastKnownSolUsd = closeUsd;
-    const btcUsd = btcPriceMap.get(day);
-    if (btcUsd !== undefined) lastKnownBtcUsd = btcUsd;
-    const spyUsd = spyPriceMap.get(day);
-    if (spyUsd !== undefined) lastKnownSpyUsd = spyUsd;
+    const kaminoBorrow = kaminoBorrowMap.get(day);
+    const marginfiSupply = mfiMap.get(day);
+    const inf = infMap.get(day);
     return {
       day,
-      jito,
-      msol,
-      jupsol,
-      inf,
+      jito: jitoMap.get(day)!,
+      msol: msolMap.get(day)!,
+      jupsol: jupMap.get(day)!,
+      inf: inf ?? 0,
+      ...(inf === undefined ? { infAvailable: false } : {}),
       kaminoSupply,
-      kaminoBorrow: estimateKaminoSolBorrowFromSupply(kaminoSupply, 0),
-      marginfiSupply,
-      marginfiBorrow: estimateMarginfiSolBorrowFromSupply(marginfiSupply, 0),
-      ...(lastKnownSolUsd !== undefined ? { solPriceUsd: lastKnownSolUsd } : {}),
-      ...(lastKnownKamUsdcApy !== undefined ? { kaminoUsdcApy: lastKnownKamUsdcApy } : {}),
-      ...(lastKnownBtcUsd !== undefined ? { btcPriceUsd: lastKnownBtcUsd } : {}),
-      ...(lastKnownSpyUsd !== undefined ? { spyPriceUsd: lastKnownSpyUsd } : {}),
+      kaminoBorrow: kaminoBorrow ?? estimateKaminoSolBorrowFromSupply(kaminoSupply),
+      kaminoBorrowSource: kaminoBorrow === undefined ? 'supply_estimate' : 'kamino_reserve',
+      ...(oracleRatios.has(day) ? { jupSolOracleRatio: oracleRatios.get(day) } : {}),
+      ...(reserveRatios.has(day) ? { jupSolReserveRatio: reserveRatios.get(day) } : {}),
+      marginfiSupply: marginfiSupply ?? 0,
+      marginfiBorrow: marginfiSupply === undefined ? 0 : estimateMarginfiSolBorrowFromSupply(marginfiSupply),
+      ...(marginfiSupply === undefined ? { marginfiAvailable: false } : {}),
+      ...(solPriceMap.has(day) ? { solPriceUsd: solPriceMap.get(day) } : {}),
+      ...(coinbasePriceMap.has(day) ? { coinbaseSolPriceUsd: coinbasePriceMap.get(day) } : {}),
+      ...(kamUsdcMap.has(day) ? { kaminoUsdcApy: kamUsdcMap.get(day) } : {}),
+      ...(btcPriceMap.has(day) ? { btcPriceUsd: btcPriceMap.get(day) } : {}),
+      ...(spyAligned.has(day) ? { spyPriceUsd: spyAligned.get(day) } : {}),
     };
   });
 
-  const marketExtras = { btcReturnPct, ethReturnPct };
-  if (degradedSources.length === 0) {
-    HISTORY_CACHE.set(cacheKey, { series, marketExtras });
+  const marketReturn = (prices: Map<string, number>): number | null => {
+    const first = prices.get(firstDay);
+    const last = prices.get(lastDay);
+    if (first === undefined || last === undefined) return null;
+    const changePct = (last / first - 1) * 100;
+    // Keep full precision until both the percentage and the dollar endpoint are computed.
+    return Number.isFinite(changePct * 100) ? changePct : null;
+  };
+  const marketExtras = { btcReturnPct: marketReturn(btcPriceMap), ethReturnPct: marketReturn(ethPriceMap) };
+  if (marketExtras.ethReturnPct === null) degradedSources.push('eth_usd_klines: ETH endpoint return unavailable');
+  const inputs = { series, marketExtras, degradedSources: degradedSources.sort() };
+  // Preserve warnings for structural coverage gaps. A failed network request is retried next time.
+  if (!failedFetch) HISTORY_CACHE.set(cacheKey, structuredClone(inputs));
+  return inputs;
+}
+
+function validateSeries(series: HistoricalDayRates[]): void {
+  if (!Array.isArray(series) || series.length < 60) {
+    throw new Error('Historical backtest requires at least 60 aligned daily observations.');
   }
-  return { series, marketExtras, degradedSources };
+  let prev = 0;
+  for (const [i, row] of series.entries()) {
+    const ms = Date.parse(`${row?.day}T00:00:00Z`);
+    if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== row.day ||
+        (i > 0 && ms - prev !== HISTORY_DAY_MS)) {
+      throw new Error(`Expected consecutive, ascending UTC dates at observation ${i}.`);
+    }
+    prev = ms;
+    for (const key of ['jito', 'msol', 'jupsol', 'inf', 'kaminoSupply', 'kaminoBorrow',
+                       'marginfiSupply', 'marginfiBorrow', 'kaminoUsdcApy'] as const) {
+      if (key === 'kaminoUsdcApy' && row[key] === undefined) continue;
+      if (key === 'inf' && row.infAvailable === false) continue;
+      if ((key === 'marginfiSupply' || key === 'marginfiBorrow') && row.marginfiAvailable === false) continue;
+      const rate = row[key];
+      if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= -100) {
+        throw new Error(`Invalid ${key} APY on ${row.day}.`);
+      }
+    }
+    for (const key of ['solPriceUsd', 'coinbaseSolPriceUsd', 'btcPriceUsd', 'spyPriceUsd',
+                       'jupSolOracleRatio', 'jupSolReserveRatio'] as const) {
+      const price = row[key];
+      if (price !== undefined && (!Number.isFinite(price) || price <= 0)) {
+        throw new Error(`Invalid ${key} on ${row.day}.`);
+      }
+    }
+  }
+}
+
+// A rate snapshot proxies that day's accrual, not a realized trade or a tradable close.
+// Debt and collateral compound independently. Netting annual percentages before
+// taking a daily root would clip large borrow spikes to the same artificial loss.
+function daily(apyPct: number): number {
+  return Math.expm1(Math.log1p(apyPct / 100) / 365);
+}
+
+function loopReturn(leverage: number, staking: number, borrow: number): number {
+  return leverage * daily(staking) - (leverage - 1) * daily(borrow);
+}
+
+function cagr(growth: number, days: number): number {
+  const value = Math.expm1(Math.log(growth) * (365 / days)) * 100;
+  if (!Number.isFinite(value)) throw new Error('Non-finite annualized backtest return.');
+  return value;
+}
+
+function cycleSplit(series: HistoricalDayRates[]) {
+  const hasPrices = series.every((r) => r.solPriceUsd !== undefined);
+  let idx = 0;
+  if (hasPrices) {
+    for (let i = 1; i < series.length; i++) {
+      if (series[i]!.solPriceUsd! > series[idx]!.solPriceUsd!) idx = i;
+    }
+  }
+  // The peak is used for retrospective attribution only. An endpoint high
+  // or plateau reaching the end does not establish a subsequent down leg.
+  const peaked = idx > 0 && idx < series.length - 1 && series[idx]!.solPriceUsd! > series.at(-1)!.solPriceUsd!;
+  return {
+    splitIdx: peaked ? idx : Math.floor((series.length - 1) / 2),
+    splitMode: peaked ? 'sol_price_cycle' as const : 'walk_forward_halves' as const,
+  };
 }
 
 interface CausalDayPoint {
@@ -585,8 +805,8 @@ function buildCausalTimeline(series: HistoricalDayRates[], borrowStressShift = 0
             msol: emaMsol!,
             kaminoSupply: emaKSup!,
             kaminoBorrow: emaKBor!,
-            marginfiSupply: emaMSup!,
-            marginfiBorrow: emaMBor!,
+            marginfiSupply: emaMSup ?? 0,
+            marginfiBorrow: emaMBor ?? 0,
           };
     out.push({ today, prev, ema });
 
@@ -594,8 +814,10 @@ function buildCausalTimeline(series: HistoricalDayRates[], borrowStressShift = 0
     emaMsol = emaMsol === null ? today.msol : alpha * today.msol + (1 - alpha) * emaMsol;
     emaKSup = emaKSup === null ? today.kaminoSupply : alpha * today.kaminoSupply + (1 - alpha) * emaKSup;
     emaKBor = emaKBor === null ? today.kaminoBorrow : alpha * today.kaminoBorrow + (1 - alpha) * emaKBor;
-    emaMSup = emaMSup === null ? today.marginfiSupply : alpha * today.marginfiSupply + (1 - alpha) * emaMSup;
-    emaMBor = emaMBor === null ? today.marginfiBorrow : alpha * today.marginfiBorrow + (1 - alpha) * emaMBor;
+    emaMSup = today.marginfiAvailable === false ? null
+      : emaMSup === null ? today.marginfiSupply : alpha * today.marginfiSupply + (1 - alpha) * emaMSup;
+    emaMBor = today.marginfiAvailable === false ? null
+      : emaMBor === null ? today.marginfiBorrow : alpha * today.marginfiBorrow + (1 - alpha) * emaMBor;
   }
   return out;
 }
@@ -618,14 +840,29 @@ interface StrategyDef {
     state: SimState,
     isFirst: boolean,
     slipMult: number,
-  ) => { dailyApyPct: number; swapCostFrac: number; flipped: boolean };
+  ) => { dailyReturn: number; swapCostFrac: number; flipped: boolean };
 }
 
-// Live verified half-spread swap costs (bps/10000): JitoSOL 0.48bp, jupSOL 0.66bp, mSOL 0.77bp, INF 2.77bp
+// Modeled one-way swap costs (bps/10000): JitoSOL 0.48bp, jupSOL 0.66bp, mSOL 0.77bp, INF 2.77bp
 const HALF_JITO = 0.000048;
 const HALF_JUP = 0.000066;
 const HALF_MSOL = 0.000077;
 const HALF_INF = 0.000277;
+
+function lendingSignal(prev: HistoricalDayRates, ema: CausalDayPoint['ema']) {
+  const marginfi = prev.marginfiAvailable !== false;
+  return {
+    bestSupEma: marginfi ? Math.max(ema.kaminoSupply, ema.marginfiSupply) : ema.kaminoSupply,
+    bestSupSpot: marginfi ? Math.max(prev.kaminoSupply, prev.marginfiSupply) : prev.kaminoSupply,
+    bestSupV: marginfi && prev.marginfiSupply > prev.kaminoSupply + 0.15 ? 'm' : 'k',
+  };
+}
+
+function unleveredReturn(mode: string, today: HistoricalDayRates): number {
+  if (mode === 'lend_k') return daily(today.kaminoSupply);
+  if (mode === 'lend_m') return today.marginfiAvailable === false ? 0 : daily(today.marginfiSupply);
+  return daily(today.jupsol);
+}
 
 const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
   {
@@ -640,16 +877,21 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
       let cost = 0;
       let flipped = false;
       if (first) {
-        // Strictly causal day-0 entry: enter 1x spot unconditionally without inspecting day-0 rates
+        // First interval starts at 1x regardless of future rates.
         s.mode = 'spot';
         s.lev = 1;
         s.hold = 0;
         cost = HALF_JUP * m;
       } else {
         s.hold++;
-        const bestSupEma = Math.max(ema.kaminoSupply, ema.marginfiSupply);
-        const bestSupSpot = Math.max(prev.kaminoSupply, prev.marginfiSupply);
-        const bestSupV = prev.marginfiSupply > prev.kaminoSupply + 0.15 ? 'm' : 'k';
+        const { bestSupEma, bestSupSpot, bestSupV } = lendingSignal(prev, ema);
+        if (s.mode === 'lend_m' && prev.marginfiAvailable === false) {
+          // A missing close earns no unobserved interest. Move venues only once
+          // the gap is known, never by consulting the as-yet-unseen day's quote.
+          s.mode = 'lend_k';
+          s.hold = 0;
+          flipped = true;
+        }
         const spEma = ema.jupsol - ema.kaminoBorrow;
         const spSpot = prev.jupsol - prev.kaminoBorrow;
 
@@ -691,15 +933,10 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
         }
       }
 
-      const dailyApyPct =
-        s.mode === 'loop'
-          ? s.lev * today.jupsol - (s.lev - 1) * today.kaminoBorrow
-          : s.mode === 'lend_k'
-            ? today.kaminoSupply
-            : s.mode === 'lend_m'
-              ? today.marginfiSupply
-              : today.jupsol;
-      return { dailyApyPct, swapCostFrac: cost, flipped };
+      const dailyReturn = s.mode === 'loop'
+        ? loopReturn(s.lev, today.jupsol, today.kaminoBorrow)
+        : unleveredReturn(s.mode, today);
+      return { dailyReturn, swapCostFrac: cost, flipped };
     },
   },
   {
@@ -709,7 +946,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     kind: 'ema_guarded_loop',
     maxLeverage: 7.5,
     description:
-      'Runs 7.5x Kamino jupSOL loop only when both 3d-EMA spread >= +70 bps and spot spread >= +55 bps; atomically unwinds to 1x jupSOL (1.31 bps RT) before negative-carry regimes.',
+      'Runs 7.5x Kamino jupSOL loop only when both 3d-EMA spread >= +70 bps and spot spread >= +55 bps; returns to 1x jupSOL after the spread falls below the exit threshold.',
     step: ({ today, prev, ema }, s, first, m) => {
       let cost = 0;
       let flipped = false;
@@ -736,9 +973,10 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
           flipped = true;
         }
       }
-      const dailyApyPct =
-        s.mode === 'loop' ? s.lev * today.jupsol - (s.lev - 1) * today.kaminoBorrow : today.jupsol;
-      return { dailyApyPct, swapCostFrac: cost, flipped };
+      const dailyReturn = s.mode === 'loop'
+        ? loopReturn(s.lev, today.jupsol, today.kaminoBorrow)
+        : daily(today.jupsol);
+      return { dailyReturn, swapCostFrac: cost, flipped };
     },
   },
   {
@@ -748,7 +986,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     kind: 'zero_lev_flip',
     maxLeverage: 1.0,
     description:
-      'Zero borrowing and zero liquidation risk ever. Holds 1x jupSOL in calm markets and flips to native Kamino/Marginfi SOL lending whenever supply APY spikes above staking.',
+      'No borrowing. Holds 1x jupSOL in calm markets and flips to native Kamino/Marginfi SOL lending whenever supply APY spikes above staking.',
     step: ({ today, prev, ema }, s, first, m) => {
       let cost = 0;
       let flipped = false;
@@ -758,9 +996,14 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
         cost = HALF_JUP * m;
       } else {
         s.hold++;
-        const bestSupEma = Math.max(ema.kaminoSupply, ema.marginfiSupply);
-        const bestSupSpot = Math.max(prev.kaminoSupply, prev.marginfiSupply);
-        const bestSupV = prev.marginfiSupply > prev.kaminoSupply + 0.15 ? 'm' : 'k';
+        const { bestSupEma, bestSupSpot, bestSupV } = lendingSignal(prev, ema);
+        if (s.mode === 'lend_m' && prev.marginfiAvailable === false) {
+          // A missing close earns no unobserved interest. Move venues only once
+          // the gap is known, never by consulting the as-yet-unseen day's quote.
+          s.mode = 'lend_k';
+          s.hold = 0;
+          flipped = true;
+        }
         if (s.mode === 'spot' && bestSupSpot > prev.jupsol + 0.4 && bestSupEma > ema.jupsol + 0.1) {
           s.mode = `lend_${bestSupV}`;
           cost += HALF_JUP * m;
@@ -773,9 +1016,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
           flipped = true;
         }
       }
-      const dailyApyPct =
-        s.mode === 'lend_k' ? today.kaminoSupply : s.mode === 'lend_m' ? today.marginfiSupply : today.jupsol;
-      return { dailyApyPct, swapCostFrac: cost, flipped };
+      return { dailyReturn: unleveredReturn(s.mode, today), swapCostFrac: cost, flipped };
     },
   },
   {
@@ -812,9 +1053,10 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
           flipped = true;
         }
       }
-      const dailyApyPct =
-        s.mode === 'loop' ? s.lev * today.msol - (s.lev - 1) * today.kaminoBorrow : today.msol;
-      return { dailyApyPct, swapCostFrac: cost, flipped };
+      const dailyReturn = s.mode === 'loop'
+        ? loopReturn(s.lev, today.msol, today.kaminoBorrow)
+        : daily(today.msol);
+      return { dailyReturn, swapCostFrac: cost, flipped };
     },
   },
   {
@@ -826,7 +1068,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     description: 'Buy-and-hold 1x jupSOL staking with zero leverage and zero rebalancing.',
     step: ({ today }, s, first, m) => {
       if (first) s.mode = 'spot';
-      return { dailyApyPct: today.jupsol, swapCostFrac: first ? HALF_JUP * m : 0, flipped: false };
+      return { dailyReturn: daily(today.jupsol), swapCostFrac: first ? HALF_JUP * m : 0, flipped: false };
     },
   },
   {
@@ -838,7 +1080,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     description: 'Buy-and-hold 1x Sanctum Infinity basket.',
     step: ({ today }, s, first, m) => {
       if (first) s.mode = 'spot';
-      return { dailyApyPct: today.inf, swapCostFrac: first ? HALF_INF * m : 0, flipped: false };
+      return { dailyReturn: daily(today.inf), swapCostFrac: first ? HALF_INF * m : 0, flipped: false };
     },
   },
   {
@@ -850,7 +1092,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     description: 'Buy-and-hold 1x JitoSOL baseline benchmark.',
     step: ({ today }, s, first, m) => {
       if (first) s.mode = 'spot';
-      return { dailyApyPct: today.jito, swapCostFrac: first ? HALF_JITO * m : 0, flipped: false };
+      return { dailyReturn: daily(today.jito), swapCostFrac: first ? HALF_JITO * m : 0, flipped: false };
     },
   },
   {
@@ -864,7 +1106,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     step: ({ today }, s, first) => {
       if (first) s.mode = 'legacy_native';
       // Base native protocol yield (ex-Jito MEV tip premium ~8%) net of 5% standard validator fee -> 0.92 * 0.95 = 0.874 * JitoSOL
-      return { dailyApyPct: today.jito * 0.92 * 0.95, swapCostFrac: 0, flipped: false };
+      return { dailyReturn: daily(today.jito * 0.92 * 0.95), swapCostFrac: 0, flipped: false };
     },
   },
   {
@@ -878,7 +1120,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     step: ({ today }, s, first) => {
       if (first) s.mode = 'legacy_cex';
       // Base native protocol yield (0.92 * JitoSOL) net of Coinbase 35% commission -> 0.92 * 0.65 = 0.598 * JitoSOL
-      return { dailyApyPct: today.jito * 0.92 * 0.65, swapCostFrac: 0, flipped: false };
+      return { dailyReturn: daily(today.jito * 0.92 * 0.65), swapCostFrac: 0, flipped: false };
     },
   },
   {
@@ -890,7 +1132,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
     description: 'Holding unstaked spot SOL in a wallet — pure SOL/USD market return with zero staking yield.',
     step: (_pt, s, first) => {
       if (first) s.mode = 'idle';
-      return { dailyApyPct: 0, swapCostFrac: 0, flipped: false };
+      return { dailyReturn: 0, swapCostFrac: 0, flipped: false };
     },
   },
   {
@@ -906,7 +1148,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
         s.lev = 6.0;
       }
       return {
-        dailyApyPct: 6.0 * today.jupsol - 5.0 * today.kaminoBorrow,
+        dailyReturn: loopReturn(6, today.jupsol, today.kaminoBorrow),
         swapCostFrac: first ? 6.0 * HALF_JUP * m : 0,
         flipped: false,
       };
@@ -925,7 +1167,7 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
         s.lev = 6.0;
       }
       return {
-        dailyApyPct: 6.0 * today.jito - 5.0 * today.kaminoBorrow,
+        dailyReturn: loopReturn(6, today.jito, today.kaminoBorrow),
         swapCostFrac: first ? 6.0 * HALF_JITO * m : 0,
         flipped: false,
       };
@@ -933,97 +1175,293 @@ const HISTORICAL_STRATEGIES: readonly StrategyDef[] = [
   },
 ];
 
-function executeBacktestSlice(
+interface SolPath {
+  /** Index zero is the opening valuation. Each subsequent index closes one interval. */
+  growth: Float64Array;
+  modes: string[];
+  changes: number[];
+  lastState: SimState;
+}
+
+function newPosition(): SimState {
+  return { mode: 'init', lev: 1, hold: 0 };
+}
+
+function netFactor(result: ReturnType<StrategyDef['step']>): number {
+  const factor = (1 + result.dailyReturn) * (1 - result.swapCostFrac);
+  if (!Number.isFinite(factor) || factor <= 0) throw new Error('Invalid daily equity factor.');
+  return factor;
+}
+
+function replay(
   timeline: CausalDayPoint[],
   def: StrategyDef,
-  slipMult: number,
-  benchmarkCagrPct: number,
-  recordCurve: boolean,
-): {
-  metrics: HistoricalBacktestMetrics;
-  usdSummary: { endUsdPer10k: number; usdTotalReturnPct: number; usdMaxDrawdownPct: number } | null;
-  curve: Array<{ day: string; sol: number; usd?: number }>;
-} {
-  let eq = 1.0;
-  let peak = 1.0;
+  slipMult = 1,
+  extraBorrowCost = 0,
+): SolPath {
+  const state = newPosition();
+  const growth = new Float64Array(timeline.length);
+  const changes: number[] = [];
+  const modes = ['init'];
+  growth[0] = 1;
+  for (let i = 1; i < timeline.length; i++) {
+    const point = timeline[i]!;
+    // A fixed-exposure shock changes the realized debt cost, never the decision inputs.
+    const pt = extraBorrowCost === 0 ? point : {
+      ...point,
+      today: { ...point.today, kaminoBorrow: point.today.kaminoBorrow + extraBorrowCost },
+    };
+    const result = def.step(pt, state, i === 1, slipMult);
+    growth[i] = growth[i - 1]! * netFactor(result);
+    if (result.flipped) changes.push(i);
+    modes.push(state.mode);
+  }
+  return { growth, modes, changes, lastState: state };
+}
+
+interface CollateralReplay {
+  endSolPer100: number;
+  cagrPct: number;
+  maxDrawdownPct: number;
+  depletedOn: string | null;
+}
+
+// Reprice the existing EMA decisions, replacing staking accrual with the change
+// in SOL per jupSOL. A daily mark is neither a swap fill nor a liquidation test.
+function repriceGuardedCollateral(
+  timeline: CausalDayPoint[],
+  field: 'jupSolOracleRatio' | 'jupSolReserveRatio',
+): CollateralReplay | null {
+  if (!timeline.every((pt) => pt.today[field] !== undefined)) return null;
+  const def = HISTORICAL_STRATEGIES.find((s) => s.id === 'tg-sol-ema-jupsol-7_5x')!;
+  const state = newPosition();
+  let nav = 1, peak = 1, drawdown = 0;
+  for (let i = 1; i < timeline.length; i++) {
+    const pt = timeline[i]!;
+    const { swapCostFrac } = def.step(pt, state, i === 1, 1);
+    const change = pt.today[field]! / pt.prev[field]! - 1;
+    const ret = state.lev * change - (state.lev - 1) * daily(pt.today.kaminoBorrow);
+    nav *= (1 - swapCostFrac) * (1 + ret);
+    if (nav <= 0) {
+      return { endSolPer100: 0, cagrPct: -100, maxDrawdownPct: 100, depletedOn: pt.today.day };
+    }
+    peak = Math.max(peak, nav);
+    drawdown = Math.max(drawdown, 1 - nav / peak);
+  }
+  return {
+    endSolPer100: roundTo(nav * 100),
+    cagrPct: roundTo(cagr(nav, timeline.length - 1)),
+    maxDrawdownPct: roundTo(drawdown * 100),
+    depletedOn: null,
+  };
+}
+
+function measure(
+  path: SolPath,
+  start: number,
+  end: number,
+  benchmarkCagrPct = 0,
+): HistoricalBacktestMetrics {
+  // Windows share a valuation at the boundary, never a return. Entry costs,
+  // leverage, EMA history and cooldowns are continuous across that boundary.
+  const { growth, changes, modes } = path;
+  const days = end - start;
+  let peak = growth[start]!;
   let maxDd = 0;
-  let flips = 0;
   let negDays = 0;
   let loopDays = 0;
   let lendDays = 0;
-  const dailyRets: number[] = [];
-  const curve: Array<{ day: string; sol: number; usd?: number }> = [];
-  const state: SimState = { mode: 'init', lev: 1.0, hold: 999 };
-  const stride = Math.max(1, Math.floor(timeline.length / 65));
+  let mean = 0;
+  let m2 = 0;
+  for (let i = start + 1; i <= end; i++) {
+    const eq = growth[i]!;
+    const ret = eq / growth[i - 1]! - 1;
+    const delta = ret - mean;
+    mean += delta / (i - start);
+    m2 += delta * (ret - mean);
+    if (ret < 0) negDays++;
+    if (modes[i] === 'loop') loopDays++;
+    if (modes[i]!.startsWith('lend_')) lendDays++;
+    peak = Math.max(peak, eq);
+    maxDd = Math.max(maxDd, 1 - eq / peak);
+  }
+  const flips = changes.filter((i) => i > start && i <= end).length;
+  const factor = growth[end]! / growth[start]!;
+  const cagrPct = cagr(factor, days);
+  const annVolPct = Math.sqrt(Math.max(0, m2 / days) * 365) * 100;
+  const benchmarkDaily = daily(benchmarkCagrPct);
+  return {
+    cagrPct,
+    totalReturnPct: (factor - 1) * 100,
+    endSolPer100: factor * 100,
+    maxDrawdownPct: maxDd * 100,
+    annVolPct,
+    solSharpe: annVolPct > 0.05 ? ((mean - benchmarkDaily) * 36500) / annVolPct : 0,
+    negDays,
+    flips,
+    flipsPerYear: roundTo((flips * 365) / days, 1),
+    loopTimePct: roundTo((loopDays / days) * 100, 1),
+    lendTimePct: roundTo((lendDays / days) * 100, 1),
+  };
+}
 
-  const startSolUsd = timeline[0]?.today.solPriceUsd;
-  const hasUsdPrices = typeof startSolUsd === 'number' && startSolUsd > 0 && timeline.every((p) => typeof p.today.solPriceUsd === 'number' && p.today.solPriceUsd > 0);
-  const initialSolFor10k = hasUsdPrices ? 10_000 / startSolUsd : 0;
+// Rounding belongs to the response boundary. All thresholds and rankings use
+// unrounded measurements, including the half-percent drawdown limit.
+function displayMetrics(m: HistoricalBacktestMetrics): HistoricalBacktestMetrics {
+  return {
+    ...m,
+    cagrPct: roundTo(m.cagrPct),
+    totalReturnPct: roundTo(m.totalReturnPct),
+    endSolPer100: roundTo(m.endSolPer100),
+    maxDrawdownPct: roundTo(m.maxDrawdownPct),
+    annVolPct: roundTo(m.annVolPct),
+    solSharpe: roundTo(m.solSharpe),
+  };
+}
+
+function summarizePath(series: HistoricalDayRates[], path: SolPath, benchmarkCagrPct: number) {
+  const hasUsd = series.every((r) => r.solPriceUsd !== undefined);
+  const stride = Math.max(1, Math.floor(series.length / 65));
+  const curve: SolHistoricalStrategyResult['equityCurve'] = [];
   let peakUsd = 10_000;
   let maxDdUsd = 0;
   let lastUsd = 10_000;
-
-  for (let i = 0; i < timeline.length; i++) {
-    const pt = timeline[i]!;
-    const res = def.step(pt, state, i === 0, slipMult);
-    const rDay = Math.pow(1 + Math.max(-95, res.dailyApyPct) / 100, 1 / 365) - 1;
-    const netDay = (1 + rDay) * (1 - res.swapCostFrac) - 1;
-    if (res.flipped) flips++;
-    if (netDay < 0) negDays++;
-    if (state.mode === 'loop') loopDays++;
-    if (state.mode.startsWith('lend_')) lendDays++;
-    eq *= 1 + netDay;
-    dailyRets.push(netDay);
-
-    if (eq > peak) peak = eq;
-    const dd = peak > 0 ? ((peak - eq) / peak) * 100 : 0;
-    if (dd > maxDd) maxDd = dd;
-
-    if (hasUsdPrices) {
-      lastUsd = eq * initialSolFor10k * pt.today.solPriceUsd!;
-      if (lastUsd > peakUsd) peakUsd = lastUsd;
-      const ddUsd = peakUsd > 0 ? ((peakUsd - lastUsd) / peakUsd) * 100 : 0;
-      if (ddUsd > maxDdUsd) maxDdUsd = ddUsd;
+  for (let i = 0; i < series.length; i++) {
+    const row = series[i]!;
+    const growth = path.growth[i]!;
+    if (hasUsd) {
+      lastUsd = 10_000 * growth * (row.solPriceUsd! / series[0]!.solPriceUsd!);
+      peakUsd = Math.max(peakUsd, lastUsd);
+      maxDdUsd = Math.max(maxDdUsd, 1 - lastUsd / peakUsd);
     }
-
-    if (recordCurve && (i === 0 || i === timeline.length - 1 || i % stride === 0)) {
-      curve.push(
-        hasUsdPrices
-          ? { day: pt.today.day, sol: roundTo(eq * 100, 3), usd: roundTo(lastUsd, 2) }
-          : { day: pt.today.day, sol: roundTo(eq * 100, 3) },
-      );
+    if (i % stride === 0 || i === series.length - 1) {
+      curve.push({ day: row.day, sol: roundTo(growth * 100, 3), ...(hasUsd ? { usd: roundTo(lastUsd) } : {}) });
     }
   }
-
-  const nDays = Math.max(1, timeline.length);
-  const cagrPct = (Math.pow(Math.max(0.05, eq), 365 / nDays) - 1) * 100;
-  const meanD = dailyRets.reduce((s, x) => s + x, 0) / nDays;
-  const annVolPct =
-    Math.sqrt(dailyRets.reduce((s, x) => s + (x - meanD) ** 2, 0) / nDays) * Math.sqrt(365) * 100;
-  const solSharpe = annVolPct > 0.05 ? (cagrPct - benchmarkCagrPct) / annVolPct : 0;
-
   return {
-    metrics: {
-      cagrPct: roundTo(cagrPct, 2),
-      totalReturnPct: roundTo((eq - 1) * 100, 2),
-      endSolPer100: roundTo(eq * 100, 2),
-      maxDrawdownPct: roundTo(maxDd, 2),
-      annVolPct: roundTo(annVolPct, 2),
-      solSharpe: roundTo(solSharpe, 2),
-      negDays,
-      flips,
-      flipsPerYear: roundTo((flips * 365) / nDays, 1),
-      loopTimePct: roundTo((loopDays / nDays) * 100, 1),
-      lendTimePct: roundTo((lendDays / nDays) * 100, 1),
-    },
-    usdSummary: hasUsdPrices
-      ? {
-          endUsdPer10k: roundTo(lastUsd, 2),
-          usdTotalReturnPct: roundTo(((lastUsd / 10_000) - 1) * 100, 2),
-          usdMaxDrawdownPct: roundTo(maxDdUsd, 2),
-        }
-      : null,
+    metrics: measure(path, 0, series.length - 1, benchmarkCagrPct),
+    usdSummary: hasUsd ? {
+      endUsdPer10k: roundTo(lastUsd),
+      usdTotalReturnPct: roundTo((lastUsd / 10_000 - 1) * 100),
+      usdMaxDrawdownPct: roundTo(maxDdUsd * 100),
+    } : null,
     curve,
+  };
+}
+
+interface EvaluatedPath {
+  def: StrategyDef;
+  base: SolPath;
+  stressed: SolPath;
+  fixed: SolPath;
+}
+
+function evaluatePaths(full: CausalDayPoint[], stressed: CausalDayPoint[]): Map<SolHistoricalStrategyId, EvaluatedPath> {
+  const paths = new Map<SolHistoricalStrategyId, EvaluatedPath>();
+  for (const def of HISTORICAL_STRATEGIES) {
+    if (def.id === 'spot-inf-1x' && full.some(({ today }) => today.infAvailable === false)) continue;
+    paths.set(def.id, {
+      def,
+      base: replay(full, def),
+      stressed: replay(stressed, def, 3),
+      fixed: replay(full, def, 3, 0.5),
+    });
+  }
+  return paths;
+}
+
+function forwardSplit(elapsedDays: number): number | null {
+  // Minimum 60 prior daily returns and 30 fresh daily returns.
+  return elapsedDays < 90 ? null : Math.floor((elapsedDays * 2) / 3);
+}
+
+export interface SolForwardTest {
+  training: { start: string; end: string; days: number };
+  holdout: { start: string; end: string; days: number };
+  selectionRule: string;
+  selectedId: SolHistoricalStrategyId;
+  selectedLabel: string;
+  candidates: Array<{ id: SolHistoricalStrategyId; scorePct: number; eligible: boolean }>;
+  rows: Array<{
+    id: SolHistoricalStrategyId;
+    label: string;
+    endSolPer100: number;
+    totalReturnPct: number;
+    maxDrawdownPct: number;
+    stressedEndSolPer100: number;
+    fixedStressEndSolPer100: number;
+    endUsdPer10k: number | null;
+    usdMaxDrawdownPct: number | null;
+    flips: number;
+    curve: SolHistoricalStrategyResult['equityCurve'];
+  }>;
+  extraSolVsJupSol: number;
+  extraSolVsJitoSol: number;
+}
+
+/**
+ * A chronological shadow test of the selection rule. The full-history leaderboard
+ * and the ex-post market peak never enter the decision. All candidates start the
+ * second period flat with equal capital, paying their own opening costs.
+ */
+function runForwardTest(series: HistoricalDayRates[], timeline: CausalDayPoint[], stressed: CausalDayPoint[]): SolForwardTest | null {
+  const days = series.length - 1;
+  const split = forwardSplit(days);
+  if (split === null) return null;
+  const candidates = HISTORICAL_STRATEGIES.filter((s) =>
+    s.kind === 'regime_flip' || s.kind === 'ema_guarded_loop' || s.kind === 'zero_lev_flip' ||
+    s.id === 'spot-jupsol-1x' || s.id === 'spot-jitosol-1x',
+  );
+  const training = timeline.slice(0, split + 1);
+  const trainingStress = stressed.slice(0, split + 1);
+  const scores = candidates.map((def) => {
+    const base = measure(replay(training, def), 0, split);
+    const adaptive = measure(replay(trainingStress, def, 3), 0, split);
+    const fixed = measure(replay(training, def, 3, 0.5), 0, split);
+    return {
+      id: def.id,
+      scorePct: Math.min(base.cagrPct, adaptive.cagrPct, fixed.cagrPct),
+      eligible: Math.max(base.maxDrawdownPct, adaptive.maxDrawdownPct, fixed.maxDrawdownPct) <= 0.5,
+      def,
+    };
+  });
+  const ranked = scores.filter((s) => s.eligible).sort((a, b) =>
+    b.scorePct - a.scorePct || a.def.maxLeverage - b.def.maxLeverage || a.id.localeCompare(b.id),
+  );
+  const selected = ranked[0]?.def ?? HISTORICAL_STRATEGIES.find((s) => s.id === 'legacy-idle-sol')!;
+  const holdout = timeline.slice(split);
+  const holdoutStress = stressed.slice(split);
+  const observations = series.slice(split);
+  const testDefs = ranked.length ? candidates : [...candidates, selected];
+  const rows = testDefs.map((def) => {
+    const base = summarizePath(observations, replay(holdout, def), 0);
+    const adaptive = replay(holdoutStress, def, 3);
+    const fixed = replay(holdout, def, 3, 0.5);
+    return {
+      id: def.id,
+      label: def.shortLabel,
+      endSolPer100: roundTo(base.metrics.endSolPer100),
+      totalReturnPct: roundTo(base.metrics.totalReturnPct),
+      maxDrawdownPct: roundTo(base.metrics.maxDrawdownPct),
+      stressedEndSolPer100: roundTo(adaptive.growth.at(-1)! * 100),
+      fixedStressEndSolPer100: roundTo(fixed.growth.at(-1)! * 100),
+      endUsdPer10k: base.usdSummary?.endUsdPer10k ?? null,
+      usdMaxDrawdownPct: base.usdSummary?.usdMaxDrawdownPct ?? null,
+      flips: base.metrics.flips,
+      curve: base.curve,
+    };
+  });
+  const end = (id: SolHistoricalStrategyId) => rows.find((row) => row.id === id)!.endSolPer100;
+  return {
+    training: { start: series[0]!.day, end: series[split]!.day, days: split },
+    holdout: { start: series[split]!.day, end: series[days]!.day, days: days - split },
+    selectionRule: 'Highest minimum SOL CAGR across base, adaptive and fixed-position stress, with at most 0.50% SOL drawdown in each. Ties favor lower leverage, then ID. Otherwise hold idle SOL.',
+    selectedId: selected.id,
+    selectedLabel: selected.shortLabel,
+    candidates: scores.map(({ id, scorePct, eligible }) => ({ id, scorePct: roundTo(scorePct), eligible })),
+    rows,
+    extraSolVsJupSol: roundTo(end(selected.id) - end('spot-jupsol-1x')),
+    extraSolVsJitoSol: roundTo(end(selected.id) - end('spot-jitosol-1x')),
   };
 }
 
@@ -1036,22 +1474,16 @@ export function computeSolYieldScorecard(
   series: HistoricalDayRates[],
   fullTl: CausalDayPoint[],
   stressTl: CausalDayPoint[],
+  paths = evaluatePaths(fullTl, stressTl),
 ): SolYieldScorecard {
   const n = series.length;
   const hasSolUsd = series.every(
     (r) => typeof r.solPriceUsd === 'number' && Number.isFinite(r.solPriceUsd) && r.solPriceUsd > 0,
   );
 
-  let splitIdx = Math.floor(n / 2);
-  let splitMode: 'sol_price_cycle' | 'walk_forward_halves' = 'walk_forward_halves';
-  if (hasSolUsd) {
-    let peakIdx = 0;
-    for (let i = 1; i < n; i++) {
-      if (series[i]!.solPriceUsd! > series[peakIdx]!.solPriceUsd!) peakIdx = i;
-    }
-    splitIdx = Math.max(1, Math.min(n - 2, peakIdx));
-    splitMode = 'sol_price_cycle';
-  }
+  const { splitIdx, splitMode } = cycleSplit(series);
+  const leg1 = splitMode === 'sol_price_cycle' ? 'Bull' : 'First period';
+  const leg2 = splitMode === 'sol_price_cycle' ? 'Bear' : 'Second period';
 
   const avgOf = (start: number, end: number, fn: (r: HistoricalDayRates) => number): number => {
     const count = Math.max(1, end - start);
@@ -1068,81 +1500,42 @@ export function computeSolYieldScorecard(
   }> = [
     { id: 'tg-sol-ema-jupsol-7_5x', label: 'tgSOL-jupSOL 7.5x EMA', role: 'strategy' },
     { id: 'tg-sol-regime-flip', label: 'tgSOL-Regime-Flip (7.5x ↔ 1x ↔ Lend)', role: 'companion_strategy' },
-    { id: 'tg-sol-zerolev-flip', label: 'tgSOL-ZeroLev-Flip (0x Borrow)', role: 'companion_strategy' },
-    { id: 'spot-jupsol-1x', label: '1x jupSOL Spot (Top Passive LST)', role: 'lst_benchmark' },
+    { id: 'tg-sol-zerolev-flip', label: 'tgSOL-ZeroLev-Flip (no borrowing)', role: 'companion_strategy' },
+    { id: 'spot-jupsol-1x', label: '1x jupSOL spot', role: 'lst_benchmark' },
     { id: 'spot-jitosol-1x', label: '1x JitoSOL Spot (LST Standard)', role: 'lst_benchmark' },
     { id: 'legacy-native-validator', label: 'Legacy Native Validator (5% fee)', role: 'legacy_benchmark' },
     { id: 'legacy-exchange-staking', label: 'Coinbase Legacy Stake (35% fee)', role: 'legacy_benchmark' },
     { id: 'static-kamino-jupsol-6x', label: 'Static 6x Kamino jupSOL (Control)', role: 'control_trap' },
   ];
 
-  // Track primary strategy live state across the full causal timeline
-  let primaryMode: 'loop' | 'spot' = 'spot';
-  let primaryDaysInMode = 0;
-  let primaryLastFlipDate: string | null = null;
-  let primaryHold = 0;
-
-  const rawRows: Array<Omit<SolYieldBenchmarkRow, 'extraSolVsLegacyNative'>> = [];
-
-  for (const spec of specs) {
-    const def = HISTORICAL_STRATEGIES.find((s) => s.id === spec.id)!;
-    const state: SimState = { mode: 'init', lev: 1.0, hold: 999 };
-    const eq = new Float64Array(n);
-    let cur = 1.0;
-    let peak = 1.0;
-    let maxDd = 0;
-    let flips = 0;
-    const solCurve: Array<{ day: string; sol: number }> = [];
-
+  const primary = paths.get('tg-sol-ema-jupsol-7_5x')!.base;
+  const primaryMode = primary.lastState.mode;
+  const primaryHold = primary.lastState.hold;
+  const lastFlip = primary.changes.at(-1);
+  const primaryDaysInMode = n - (lastFlip ?? 1);
+  const primaryLastFlipDate = lastFlip === undefined ? null : series[lastFlip - 1]!.day;
+  const rawRows = specs.map((spec) => {
+    const { base, stressed, fixed } = paths.get(spec.id)!;
+    const full = measure(base, 0, n - 1);
+    const solCurve = [];
     for (let i = 0; i < n; i++) {
-      const pt = fullTl[i]!;
-      const res = def.step(pt, state, i === 0, 1.0);
-      const rDay = Math.pow(1 + Math.max(-95, res.dailyApyPct) / 100, 1 / 365) - 1;
-      const netDay = (1 + rDay) * (1 - res.swapCostFrac) - 1;
-      if (res.flipped) {
-        flips++;
-        if (spec.id === 'tg-sol-ema-jupsol-7_5x') {
-          primaryLastFlipDate = pt.today.day;
-          primaryDaysInMode = 0;
-        }
-      }
-      if (spec.id === 'tg-sol-ema-jupsol-7_5x') {
-        primaryDaysInMode++;
-        primaryMode = state.mode === 'loop' ? 'loop' : 'spot';
-        primaryHold = state.hold;
-      }
-      cur *= 1 + netDay;
-      eq[i] = cur;
-      if (cur > peak) peak = cur;
-      const dd = peak > 0 ? ((peak - cur) / peak) * 100 : 0;
-      if (dd > maxDd) maxDd = dd;
-      if (i === 0 || i === n - 1 || i % stride === 0) {
-        solCurve.push({ day: pt.today.day, sol: roundTo(cur * 100, 3) });
+      if (i % stride === 0 || i === n - 1) {
+        solCurve.push({ day: series[i]!.day, sol: roundTo(base.growth[i]! * 100, 3) });
       }
     }
-
-    const stressMetrics = executeBacktestSlice(stressTl, def, 3.0, 0, false).metrics;
-    const eqStart = Math.max(1e-6, eq[0]!);
-    const eqSplit = Math.max(1e-6, eq[splitIdx]!);
-    const eqEnd = Math.max(1e-6, eq[n - 1]!);
-    const bullSolCagrPct = (Math.pow(eqSplit / eqStart, 365 / Math.max(1, splitIdx)) - 1) * 100;
-    const bearSolCagrPct = (Math.pow(eqEnd / eqSplit, 365 / Math.max(1, n - 1 - splitIdx)) - 1) * 100;
-    const fullSolCagrPct = (Math.pow(eqEnd, 365 / n) - 1) * 100;
-
-    rawRows.push({
-      id: spec.id,
-      label: spec.label,
-      role: spec.role,
-      bullSolCagrPct: roundTo(bullSolCagrPct, 2),
-      bearSolCagrPct: roundTo(bearSolCagrPct, 2),
-      fullSolCagrPct: roundTo(fullSolCagrPct, 2),
-      endSolPer100: roundTo(eqEnd * 100, 2),
-      maxSolDrawdownPct: roundTo(maxDd, 2),
-      stressSolCagrPct: stressMetrics.cagrPct,
-      flips,
+    return {
+      ...spec,
+      bullSolCagrPct: cagr(base.growth[splitIdx]!, splitIdx),
+      bearSolCagrPct: cagr(base.growth[n - 1]! / base.growth[splitIdx]!, n - 1 - splitIdx),
+      fullSolCagrPct: full.cagrPct,
+      endSolPer100: full.endSolPer100,
+      maxSolDrawdownPct: full.maxDrawdownPct,
+      stressSolCagrPct: cagr(stressed.growth[n - 1]!, n - 1),
+      fixedStressSolCagrPct: cagr(fixed.growth[n - 1]!, n - 1),
+      flips: full.flips,
       solCurve,
-    });
-  }
+    };
+  });
 
   const legacyNativeEnd = rawRows.find((r) => r.id === 'legacy-native-validator')!.endSolPer100;
   const rows: SolYieldBenchmarkRow[] = rawRows.map((r) => ({
@@ -1181,23 +1574,24 @@ export function computeSolYieldScorecard(
 
   const liveDaysInMode = flippedAtClose ? 0 : primaryDaysInMode;
   const liveLastFlipDate = flippedAtClose ? lastDay.day : primaryLastFlipDate;
-  const fmtSign = (v: number): string => `${v >= 0 ? '+' : ''}${v}`;
+  const fmtSign = (v: number): string => `${v >= 0 ? '+' : ''}${roundTo(v)}`;
   const recommendedAction =
     liveMode === 'LOOP_7_5X'
-      ? `RUN 7.5x KAMINO jupSOL LOOP (jupSOL ${roundTo(lastDay.jupsol, 2)}% vs Kamino borrow ${roundTo(lastDay.kaminoBorrow, 2)}%, 3d-EMA spread ${fmtSign(liveEmaSpreadPct)}%).`
-      : `HOLD 1x jupSOL SPOT (jupSOL ${roundTo(lastDay.jupsol, 2)}% vs Kamino borrow ${roundTo(lastDay.kaminoBorrow, 2)}%, 3d-EMA spread ${fmtSign(liveEmaSpreadPct)}%; wait for >= +0.70% EMA & +0.55% spot spread to loop).`;
+      ? `Historical model selected the 7.5x Kamino jupSOL loop (jupSOL ${roundTo(lastDay.jupsol, 2)}% vs Kamino borrow ${roundTo(lastDay.kaminoBorrow, 2)}%, 3d-EMA spread ${fmtSign(liveEmaSpreadPct)}%).`
+      : `Historical model selected 1x jupSOL (jupSOL ${roundTo(lastDay.jupsol, 2)}% vs Kamino borrow ${roundTo(lastDay.kaminoBorrow, 2)}%, 3d-EMA spread ${fmtSign(liveEmaSpreadPct)}%).`;
 
   const ddReductionVsStaticPct =
     static6x.maxSolDrawdownPct > 0
-      ? roundTo(((static6x.maxSolDrawdownPct - strat.maxSolDrawdownPct) / static6x.maxSolDrawdownPct) * 100, 1)
+      ? ((static6x.maxSolDrawdownPct - strat.maxSolDrawdownPct) / static6x.maxSolDrawdownPct) * 100
       : 0;
   const extraVsCex = roundTo(strat.endSolPer100 - legacyCex.endSolPer100, 2);
-  const stressBuffer = roundTo(strat.stressSolCagrPct - jito1x.fullSolCagrPct, 2);
+  const worstStress = Math.min(strat.stressSolCagrPct, strat.fixedStressSolCagrPct);
+  const stressBuffer = roundTo(worstStress - jito1x.fullSolCagrPct, 2);
 
   const gates: AllWeatherGateResult[] = [
     {
       id: 'beats_passive_lsts',
-      label: 'Beats 1x jupSOL & JitoSOL in Bull + Bear',
+      label: 'Beats jupSOL and JitoSOL in both periods with under 0.5% SOL drawdown',
       passed:
         strat.bullSolCagrPct > jup1x.bullSolCagrPct &&
         strat.bearSolCagrPct > jup1x.bearSolCagrPct &&
@@ -1206,7 +1600,7 @@ export function computeSolYieldScorecard(
         strat.bearSolCagrPct > jito1x.bearSolCagrPct &&
         strat.fullSolCagrPct > jito1x.fullSolCagrPct &&
         strat.maxSolDrawdownPct < 0.5,
-      summary: `Bull ${fmtSign(strat.bullSolCagrPct)}% vs ${fmtSign(jup1x.bullSolCagrPct)}% · Bear ${fmtSign(strat.bearSolCagrPct)}% vs ${fmtSign(jup1x.bearSolCagrPct)}% (${strat.maxSolDrawdownPct}% Max SOL DD)`,
+      summary: `${leg1} ${fmtSign(strat.bullSolCagrPct)}% vs ${fmtSign(jup1x.bullSolCagrPct)}% · ${leg2} ${fmtSign(strat.bearSolCagrPct)}% vs ${fmtSign(jup1x.bearSolCagrPct)}% (${roundTo(strat.maxSolDrawdownPct)}% Max SOL DD)`,
     },
     {
       id: 'beats_legacy_staking',
@@ -1216,18 +1610,28 @@ export function computeSolYieldScorecard(
     },
     {
       id: 'survives_3x_stress',
-      label: 'Beats 1x JitoSOL Under 3× Stress',
-      passed: strat.stressSolCagrPct > jito1x.fullSolCagrPct,
-      summary: `${fmtSign(strat.stressSolCagrPct)}% stressed SOL CAGR vs ${fmtSign(jito1x.fullSolCagrPct)}% 1x JitoSOL (${fmtSign(stressBuffer)}% buffer)`,
+      label: 'Beats JitoSOL in both cost shocks',
+      passed: worstStress > jito1x.fullSolCagrPct,
+      summary: `Adaptive ${fmtSign(strat.stressSolCagrPct)}% · Fixed positions ${fmtSign(strat.fixedStressSolCagrPct)}% vs JitoSOL ${fmtSign(jito1x.fullSolCagrPct)}% (smaller margin ${fmtSign(stressBuffer)} pp)`,
     },
     {
       id: 'avoids_static_trap',
-      label: 'Avoids Static 6x Bear Blowup',
+      label: 'Beats static 6x in period two and cuts drawdown by at least 80%',
       passed: strat.bearSolCagrPct > static6x.bearSolCagrPct && ddReductionVsStaticPct >= 80,
-      summary: `Bear ${fmtSign(strat.bearSolCagrPct)}% vs Static 6x ${fmtSign(static6x.bearSolCagrPct)}% · cut SOL DD by ${ddReductionVsStaticPct}% (${strat.maxSolDrawdownPct}% vs ${static6x.maxSolDrawdownPct}%)`,
+      summary: `${leg2} ${fmtSign(strat.bearSolCagrPct)}% vs Static 6x ${fmtSign(static6x.bearSolCagrPct)}% · cut SOL DD by ${roundTo(ddReductionVsStaticPct, 1)}% (${roundTo(strat.maxSolDrawdownPct)}% vs ${roundTo(static6x.maxSolDrawdownPct)}%)`,
     },
   ];
 
+  const displayedRows = rows.map((row) => ({
+    ...row,
+    bullSolCagrPct: roundTo(row.bullSolCagrPct),
+    bearSolCagrPct: roundTo(row.bearSolCagrPct),
+    fullSolCagrPct: roundTo(row.fullSolCagrPct),
+    endSolPer100: roundTo(row.endSolPer100),
+    maxSolDrawdownPct: roundTo(row.maxSolDrawdownPct),
+    stressSolCagrPct: roundTo(row.stressSolCagrPct),
+    fixedStressSolCagrPct: roundTo(row.fixedStressSolCagrPct),
+  }));
   return {
     strategyId: 'tg-sol-ema-jupsol-7_5x',
     strategyName: 'tgSOL-jupSOL 7.5x EMA (100% SOL-Denominated Yield)',
@@ -1236,6 +1640,7 @@ export function computeSolYieldScorecard(
       mode: liveMode,
       jupSolApyPct: roundTo(lastDay.jupsol, 2),
       kaminoBorrowApyPct: roundTo(lastDay.kaminoBorrow, 2),
+      kaminoBorrowSource: lastDay.kaminoBorrowSource ?? 'provided',
       kaminoSupplyApyPct: roundTo(lastDay.kaminoSupply, 2),
       emaSpreadPct: liveEmaSpreadPct,
       spotSpreadPct: liveSpotSpreadPct,
@@ -1246,36 +1651,69 @@ export function computeSolYieldScorecard(
     cycleSplit: {
       splitMode,
       splitDate: series[splitIdx]!.day,
-      peakSolUsd: hasSolUsd ? roundTo(series[splitIdx]!.solPriceUsd!, 2) : null,
+      peakSolUsd: splitMode === 'sol_price_cycle' ? roundTo(series[splitIdx]!.solPriceUsd!, 2) : null,
       bullDays: splitIdx,
       bullSolPriceChangePct: hasSolUsd
         ? roundTo(((series[splitIdx]!.solPriceUsd! / series[0]!.solPriceUsd!) - 1) * 100, 1)
         : null,
-      bullAvgJupSolApyPct: roundTo(avgOf(0, splitIdx + 1, (r) => r.jupsol), 2),
-      bullAvgKaminoBorrowPct: roundTo(avgOf(0, splitIdx + 1, (r) => r.kaminoBorrow), 2),
+      bullAvgJupSolApyPct: roundTo(avgOf(1, splitIdx + 1, (r) => r.jupsol), 2),
+      bullAvgKaminoBorrowPct: roundTo(avgOf(1, splitIdx + 1, (r) => r.kaminoBorrow), 2),
       bearDays: n - 1 - splitIdx,
       bearSolPriceChangePct: hasSolUsd
         ? roundTo(((series[n - 1]!.solPriceUsd! / series[splitIdx]!.solPriceUsd!) - 1) * 100, 1)
         : null,
-      bearAvgJupSolApyPct: roundTo(avgOf(splitIdx, n, (r) => r.jupsol), 2),
-      bearAvgKaminoBorrowPct: roundTo(avgOf(splitIdx, n, (r) => r.kaminoBorrow), 2),
+      bearAvgJupSolApyPct: roundTo(avgOf(splitIdx + 1, n, (r) => r.jupsol), 2),
+      bearAvgKaminoBorrowPct: roundTo(avgOf(splitIdx + 1, n, (r) => r.kaminoBorrow), 2),
     },
-    strategy: strat,
-    rows,
+    strategy: displayedRows.find((row) => row.id === strat.id)!,
+    rows: displayedRows,
     gates,
     gatesPassedCount: gates.filter((g) => g.passed).length,
     gatesTotalCount: gates.length,
   };
 }
 
-/**
- * Computes the strictly causal `tgSOL-AllWeather (30d/60d Dual-EMA: tgSOL-Regime-Flip <-> Kamino USDC)`
- * strategy, its live current regime signal, and the 4-Benchmark Institutional Scorecard
- * (50/50 Legacy Staked SOL + USDC, Kamino USDC Cash Floor, Legacy Native Staked SOL, Spot BTC, S&P 500 SPY).
- */
+export interface UsdReplaySummary {
+  endUsdPer10k: number;
+  returnPct: number;
+  maxDrawdownPct: number;
+  switches: number;
+}
+
+export interface AllWeatherComparison {
+  /** Fraction rotated from USDC to the SOL strategy at each bullish entry. Exposure subsequently drifts. */
+  solEntryPct: 100 | 50;
+  base: UsdReplaySummary;
+  holdout: UsdReplaySummary | null;
+  holdoutDelayedTrend: UsdReplaySummary | null;
+  holdoutHigherCosts: UsdReplaySummary | null;
+  holdoutCombined: UsdReplaySummary | null;
+  higherCosts: UsdReplaySummary;
+  delayedTrend: UsdReplaySummary;
+  usdCurve: AllWeatherBenchmarkRow['usdCurve'];
+}
+
+function usdReplaySummary(values: Float64Array, switches: number): UsdReplaySummary {
+  let peak = 10_000;
+  let drawdown = 0;
+  for (const value of values) {
+    peak = Math.max(peak, value);
+    drawdown = Math.max(drawdown, 1 - value / peak);
+  }
+  const end = values.at(-1)!;
+  return {
+    endUsdPer10k: roundTo(end),
+    returnPct: roundTo((end / 10_000 - 1) * 100),
+    maxDrawdownPct: roundTo(drawdown * 100),
+    switches,
+  };
+}
+
+// USD trend model, reduced-exposure comparison, and passive benchmarks.
 export function computeAllWeatherScorecard(
   series: HistoricalDayRates[],
   fullTl: CausalDayPoint[],
+  stressTl = buildCausalTimeline(series, 0.5),
 ): AllWeatherScorecard | null {
   const n = series.length;
   if (n < 60) return null;
@@ -1284,25 +1722,8 @@ export function computeAllWeatherScorecard(
   if (!hasSolUsd || !hasUsdcApy) return null;
 
   const solP = series.map((r) => r.solPriceUsd!);
-  const usdcApy = series.map((r) => Math.max(-95, r.kaminoUsdcApy!));
-  const nativeSolApy = series.map((r) => r.jito * 0.92 * 0.95);
-
-  // Locate exact cycle SOL peak for Bull Leg / Bear Leg attribution
-  let peakIdx = 0;
-  for (let i = 1; i < n; i++) {
-    if (solP[i]! > solP[peakIdx]!) peakIdx = i;
-  }
-  const safePeakIdx = Math.max(1, Math.min(n - 2, peakIdx));
-
-  // Precompute strictly causal daily SOL return of tgSOL-Regime-Flip (day i uses day i-1 rates only)
+  const { splitIdx, splitMode } = cycleSplit(series);
   const flipDef = HISTORICAL_STRATEGIES.find((s) => s.id === 'tg-sol-regime-flip')!;
-  const flipState: SimState = { mode: 'init', lev: 1.0, hold: 999 };
-  const flipDailySolRet = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const res = flipDef.step(fullTl[i]!, flipState, i === 0, 1.0);
-    const rDay = Math.pow(1 + Math.max(-95, res.dailyApyPct) / 100, 1 / 365) - 1;
-    flipDailySolRet[i] = (1 + rDay) * (1 - res.swapCostFrac) - 1;
-  }
 
   // Precompute strictly causal 30d & 60d EMAs of SOL price:
   // ema30[i] and ema60[i] incorporate prices ONLY through day i - 1 (zero day-i look-ahead!)
@@ -1322,6 +1743,7 @@ export function computeAllWeatherScorecard(
 
   // Helper to score any $10,000 USD equity curve consistently
   const stride = Math.max(1, Math.floor(n / 65));
+  const exact = new Map<AllWeatherBenchmarkRow['id'], { end: number; dd: number }>();
   const summarizeUsdCurve = (
     id: AllWeatherBenchmarkRow['id'],
     label: string,
@@ -1331,11 +1753,11 @@ export function computeAllWeatherScorecard(
     rfCagrPct: number,
   ): AllWeatherBenchmarkRow => {
     const endUsd = eq[n - 1]!;
-    const peakLegUsd = eq[safePeakIdx]!;
+    const peakLegUsd = eq[splitIdx]!;
     const bullLegPct = ((peakLegUsd / 10_000) - 1) * 100;
     const bearLegPct = peakLegUsd > 0 ? ((endUsd / peakLegUsd) - 1) * 100 : 0;
     const fullCyclePct = ((endUsd / 10_000) - 1) * 100;
-    const cagrPct = (Math.pow(Math.max(0.01, endUsd / 10_000), 365 / n) - 1) * 100;
+    const cagrPct = cagr(endUsd / 10_000, n - 1);
 
     let pk = 10_000;
     let maxDd = 0;
@@ -1346,7 +1768,7 @@ export function computeAllWeatherScorecard(
       if (v > pk) pk = v;
       const dd = pk > 0 ? ((pk - v) / pk) * 100 : 0;
       if (dd > maxDd) maxDd = dd;
-      if (i > 0) rets.push(v / Math.max(1e-6, eq[i - 1]!) - 1);
+      if (i > 0) rets.push(v / eq[i - 1]! - 1);
       if (i === 0 || i === n - 1 || i % stride === 0) {
         usdCurve.push({ day: series[i]!.day, usd: roundTo(v, 2) });
       }
@@ -1354,8 +1776,9 @@ export function computeAllWeatherScorecard(
     const meanR = rets.reduce((s, x) => s + x, 0) / Math.max(1, rets.length);
     const annVol =
       Math.sqrt(rets.reduce((s, x) => s + (x - meanR) ** 2, 0) / Math.max(1, rets.length)) * Math.sqrt(365) * 100;
-    const usdSharpe = annVol > 0.5 ? (cagrPct - rfCagrPct) / annVol : 0;
-    const calmarRatio = maxDd > 0.5 ? cagrPct / maxDd : cagrPct > 0 ? 10 : 0;
+    const usdSharpe = annVol > 0.05 ? ((meanR - daily(rfCagrPct)) * 36500) / annVol : 0;
+    const calmarRatio = maxDd > 0 ? roundTo(cagrPct / maxDd) : null;
+    exact.set(id, { end: endUsd, dd: maxDd });
 
     return {
       id,
@@ -1368,68 +1791,107 @@ export function computeAllWeatherScorecard(
       endUsdPer10k: roundTo(endUsd, 2),
       maxDrawdownPct: roundTo(maxDd, 1),
       usdSharpe: roundTo(usdSharpe, 2),
-      calmarRatio: roundTo(calmarRatio, 2),
+      calmarRatio,
       endSolPer10k: roundTo(endUsd / solP[n - 1]!, 2),
       flips,
       usdCurve,
     };
   };
 
-  // 1. Risk-Free Cash Floor: 100% Kamino USDC
+  // 1. USDC lending benchmark, with a $1 USDC valuation throughout.
   const eqCash = new Float64Array(n);
-  let cashVal = 10_000;
-  for (let i = 0; i < n; i++) {
-    cashVal *= Math.pow(1 + usdcApy[i]! / 100, 1 / 365);
-    eqCash[i] = cashVal;
-  }
-  const cashCagrPct = (Math.pow(cashVal / 10_000, 365 / n) - 1) * 100;
-  const cashRow = summarizeUsdCurve('bench-kamino-usdc-cash', 'Kamino USDC (Cash Floor)', 'cash_floor', eqCash, 0, cashCagrPct);
+  eqCash[0] = 10_000;
+  for (let i = 1; i < n; i++) eqCash[i] = eqCash[i - 1]! * (1 + daily(series[i]!.kaminoUsdcApy!));
+  const cashCagrPct = cagr(eqCash[n - 1]! / 10_000, n - 1);
+  const cashRow = summarizeUsdCurve('bench-kamino-usdc-cash', 'Kamino USDC lending', 'cash_floor', eqCash, 0, cashCagrPct);
 
-  // 2. Strategy: tgSOL-AllWeather (30d/60d Dual-EMA: tgSOL-Regime-Flip <-> Kamino USDC, strictly causal, 10bps swap fee)
-  // Day 0 enters USDC unconditionally (zero day-0 price look-ahead); switches starting day 10 using prior-close EMAs.
-  const eqAllWeather = new Float64Array(n);
-  let inSol = false;
-  let solQty = 0;
-  let usdcQty = 10_000;
-  let awFlips = 0;
-  let lastFlipDate: string | null = null;
-  let daysInRegime = 0;
-  for (let i = 0; i < n; i++) {
-    if (i >= 10) {
-      const wantSol = ema30[i]! > ema60[i]! * 1.005;
-      const wantCash = ema30[i]! < ema60[i]! * 0.995;
-      if (!inSol && wantSol) {
-        solQty = (usdcQty * 0.999) / solP[i - 1]!;
-        usdcQty = 0;
-        inSol = true;
-        awFlips++;
-        lastFlipDate = series[i]!.day;
-        daysInRegime = 0;
-      } else if (inSol && wantCash) {
-        usdcQty = solQty * solP[i - 1]! * 0.999;
-        solQty = 0;
-        inSol = false;
-        awFlips++;
-        lastFlipDate = series[i]!.day;
-        daysInRegime = 0;
+  // A fresh SOL sleeve pays the SOL/USDC switch and jupSOL acquisition.
+  // Between switches, leave both sleeves alone apart from their own accruals.
+  const simulate = (solEntryPct: 50 | 100, options: {
+    start?: number;
+    delayTrend?: boolean;
+    stressCosts?: boolean;
+  } = {}) => {
+    const { start = 0, delayTrend = false, stressCosts = false } = options;
+    const timeline = stressCosts ? stressTl : fullTl;
+    const multiplier = stressCosts ? 3 : 1;
+    const afterSwap = 1 - 0.001 * multiplier;
+    const equity = new Float64Array(n - start);
+    let position = newPosition();
+    let inSol = false;
+    let solQty = 0;
+    let usdcQty = 10_000;
+    let switches = 0;
+    let lastFlipDate: string | null = null;
+    let daysInRegime = 0;
+    equity[0] = 10_000;
+    for (let i = start + 1; i < n; i++) {
+      const signal = delayTrend ? i - 1 : i;
+      if (signal >= 10) {
+        const wantSol = ema30[signal]! > ema60[signal]! * 1.005;
+        const wantCash = ema30[signal]! < ema60[signal]! * 0.995;
+        if (!inSol && wantSol) {
+          position = newPosition();
+          const rotated = usdcQty * (solEntryPct / 100);
+          solQty = (rotated * afterSwap) / solP[i - 1]!;
+          usdcQty -= rotated;
+          inSol = true;
+          switches++;
+          lastFlipDate = series[i - 1]!.day;
+          daysInRegime = 0;
+        } else if (inSol && wantCash) {
+          const unwindCost = position.mode.startsWith('lend_') ? 0 : position.lev * HALF_JUP * multiplier;
+          usdcQty += solQty * (1 - unwindCost) * solP[i - 1]! * afterSwap;
+          solQty = 0;
+          inSol = false;
+          switches++;
+          lastFlipDate = series[i - 1]!.day;
+          daysInRegime = 0;
+        }
       }
+      daysInRegime++;
+      if (inSol) {
+        solQty *= netFactor(flipDef.step(timeline[i]!, position, position.mode === 'init', multiplier));
+      }
+      usdcQty *= 1 + daily(series[i]!.kaminoUsdcApy!);
+      equity[i - start] = usdcQty + solQty * solP[i]!;
     }
-    daysInRegime++;
-    if (inSol) {
-      solQty *= 1 + flipDailySolRet[i]!;
-      eqAllWeather[i] = solQty * solP[i]!;
-    } else {
-      usdcQty *= Math.pow(1 + usdcApy[i]! / 100, 1 / 365);
-      eqAllWeather[i] = usdcQty;
-    }
-  }
+    return { equity, inSol, lastFlipDate, daysInRegime, switches, summary: usdReplaySummary(equity, switches) };
+  };
+
+  const original = simulate(100);
+  const { inSol, lastFlipDate, daysInRegime } = original;
   const stratRow = summarizeUsdCurve(
     'tg-sol-all-weather-30-60',
     'tgSOL-AllWeather (30d/60d)',
     'strategy',
-    eqAllWeather,
-    awFlips,
+    original.equity,
+    original.switches,
     cashCagrPct,
+  );
+
+  const split = forwardSplit(n - 1);
+  const entryComparisons = ([100, 50] as const).map((solEntryPct) => {
+    const base = solEntryPct === 100 ? original : simulate(solEntryPct);
+    const usdCurve = [];
+    for (let i = 0; i < n; i++) {
+      if (i % stride === 0 || i === n - 1) usdCurve.push({ day: series[i]!.day, usd: roundTo(base.equity[i]!) });
+    }
+    return {
+      solEntryPct,
+      base: base.summary,
+      holdout: split === null ? null : simulate(solEntryPct, { start: split }).summary,
+      holdoutDelayedTrend: split === null ? null : simulate(solEntryPct, { start: split, delayTrend: true }).summary,
+      holdoutHigherCosts: split === null ? null : simulate(solEntryPct, { start: split, stressCosts: true }).summary,
+      holdoutCombined: split === null ? null : simulate(solEntryPct, { start: split, stressCosts: true, delayTrend: true }).summary,
+      higherCosts: simulate(solEntryPct, { stressCosts: true }).summary,
+      delayedTrend: simulate(solEntryPct, { delayTrend: true }).summary,
+      usdCurve,
+    };
+  });
+  // Rebase the cash benchmark to the same $10,000 at the holdout boundary.
+  const holdoutCash = split === null ? null : usdReplaySummary(
+    eqCash.slice(split).map((v) => (v / eqCash[split]!) * 10_000), 0,
   );
 
   // Determine live signal as of final close (respecting hysteresis)
@@ -1447,10 +1909,11 @@ export function computeAllWeatherScorecard(
   let b50Sol = 5_000 / solP[0]!;
   let b50Usd = 5_000;
   let b50Flips = 0;
-  for (let i = 0; i < n; i++) {
-    b50Sol *= Math.pow(1 + nativeSolApy[i]! / 100, 1 / 365);
-    b50Usd *= Math.pow(1 + usdcApy[i]! / 100, 1 / 365);
-    if (i > 0 && i % 91 === 0) {
+  eq5050[0] = 10_000;
+  for (let i = 1; i < n; i++) {
+    b50Sol *= 1 + daily(series[i]!.jito * 0.92 * 0.95);
+    b50Usd *= 1 + daily(series[i]!.kaminoUsdcApy!);
+    if (i % 91 === 0) {
       const tot = b50Usd + b50Sol * solP[i]!;
       const trade = Math.abs(b50Sol * solP[i]! - tot * 0.5);
       const net = tot - trade * 0.001;
@@ -1472,8 +1935,9 @@ export function computeAllWeatherScorecard(
   // 4. Legacy Native Staked SOL (100% SOL @ 5% validator commission)
   const eqNativeSol = new Float64Array(n);
   let natQty = 10_000 / solP[0]!;
-  for (let i = 0; i < n; i++) {
-    natQty *= Math.pow(1 + nativeSolApy[i]! / 100, 1 / 365);
+  eqNativeSol[0] = 10_000;
+  for (let i = 1; i < n; i++) {
+    natQty *= 1 + daily(series[i]!.jito * 0.92 * 0.95);
     eqNativeSol[i] = natQty * solP[i]!;
   }
   const benchNativeRow = summarizeUsdCurve(
@@ -1507,41 +1971,42 @@ export function computeAllWeatherScorecard(
     benchmarks.push(spyRow);
   }
 
-  // 4 Institutional Gate Verdicts
-  const alpha5050Pct = roundTo(stratRow.fullCyclePct - bench5050Row.fullCyclePct, 1);
-  const ddSaved5050Pct = roundTo(bench5050Row.maxDrawdownPct - stratRow.maxDrawdownPct, 1);
-  const alphaCashPct = roundTo(stratRow.fullCyclePct - cashRow.fullCyclePct, 1);
-  const ddReductionVsSolPct =
-    benchNativeRow.maxDrawdownPct > 0
-      ? roundTo(((benchNativeRow.maxDrawdownPct - stratRow.maxDrawdownPct) / benchNativeRow.maxDrawdownPct) * 100, 1)
-      : 0;
-  const solStackDelta = roundTo(stratRow.endSolPer10k - benchNativeRow.endSolPer10k, 1);
+  const strategyExact = exact.get(stratRow.id)!;
+  const nativeExact = exact.get(benchNativeRow.id)!;
+  const beatsOnBoth = (row: AllWeatherBenchmarkRow) => {
+    const target = exact.get(row.id)!;
+    return strategyExact.end > target.end && strategyExact.dd < target.dd;
+  };
+  const gap = (target: AllWeatherBenchmarkRow) => (strategyExact.end - exact.get(target.id)!.end) / 100;
+  const signed = (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`;
+  const ddGap = strategyExact.dd - exact.get(bench5050Row.id)!.dd;
+  const solStackDelta = (strategyExact.end - nativeExact.end) / solP[n - 1]!;
 
   const gates: AllWeatherGateResult[] = [
     {
       id: 'alpha_vs_50_50',
       label: 'Beats 50/50 Passive Benchmark',
-      passed: stratRow.fullCyclePct > bench5050Row.fullCyclePct && stratRow.maxDrawdownPct < bench5050Row.maxDrawdownPct,
-      summary: `${alpha5050Pct >= 0 ? '+' : ''}${alpha5050Pct}% USD alpha & ${ddSaved5050Pct >= 0 ? '-' : '+'}${Math.abs(ddSaved5050Pct)}% Max DD vs 50/50 Staked SOL+USDC`,
+      passed: beatsOnBoth(bench5050Row),
+      summary: `${signed(gap(bench5050Row))} pp USD return and ${signed(ddGap)} pp maximum drawdown vs 50/50 staked SOL and USDC`,
     },
     {
       id: 'beats_cash_floor',
       label: 'Clears Cash / USDC Floor',
-      passed: stratRow.fullCyclePct > cashRow.fullCyclePct,
-      summary: `${alphaCashPct >= 0 ? '+' : ''}${alphaCashPct}% above 100% Kamino USDC (+${cashRow.fullCyclePct}%) over full cycle`,
+      passed: strategyExact.end > exact.get(cashRow.id)!.end,
+      summary: `${signed(gap(cashRow))} pp USD return vs Kamino USDC lending (${cashRow.fullCyclePct}%)`,
     },
     {
       id: 'sol_preservation',
-      label: 'Cuts SOL Crash >50% & Grows SOL',
-      passed: ddReductionVsSolPct >= 50 && stratRow.endSolPer10k >= benchNativeRow.endSolPer10k,
-      summary: `Cut Max DD by ${ddReductionVsSolPct}% (${stratRow.maxDrawdownPct}% vs ${benchNativeRow.maxDrawdownPct}%) & stacked ${solStackDelta >= 0 ? '+' : ''}${solStackDelta} extra SOL`,
+      label: 'Halves USD drawdown and matches or beats native staking in SOL',
+      passed: nativeExact.dd > 0 && strategyExact.dd <= nativeExact.dd / 2 && strategyExact.end >= nativeExact.end,
+      summary: `Maximum USD drawdown of ${stratRow.maxDrawdownPct}% vs ${benchNativeRow.maxDrawdownPct}% for native staking, ${signed(solStackDelta)} SOL difference per $10,000`,
     },
     {
       id: 'macro_btc_spy',
       label: 'Beats Spot BTC Risk-Adjusted',
-      passed: btcRow !== null && stratRow.fullCyclePct > btcRow.fullCyclePct && stratRow.maxDrawdownPct < btcRow.maxDrawdownPct,
+      passed: btcRow !== null && beatsOnBoth(btcRow),
       summary:
-        (btcRow ? `vs BTC: ${roundTo(stratRow.fullCyclePct - btcRow.fullCyclePct, 1) >= 0 ? '+' : ''}${roundTo(stratRow.fullCyclePct - btcRow.fullCyclePct, 1)}% USD (${stratRow.maxDrawdownPct}% vs ${btcRow.maxDrawdownPct}% DD)` : 'BTC feed unavailable (fail-closed)') +
+        (btcRow ? `${signed(gap(btcRow))} pp USD return vs BTC (${stratRow.maxDrawdownPct}% vs ${btcRow.maxDrawdownPct}% drawdown)` : 'BTC prices unavailable') +
         (spyRow ? ` · vs SPY (${spyRow.fullCyclePct >= 0 ? '+' : ''}${spyRow.fullCyclePct}%, ${spyRow.maxDrawdownPct}% DD)` : ''),
     },
   ];
@@ -1560,18 +2025,22 @@ export function computeAllWeatherScorecard(
       lastFlipDate: liveLastFlipDate,
       recommendedAction:
         liveRegime === 'BULL_SOL_REGIME_FLIP'
-          ? `HOLD SOL via tgSOL-Regime-Flip (30d EMA $${roundTo(liveEma30, 2)} vs 60d EMA $${roundTo(liveEma60, 2)}, spread ${emaSpreadPct >= 0 ? '+' : ''}${emaSpreadPct}%).`
-          : `STAY IN USDC YIELD on Kamino/Marginfi (30d EMA $${roundTo(liveEma30, 2)} vs 60d EMA $${roundTo(liveEma60, 2)}, spread ${emaSpreadPct >= 0 ? '+' : ''}${emaSpreadPct}%; wait for bullish >+0.5% crossover).`,
+          ? `Historical model selected SOL via tgSOL-Regime-Flip (30d EMA $${roundTo(liveEma30, 2)} vs 60d EMA $${roundTo(liveEma60, 2)}, spread ${emaSpreadPct >= 0 ? '+' : ''}${emaSpreadPct}%).`
+          : `Historical model selected Kamino USDC (30d EMA $${roundTo(liveEma30, 2)} vs 60d EMA $${roundTo(liveEma60, 2)}, spread ${emaSpreadPct >= 0 ? '+' : ''}${emaSpreadPct}%).`,
     },
     cycleSplit: {
-      peakDate: series[safePeakIdx]!.day,
-      peakSolUsd: roundTo(solP[safePeakIdx]!, 2),
-      bullLegDays: safePeakIdx,
-      bullLegSolPct: roundTo(((solP[safePeakIdx]! / solP[0]!) - 1) * 100, 1),
-      bearLegDays: n - 1 - safePeakIdx,
-      bearLegSolPct: roundTo(((solP[n - 1]! / solP[safePeakIdx]!) - 1) * 100, 1),
+      splitMode,
+      splitDate: series[splitIdx]!.day,
+      peakDate: splitMode === 'sol_price_cycle' ? series[splitIdx]!.day : null,
+      peakSolUsd: splitMode === 'sol_price_cycle' ? roundTo(solP[splitIdx]!, 2) : null,
+      bullLegDays: splitIdx,
+      bullLegSolPct: roundTo(((solP[splitIdx]! / solP[0]!) - 1) * 100, 1),
+      bearLegDays: n - 1 - splitIdx,
+      bearLegSolPct: roundTo(((solP[n - 1]! / solP[splitIdx]!) - 1) * 100, 1),
     },
     strategy: stratRow,
+    entryComparisons,
+    holdoutCash,
     benchmarks,
     gates,
     gatesPassedCount: gates.filter((g) => g.passed).length,
@@ -1580,9 +2049,8 @@ export function computeAllWeatherScorecard(
 }
 
 /**
- * Runs a strictly causal (zero look-ahead) historical backtest across all 12 SOL-based strategies & legacy benchmarks
- * over the full real series, last 365 days, 2 walk-forward windows, and a 3x-slippage / +50bp-borrow stress test,
- * plus the `tgSOL-AllWeather` 4-Benchmark Institutional Scorecard.
+ * SOL and USD replay. Half-period and peak-based comparisons describe the
+ * observed path. Only forwardTest selects on a strictly earlier sample.
  */
 export function runSolHistoricalBacktest(
   series: HistoricalDayRates[],
@@ -1592,21 +2060,28 @@ export function runSolHistoricalBacktest(
     ethReturnPct: null,
   },
 ): SolHistoricalBacktestResponse {
-  if (series.length < 60) {
-    throw new Error('Historical backtest requires at least 60 aligned daily observations.');
+  validateSeries(series);
+  for (const key of ['btcReturnPct', 'ethReturnPct'] as const) {
+    if (marketExtras[key] !== null && !Number.isFinite(marketExtras[key])) {
+      throw new Error(`Invalid ${key} benchmark return.`);
+    }
   }
-
-  const fullTl = buildCausalTimeline(series, 0);
-  const last365Count = Math.min(365, series.length);
-  const last365Series = series.slice(-last365Count);
-  // Slice the already-built causal timeline so last365d and W2 preserve genuine pre-window EMA warmup
-  const last365Tl = fullTl.slice(-last365Count);
-  const half = Math.floor(series.length / 2);
-  const w1Series = series.slice(0, half);
-  const w2Series = series.slice(half);
-  const w1Tl = fullTl.slice(0, half);
-  const w2Tl = fullTl.slice(half);
+  const elapsedDays = series.length - 1;
+  const fullTl = buildCausalTimeline(series);
   const stressTl = buildCausalTimeline(series, 0.5);
+  const paths = evaluatePaths(fullTl, stressTl);
+  const last365Count = Math.min(365, elapsedDays);
+  const last365Series = series.slice(-last365Count);
+  const half = Math.floor(elapsedDays / 2);
+  const dataQuality = {
+    kaminoBorrowObservedDays: series.filter((r) => r.kaminoBorrowSource === 'kamino_reserve').length,
+    kaminoBorrowEstimatedDays: series.filter((r) => r.kaminoBorrowSource === 'supply_estimate').length,
+    kaminoBorrowProvidedDays: series.filter((r) => !r.kaminoBorrowSource).length,
+    missingMarginfiDays: series.filter((r) => r.marginfiAvailable === false).length,
+    missingInfDays: series.filter((r) => r.infAvailable === false).length,
+    missingSolPriceDays: series.filter((r) => r.solPriceUsd === undefined).length,
+    missingUsdcDays: series.filter((r) => r.kaminoUsdcApy === undefined).length,
+  };
 
   // Regime statistics over last 365 days
   let sumJup = 0;
@@ -1623,21 +2098,18 @@ export function runSolHistoricalBacktest(
     sumKamSup += r.kaminoSupply;
     sumKamBor += r.kaminoBorrow;
     if (r.kaminoBorrow > r.jupsol) negLoopDays++;
-    if (Math.max(r.kaminoSupply, r.marginfiSupply) > r.jupsol + 0.3) lendWinsDays++;
+    const bestSupply = r.marginfiAvailable === false ? r.kaminoSupply : Math.max(r.kaminoSupply, r.marginfiSupply);
+    if (bestSupply > r.jupsol + 0.3) lendWinsDays++;
   }
   const n365 = last365Series.length;
 
   // Benchmark CAGRs (1x JitoSOL + Legacy Staking baselines)
-  const benchDef = HISTORICAL_STRATEGIES.find((s) => s.id === 'spot-jitosol-1x')!;
-  const legacyNativeDef = HISTORICAL_STRATEGIES.find((s) => s.id === 'legacy-native-validator')!;
-  const legacyCexDef = HISTORICAL_STRATEGIES.find((s) => s.id === 'legacy-exchange-staking')!;
-  const legacyIdleDef = HISTORICAL_STRATEGIES.find((s) => s.id === 'legacy-idle-sol')!;
-
-  const benchFull = executeBacktestSlice(fullTl, benchDef, 1.0, 0, false).metrics.cagrPct;
-  const bench365 = executeBacktestSlice(last365Tl, benchDef, 1.0, 0, false).metrics.cagrPct;
-  const legacyNativeRun = executeBacktestSlice(fullTl, legacyNativeDef, 1.0, benchFull, false);
-  const legacyCexRun = executeBacktestSlice(fullTl, legacyCexDef, 1.0, benchFull, false);
-  const legacyIdleRun = executeBacktestSlice(fullTl, legacyIdleDef, 1.0, benchFull, false);
+  const benchmark = paths.get('spot-jitosol-1x')!.base;
+  const benchFull = measure(benchmark, 0, elapsedDays).cagrPct;
+  const bench365 = measure(benchmark, elapsedDays - last365Count, elapsedDays).cagrPct;
+  const legacyNativeRun = summarizePath(series, paths.get('legacy-native-validator')!.base, benchFull);
+  const legacyCexRun = summarizePath(series, paths.get('legacy-exchange-staking')!.base, benchFull);
+  const legacyIdleRun = summarizePath(series, paths.get('legacy-idle-sol')!.base, benchFull);
 
   const hasMarketPrices = legacyIdleRun.usdSummary !== null;
   let marketBenchmark: MarketBenchmarkSummary | null = null;
@@ -1654,23 +2126,24 @@ export function runSolHistoricalBacktest(
       solSpotReturnPct: legacyIdleRun.usdSummary!.usdTotalReturnPct,
       solSpotEndUsdPer10k: legacyIdleRun.usdSummary!.endUsdPer10k,
       solSpotMaxDrawdownPct: legacyIdleRun.usdSummary!.usdMaxDrawdownPct,
-      btcReturnPct: marketExtras.btcReturnPct,
+      btcReturnPct: marketExtras.btcReturnPct === null ? null : roundTo(marketExtras.btcReturnPct),
       btcEndUsdPer10k:
         marketExtras.btcReturnPct !== null ? roundTo(10_000 * (1 + marketExtras.btcReturnPct / 100), 2) : null,
-      ethReturnPct: marketExtras.ethReturnPct,
+      ethReturnPct: marketExtras.ethReturnPct === null ? null : roundTo(marketExtras.ethReturnPct),
       ethEndUsdPer10k:
         marketExtras.ethReturnPct !== null ? roundTo(10_000 * (1 + marketExtras.ethReturnPct / 100), 2) : null,
     };
   }
 
-  const allStrategies: SolHistoricalStrategyResult[] = HISTORICAL_STRATEGIES.map((def) => {
-    const fullRun = executeBacktestSlice(fullTl, def, 1.0, benchFull, true);
-    const r365 = executeBacktestSlice(last365Tl, def, 1.0, bench365, false).metrics;
-    const w1 = executeBacktestSlice(w1Tl, def, 1.0, 0, false).metrics;
-    const w2 = executeBacktestSlice(w2Tl, def, 1.0, 0, false).metrics;
-    const stress = executeBacktestSlice(stressTl, def, 3.0, benchFull, false).metrics;
+  const allStrategies: SolHistoricalStrategyResult[] = Array.from(paths.values(), ({ def, base, stressed, fixed }) => {
+    const fullRun = summarizePath(series, base, benchFull);
+    const r365 = measure(base, elapsedDays - last365Count, elapsedDays, bench365);
+    const w1 = measure(base, 0, half);
+    const w2 = measure(base, half, elapsedDays);
+    const stress = measure(stressed, 0, elapsedDays, benchFull);
+    const fixedStress = measure(fixed, 0, elapsedDays, benchFull);
 
-    // Composite walk-forward + stress-tested risk-adjusted score (0..98)
+    // Retrospective composite score. No holdout result is used to tune these weights.
     const minWindowCagr = Math.min(w1.cagrPct, w2.cagrPct);
     const excessFull = fullRun.metrics.cagrPct - benchFull;
     const excess365 = r365.cagrPct - bench365;
@@ -1678,12 +2151,12 @@ export function runSolHistoricalBacktest(
       48 +
       excessFull * 8.5 +
       excess365 * 5.0 +
-      (stress.cagrPct - benchFull) * 4.0 +
+      (Math.min(stress.cagrPct, fixedStress.cagrPct) - benchFull) * 4.0 +
       (minWindowCagr - 5.0) * 3.0 +
       clamp(fullRun.metrics.solSharpe, -3, 6) * 2.2 -
       fullRun.metrics.maxDrawdownPct * 12.0 -
-      stress.maxDrawdownPct * 4.0 -
-      (fullRun.metrics.negDays / series.length) * 45.0;
+      Math.max(stress.maxDrawdownPct, fixedStress.maxDrawdownPct) * 4.0 -
+      (fullRun.metrics.negDays / elapsedDays) * 45.0;
 
     const usdMetrics: HistoricalUsdMetrics | null =
       fullRun.usdSummary && legacyIdleRun.usdSummary && legacyNativeRun.usdSummary && legacyCexRun.usdSummary
@@ -1739,32 +2212,36 @@ export function runSolHistoricalBacktest(
         window2MaxDdPct: w2.maxDrawdownPct,
       },
       stressTest: {
-        label: '3x Slippage + 50 bps Borrow Stress',
+        label: 'Adaptive · 3x swap costs and +50 bps borrowing',
         cagrPct: stress.cagrPct,
         maxDrawdownPct: stress.maxDrawdownPct,
       },
-      riskAdjustedScore: roundTo(clamp(scoreRaw, 0, 98.0), 1),
+      fixedExposureStress: { cagrPct: fixedStress.cagrPct, maxDrawdownPct: fixedStress.maxDrawdownPct },
+      riskAdjustedScore: clamp(scoreRaw, 0, 98.0),
       condensation: {
         status: def.kind === 'legacy_benchmark' ? 'benchmark' : 'pruned',
         role: null,
         rank: 0,
         rationale:
           def.kind === 'legacy_benchmark'
-            ? `Legacy benchmark (${fullRun.metrics.cagrPct}% ${series.length}d SOL CAGR; ${fullRun.metrics.endSolPer100} SOL per 100 SOL).`
+            ? `Legacy benchmark (${roundTo(fullRun.metrics.cagrPct)}% ${elapsedDays}d SOL CAGR, ${roundTo(fullRun.metrics.endSolPer100)} SOL per 100 SOL).`
             : '',
       },
       equityCurve: fullRun.curve,
     };
   });
 
-  allStrategies.sort((a, b) => b.riskAdjustedScore - a.riskAdjustedScore);
+  allStrategies.sort((a, b) => b.riskAdjustedScore - a.riskAdjustedScore ||
+    b.fullHistory.cagrPct - a.fullHistory.cagrPct || a.maxLeverage - b.maxLeverage);
   allStrategies.forEach((s, idx) => {
     s.condensation.rank = idx + 1;
   });
 
-  // Honest walk-forward condensation: Top 3 distinct roles passing strict drawdown & stress gates (excluding legacy benchmarks)
+  // Retrospective role leaders must beat passive SOL in base and both stress paths.
   const passesHistGates = (s: SolHistoricalStrategyResult) =>
     s.kind !== 'legacy_benchmark' &&
+    s.fullHistory.cagrPct > benchFull &&
+    s.fixedExposureStress.cagrPct > benchFull &&
     s.fullHistory.maxDrawdownPct <= 0.5 &&
     s.walkForward.window1CagrPct > 5.0 &&
     s.walkForward.window2CagrPct > 5.0 &&
@@ -1772,7 +2249,7 @@ export function runSolHistoricalBacktest(
 
   const picked = new Set<SolHistoricalStrategyId>();
 
-  const spanLabel = `${series.length}d`;
+  const spanLabel = `${elapsedDays}d`;
 
   const bestFlip = allStrategies.find((s) => s.kind === 'regime_flip' && passesHistGates(s));
   if (bestFlip) {
@@ -1780,7 +2257,7 @@ export function runSolHistoricalBacktest(
     bestFlip.condensation.status = 'winner';
     bestFlip.condensation.role = 'all_weather_flip';
     bestFlip.condensation.rationale =
-      `#1 All-Weather SOL Winner (+${bestFlip.fullHistory.cagrPct}% ${spanLabel} CAGR, +${bestFlip.alphaVsLegacy.extraSolPer100VsNativeValidator} SOL vs legacy native staking, ${bestFlip.fullHistory.maxDrawdownPct}% Max DD).`;
+      `Top historical regime switcher (+${roundTo(bestFlip.fullHistory.cagrPct)}% ${spanLabel} CAGR, +${bestFlip.alphaVsLegacy.extraSolPer100VsNativeValidator} SOL vs legacy native staking, ${roundTo(bestFlip.fullHistory.maxDrawdownPct)}% Max DD).`;
   }
 
   const bestGuarded = allStrategies.find(
@@ -1791,7 +2268,7 @@ export function runSolHistoricalBacktest(
     bestGuarded.condensation.status = 'winner';
     bestGuarded.condensation.role = 'guarded_loop_alpha';
     bestGuarded.condensation.rationale =
-      `Best Low-Turnover Guarded Loop (+${bestGuarded.fullHistory.cagrPct}% ${spanLabel} CAGR, ${bestGuarded.fullHistory.maxDrawdownPct}% DD, only ${bestGuarded.fullHistory.flipsPerYear} flips/yr, highest 3x-slippage stress CAGR +${bestGuarded.stressTest.cagrPct}%).`;
+      `Top historical guarded loop (+${roundTo(bestGuarded.fullHistory.cagrPct)}% ${spanLabel} CAGR, ${roundTo(bestGuarded.fullHistory.maxDrawdownPct)}% DD, ${bestGuarded.fullHistory.flipsPerYear} switches/yr, adaptive stress CAGR +${roundTo(bestGuarded.stressTest.cagrPct)}%).`;
   }
 
   const bestZeroLev = allStrategies.find(
@@ -1802,48 +2279,84 @@ export function runSolHistoricalBacktest(
     bestZeroLev.condensation.status = 'winner';
     bestZeroLev.condensation.role = 'zero_leverage_king';
     bestZeroLev.condensation.rationale =
-      `Zero-Leverage King (+${bestZeroLev.fullHistory.cagrPct}% ${spanLabel} CAGR, +${bestZeroLev.alphaVsLegacy.extraSolPer100VsNativeValidator} SOL vs legacy native staking, ${bestZeroLev.fullHistory.maxDrawdownPct}% Max DD).`;
+      `Top historical unlevered strategy (+${roundTo(bestZeroLev.fullHistory.cagrPct)}% ${spanLabel} CAGR, +${bestZeroLev.alphaVsLegacy.extraSolPer100VsNativeValidator} SOL vs legacy native staking, ${roundTo(bestZeroLev.fullHistory.maxDrawdownPct)}% Max DD).`;
   }
 
   for (const s of allStrategies) {
     if (picked.has(s.id) || s.kind === 'legacy_benchmark') continue;
     const reasons: string[] = [];
-    if (s.walkForward.window2CagrPct < 0) {
-      reasons.push(`lost SOL in W2 rate-spike window (${s.walkForward.window2CagrPct}% W2 CAGR)`);
+    if (s.fullHistory.cagrPct <= benchFull) {
+      reasons.push(`did not beat 1x JitoSOL in base conditions (${roundTo(s.fullHistory.cagrPct)}% vs ${roundTo(benchFull)}%)`);
+    }
+    if (s.fixedExposureStress.cagrPct <= benchFull) {
+      reasons.push(`did not beat 1x JitoSOL with fixed-position stress (${roundTo(s.fixedExposureStress.cagrPct)}% vs ${roundTo(benchFull)}%)`);
+    }
+    if (Math.min(s.walkForward.window1CagrPct, s.walkForward.window2CagrPct) <= 5) {
+      reasons.push(`at least one half returned 5% CAGR or less (${roundTo(s.walkForward.window1CagrPct)}%, ${roundTo(s.walkForward.window2CagrPct)}%)`);
     }
     if (s.fullHistory.maxDrawdownPct > 0.5) {
-      reasons.push(`elevated historical SOL drawdown (${s.fullHistory.maxDrawdownPct}%)`);
+      reasons.push(`elevated historical SOL drawdown (${roundTo(s.fullHistory.maxDrawdownPct)}%)`);
     }
     if (s.stressTest.cagrPct <= benchFull) {
-      reasons.push(`underperformed 1x JitoSOL under 3x slippage + 50bp borrow stress (${s.stressTest.cagrPct}% vs ${benchFull}%)`);
+      reasons.push(`underperformed 1x JitoSOL under 3x slippage + 50bp borrow stress (${roundTo(s.stressTest.cagrPct)}% vs ${roundTo(benchFull)}%)`);
     }
     if (reasons.length === 0) {
-      reasons.push(`dominated on walk-forward CAGR & score (${s.riskAdjustedScore}) by condensed winners`);
+      reasons.push(`outside the top eligible role choices (score ${roundTo(s.riskAdjustedScore)})`);
     }
     s.condensation.rationale = `Pruned: ${reasons.join('; ')}.`;
   }
 
-  const solYieldScorecard = computeSolYieldScorecard(series, fullTl, stressTl);
-  const allWeatherScorecard = computeAllWeatherScorecard(series, fullTl);
+  for (const s of allStrategies) {
+    s.fullHistory = displayMetrics(s.fullHistory);
+    s.last365d = displayMetrics(s.last365d);
+    s.riskAdjustedScore = roundTo(s.riskAdjustedScore, 1);
+    s.walkForward.window1CagrPct = roundTo(s.walkForward.window1CagrPct);
+    s.walkForward.window2CagrPct = roundTo(s.walkForward.window2CagrPct);
+    s.walkForward.window1MaxDdPct = roundTo(s.walkForward.window1MaxDdPct);
+    s.walkForward.window2MaxDdPct = roundTo(s.walkForward.window2MaxDdPct);
+    for (const scenario of [s.stressTest, s.fixedExposureStress]) {
+      scenario.cagrPct = roundTo(scenario.cagrPct);
+      scenario.maxDrawdownPct = roundTo(scenario.maxDrawdownPct);
+    }
+  }
+
+  const solYieldScorecard = computeSolYieldScorecard(series, fullTl, stressTl, paths);
+  const allWeatherScorecard = computeAllWeatherScorecard(series, fullTl, stressTl);
+  let coinbaseComparison: SolHistoricalBacktestResponse['coinbaseComparison'] = null;
+  if (allWeatherScorecard && series.every((r) => r.coinbaseSolPriceUsd !== undefined)) {
+    const alternate = series.map((r) => ({ ...r, solPriceUsd: r.coinbaseSolPriceUsd }));
+    const check = computeAllWeatherScorecard(alternate, buildCausalTimeline(alternate));
+    coinbaseComparison = check?.entryComparisons.map(({ usdCurve, ...summary }) => summary) ?? null;
+  }
 
   return {
     version: SOL_HISTORICAL_BACKTEST_VERSION,
     generatedAt: new Date().toISOString(),
-    source: 'defillama_historical_charts',
+    source: dataQuality.kaminoBorrowObservedDays ? 'defillama_and_kamino'
+      : dataQuality.kaminoBorrowEstimatedDays ? 'defillama_historical_charts' : 'provided_series',
     totalDays: series.length,
     startDate: series[0]!.day,
     endDate: series[series.length - 1]!.day,
-    window1Range: { start: w1Series[0]!.day, end: w1Series[w1Series.length - 1]!.day, days: w1Series.length },
-    window2Range: { start: w2Series[0]!.day, end: w2Series[w2Series.length - 1]!.day, days: w2Series.length },
+    elapsedDays,
+    dataQuality,
+    forwardTest: runForwardTest(series, fullTl, stressTl),
+    window1Range: { start: series[0]!.day, end: series[half]!.day, days: half },
+    window2Range: { start: series[half]!.day, end: series[elapsedDays]!.day, days: elapsedDays - half },
     marketBenchmark,
     solYieldScorecard,
+    collateralSensitivity: {
+      oracle: repriceGuardedCollateral(fullTl, 'jupSolOracleRatio'),
+      reserve: repriceGuardedCollateral(fullTl, 'jupSolReserveRatio'),
+    },
     allWeatherScorecard,
+    coinbaseComparison,
     regimeStatsLast365d: {
       avgJupSolApyPct: roundTo(sumJup / n365, 2),
       avgMsolApyPct: roundTo(sumMsol / n365, 2),
       avgJitoSolApyPct: roundTo(sumJito / n365, 2),
       avgKaminoSolSupplyPct: roundTo(sumKamSup / n365, 2),
       avgEstKaminoSolBorrowPct: roundTo(sumKamBor / n365, 2),
+      avgKaminoSolBorrowPct: roundTo(sumKamBor / n365, 2),
       negativeLoopCarryDays: negLoopDays,
       negativeLoopCarryPct: roundTo((negLoopDays / n365) * 100, 1),
       lendSolBeatsStakingDays: lendWinsDays,

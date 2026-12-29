@@ -790,7 +790,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=17')
+  preservationToolsPromise = import('./preservation-tools.js?v=19')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -903,15 +903,18 @@ const LOOP_SLEEVE_HINT_RE = /\b(MULTIPLY|LOOP|LEVERAG|PERP\s*(?:LONG|SHORT)|BORR
 const LP_TYPE_HINT_RE = /\b(LP|LIQUIDITY|CLMM|DLMM|WHIRLPOOL|PERPS?\s*POOL|AMM\s*POOL)\b/i;
 
 function roundSleevesToHundred(rawBuckets) {
-  const total = WALLET_SLEEVE_KEYS.reduce((acc, k) => acc + Math.max(0, safeNum(rawBuckets[k])), 0);
-  if (!Number.isFinite(total) || total <= 0) return null;
+  // Keep the same 0.1% precision as the simulator when handing off scanned balances.
+  const largest = Math.max(...WALLET_SLEEVE_KEYS.map((k) => safeNum(rawBuckets[k])));
+  if (largest <= 0) return null;
+  const weights = WALLET_SLEEVE_KEYS.map((k) => Math.max(0, safeNum(rawBuckets[k])) / largest);
+  const total = weights.reduce((acc, v) => acc + v, 0);
 
-  const scaled = WALLET_SLEEVE_KEYS.map((key) => {
-    const exact = (Math.max(0, safeNum(rawBuckets[key])) / total) * 100;
+  const scaled = WALLET_SLEEVE_KEYS.map((key, i) => {
+    const exact = (weights[i] / total) * 1000;
     const floored = Math.floor(exact);
     return { key, floored, frac: exact - floored };
   });
-  let remainder = 100 - scaled.reduce((acc, item) => acc + item.floored, 0);
+  let remainder = 1000 - scaled.reduce((acc, item) => acc + item.floored, 0);
   const byFrac = [...scaled].sort((a, b) => b.frac - a.frac);
   for (let i = 0; i < byFrac.length && remainder > 0; i += 1) {
     byFrac[i].floored += 1;
@@ -920,7 +923,7 @@ function roundSleevesToHundred(rawBuckets) {
 
   const out = { stable_yield: 0, sol_staking: 0, jlp_fees: 0, sol_loop: 0 };
   for (const item of scaled) {
-    out[item.key] = item.floored;
+    out[item.key] = item.floored / 10;
   }
   return out;
 }

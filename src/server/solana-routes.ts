@@ -62,6 +62,8 @@ import {
   fetchRealSolHistoricalSeries,
   runSolHistoricalBacktest,
 } from '../solana/sol-historical-backtest.js';
+import { fetchPortfolioHistory } from '../solana/portfolio-history-data.js';
+import { parseHistoricalWeights, runPortfolioHistoricalBacktest } from '../solana/portfolio-historical-backtest.js';
 import {
   optimizeLivePortfolioMix,
   runLivePortfolioMonteCarlo,
@@ -1778,6 +1780,24 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       reply(502, {
         error: err instanceof Error ? err.message : 'Failed to build SOL loop execution plan.',
       });
+    }
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/api/solana/portfolio-backtest') {
+    const values = url.searchParams.getAll('weights');
+    let weights;
+    try {
+      if (values.length > 1) throw new Error('Specify weights only once.');
+      if (values.length) weights = parseHistoricalWeights(values[0]!);
+    } catch (err) {
+      reply(400, { error: err instanceof Error ? err.message : 'Invalid portfolio weights.' });
+      return true;
+    }
+    try {
+      reply(200, runPortfolioHistoricalBacktest(await fetchPortfolioHistory(), weights, 'kamino_daily_reserve_metrics'));
+    } catch (err) {
+      reply(502, { error: err instanceof Error ? err.message : 'Portfolio history unavailable.' });
     }
     return true;
   }

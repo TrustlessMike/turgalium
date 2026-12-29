@@ -206,7 +206,9 @@ test('configureSafeGlobalHttpDispatcher is fail-safe for non-Node runtimes, cust
 
 test('concurrent aborted fetchWithTimeout calls stay healthy on HTTP/1.1-only undici dispatcher', async () => {
   const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  const versions = new Set<string>();
   const server = http.createServer((req, res) => {
+    versions.add(req.httpVersion);
     if (req.url?.startsWith('/slow')) {
       const t = setTimeout(() => {
         pendingTimers.delete(t);
@@ -265,14 +267,19 @@ test('concurrent aborted fetchWithTimeout calls stay healthy on HTTP/1.1-only un
       assert.equal(item.aborted, true, 'Slow requests must abort cleanly at timeout');
     }
 
-    // Verify undici Agent created an explicit #http1-only pool for this origin
+    // Node 22's bundled undici 6 keys pools by origin. Newer dispatchers
+    // distinguish HTTP/1-only pools with a suffix. Check the actual requests too.
+    assert.deepEqual([...versions], ['1.1']);
     const { dispatcher } = getActiveGlobalDispatcher();
+    const options = readSymbolProp(dispatcher, 'options') as { allowH2?: boolean };
+    assert.equal(options.allowH2, false);
     const clients = readSymbolProp(dispatcher, 'clients');
     if (clients instanceof Map) {
       const keys = Array.from(clients.keys()).map(String);
+      const expected = process.versions.undici?.startsWith('6.') ? baseUrl : `${baseUrl}#http1-only`;
       assert.ok(
-        keys.some((k) => k === `${baseUrl}#http1-only`),
-        `Expected ${baseUrl}#http1-only pool key in undici Agent, got: ${keys.join(', ')}`
+        keys.includes(expected),
+        `Expected ${expected} pool key in undici Agent, got: ${keys.join(', ')}`
       );
     }
 

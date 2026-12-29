@@ -13,6 +13,7 @@
 (() => {
   'use strict';
 
+  const MAX_MONTHLY_ADDITION = 10_000;
   const API_ENDPOINT = '/api/solana/portfolio-monte-carlo';
   const OPTIMIZE_ENDPOINT = '/api/solana/portfolio-monte-carlo/optimize';
   const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -24,6 +25,7 @@
     'kelly_growth_loops',
     'custom',
   ]);
+  const VALID_RISK_PROFILES = new Set(['balanced', 'preserve', 'growth', 'aggressive', 'custom']);
 
   const PRESETS = [
     {
@@ -132,6 +134,8 @@
       color: '#D97706',
     },
   ];
+
+  const WEIGHT_KEYS = CUSTOM_BUCKETS.map((bucket) => bucket.key);
 
   const CUSTOM_MIX_TEMPLATES = [
     {
@@ -315,6 +319,11 @@
     return sign + '$' + Math.round(abs);
   }
 
+  function fmtPoints(value) {
+    const n = Number(Math.abs(value).toFixed(1));
+    return `${n} percentage ${n === 1 ? 'point' : 'points'}`;
+  }
+
   function fmtPct(value, digits = 1) {
     const n = safeNum(value, 0);
     return Number(n.toFixed(digits)) + '%';
@@ -348,16 +357,30 @@
     inputEl.style.setProperty('--pct', pct.toFixed(2) + '%');
   }
 
-  function normalizeWeightsInteger(rawWeights) {
-    const keys = CUSTOM_BUCKETS.map((b) => b.key);
+  function scrollToStudioResult(target) {
+    if (!target) return;
+    const headerHeight = document.querySelector('#appShell .app-topbar')?.offsetHeight || 0;
+    target.style.scrollMarginTop = `${headerHeight + 12}px`;
+    target.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'start',
+    });
+  }
+
+  function roundWeight(value) {
+    return Math.round(clamp(value, 0, 100) * 10) / 10;
+  }
+
+  // Match the engine's largest-remainder rounding to tenths of a percentage point.
+  // Divide by the largest weight first so even large finite inputs cannot overflow the sum.
+  function allocateWeights(rawWeights, keys = WEIGHT_KEYS, totalUnits = 1000, unitsPerPct = 10) {
     const cleaned = keys.map((k) => Math.max(0, safeNum(rawWeights?.[k], 0)));
-    const total = cleaned.reduce((acc, v) => acc + v, 0);
-    if (total <= 0) {
-      return { stable_yield: 25, sol_staking: 25, jlp_fees: 25, sol_loop: 25 };
-    }
-    const exact = cleaned.map((v) => (v / total) * 100);
+    const largest = Math.max(...cleaned);
+    const scaled = cleaned.map((v) => (largest > 0 ? v / largest : 1));
+    const total = scaled.reduce((acc, v) => acc + v, 0);
+    const exact = scaled.map((v) => (v / total) * totalUnits);
     const floors = exact.map((v) => Math.floor(v));
-    let remainder = 100 - floors.reduce((acc, v) => acc + v, 0);
+    const remainder = totalUnits - floors.reduce((acc, v) => acc + v, 0);
     const order = exact
       .map((v, idx) => ({ idx, frac: v - floors[idx] }))
       .sort((a, b) => b.frac - a.frac);
@@ -366,35 +389,18 @@
     }
     const out = {};
     keys.forEach((k, idx) => {
-      out[k] = floors[idx];
+      out[k] = floors[idx] / unitsPerPct;
     });
     return out;
   }
 
   function rebalanceCustomWeights(current, changedKey, nextRawVal) {
-    const keys = CUSTOM_BUCKETS.map((b) => b.key);
-    const nextVal = Math.round(clamp(nextRawVal, 0, 100));
-    const remaining = 100 - nextVal;
-    const otherKeys = keys.filter((k) => k !== changedKey);
-    const otherSum = otherKeys.reduce((acc, k) => acc + Math.max(0, safeNum(current[k], 0)), 0);
-
-    const exact = otherKeys.map((k) =>
-      otherSum > 0 ? (Math.max(0, safeNum(current[k], 0)) / otherSum) * remaining : remaining / otherKeys.length
-    );
-    const floors = exact.map((v) => Math.floor(v));
-    let leftover = remaining - floors.reduce((acc, v) => acc + v, 0);
-    const order = exact
-      .map((v, idx) => ({ idx, frac: v - floors[idx] }))
-      .sort((a, b) => b.frac - a.frac);
-    for (let i = 0; i < leftover; i++) {
-      floors[order[i % order.length].idx] += 1;
-    }
-
-    const result = { ...current, [changedKey]: nextVal };
-    otherKeys.forEach((k, idx) => {
-      result[k] = floors[idx];
-    });
-    return result;
+    const nextVal = roundWeight(nextRawVal);
+    const others = WEIGHT_KEYS.filter((key) => key !== changedKey);
+    // Preserve existing whole-percent slider behavior for whole-percent mixes.
+    const scale = Number.isInteger(nextVal) && others.every((key) => Number.isInteger(current[key])) ? 1 : 10;
+    const unitsLeft = 100 * scale - Math.round(nextVal * scale);
+    return { ...allocateWeights(current, others, unitsLeft, scale), [changedKey]: nextVal };
   }
 
   function rateToneClass(pct) {
@@ -481,6 +487,7 @@
       regimeFocus: state.regimeFocus,
       riskProfile: state.riskProfile,
       paths: state.paths,
+      seed: state.seed,
       useLiveRates: state.useLiveRates,
       activePresetId: state.activePresetId,
       customWeights: { ...state.customWeights },
@@ -506,25 +513,24 @@
     state.customWeights = { ...snap.customWeights };
     state.selectedPortfolioId = snap.selectedPortfolioId;
     state.userPinnedPortfolio = snap.userPinnedPortfolio;
-    state.seed = null;
+    state.seed = snap.seed;
   }
 
   function parseValidWalletWeights(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const keys = CUSTOM_BUCKETS.map((b) => b.key);
     let total = 0;
-    for (const k of keys) {
+    for (const k of WEIGHT_KEYS) {
       const v = Number(raw[k] ?? 0);
       if (!Number.isFinite(v) || v < 0) return null;
       total += v;
     }
     if (total <= 0) return null;
-    return normalizeWeightsInteger(raw);
+    return allocateWeights(raw);
   }
 
   function weightsEqual(a, b) {
     if (!a || !b) return false;
-    return CUSTOM_BUCKETS.every((bucket) => Math.round(safeNum(a[bucket.key], 0)) === Math.round(safeNum(b[bucket.key], 0)));
+    return WEIGHT_KEYS.every((key) => roundWeight(a[key]) === roundWeight(b[key]));
   }
 
   function allocateDollarsExact(totalUsd, allocations) {
@@ -598,7 +604,9 @@
     params.set('target', String(Math.round(state.targetReturnPct)));
     params.set('drop', String(Math.round(state.maxDrawdownTolerancePct)));
     params.set('regime', String(state.regimeFocus));
-    const weightsCsv = CUSTOM_BUCKETS.map((b) => Math.round(clamp(state.customWeights[b.key], 0, 100))).join(',');
+    params.set('riskProfile', state.riskProfile);
+    if (Number.isInteger(state.seed)) params.set('seed', String(state.seed));
+    const weightsCsv = WEIGHT_KEYS.map((key) => roundWeight(state.customWeights[key])).join(',');
     params.set('weights', weightsCsv);
     if (state.paths !== DEFAULT_STATE.paths) {
       params.set('paths', String(state.paths));
@@ -766,7 +774,7 @@
     const subtitle = el(
       'p',
       'pmc-subtitle',
-      'Simulate thousands of Solana market paths to see your real goal odds before committing capital.'
+      'See how often each mix reaches your goal across simulated Solana markets.'
     );
     titleBlock.append(h1, subtitle);
 
@@ -858,13 +866,18 @@
     undoBtn.type = 'button';
     undoBtn.addEventListener('click', () => {
       if (!state.appliedLeverUndo) return;
-      restoreSnapshot(state.appliedLeverUndo.prevSnapshot);
+      const { prevSnapshot, fromHistory } = state.appliedLeverUndo;
+      restoreSnapshot(prevSnapshot);
       state.appliedLeverUndo = null;
       syncControlsToDom();
       syncCustomMixToDom();
       syncLiveRatesUI();
       syncAppliedBanner();
       runSimulation();
+      if (fromHistory) {
+        dom.historyPanel.querySelector('summary').focus({ preventScroll: true });
+        scrollToStudioResult(dom.historyPanel);
+      }
     });
     appliedBanner.append(appliedText, undoBtn);
 
@@ -874,12 +887,16 @@
     optBanner.setAttribute('aria-live', 'polite');
     const optCopy = el('div', 'pmc-opt-copy');
     const optTopRow = el('div', 'pmc-opt-top-row');
-    const optBadge = el('span', 'pmc-pill pmc-pill-emerald', 'Mix Auto-Optimized');
+    const optBadge = el('span', 'pmc-pill pmc-pill-teal', 'Optimizer result');
     const optMeta = el('span', 'pmc-opt-meta');
     optTopRow.append(optBadge, optMeta);
     const optHeadline = el('div', 'pmc-opt-headline');
+    const optCheck = el('div', 'pmc-opt-check');
+    optCheck.id = 'pmcOptimizeValidation';
+    const optDetails = el('details', 'pmc-opt-details');
     const optExplanation = el('p', 'pmc-opt-explanation');
-    optCopy.append(optTopRow, optHeadline, optExplanation);
+    optDetails.append(el('summary', null, 'How the mixes were compared'), optExplanation);
+    optCopy.append(optTopRow, optHeadline, optCheck, optDetails);
     const optUndoBtn = el('button', 'pmc-opt-undo-btn', 'Undo');
     optUndoBtn.type = 'button';
     optUndoBtn.id = 'pmcOptimizeUndoBtn';
@@ -939,6 +956,55 @@
 
     stage.append(loadingCard, walletBenchmarkHost, heroHost, fanCard, histCard);
     workspace.append(controlsPanel, stage);
+
+    const historyPanel = el('details', 'pmc-history');
+    historyPanel.id = 'pmcHistoryPanel';
+    const historyIntro = el('summary', 'pmc-history-summary');
+    historyIntro.append(el('strong', '', 'Backtest these portfolios'), el('span', '',
+      'Compare a $10,000 investment with a higher USDC allocation using up to two years of daily market data.'));
+    const historyContent = el('div', 'pmc-history-content');
+    historyPanel.append(historyIntro, historyContent);
+    historyPanel.addEventListener('toggle', async () => {
+      if (!historyPanel.open) {
+        dom.historyView?.pause();
+        return;
+      }
+      if (!dom.historyView) {
+        historyContent.textContent = 'Opening historical comparison…';
+        try {
+          const { createPortfolioHistory } = await import('./portfolio-history.js?v=2');
+          dom.historyView ??= createPortfolioHistory(historyContent, {
+            allocateWeights,
+            selectMix(id) {
+              state.selectedPortfolioId = id;
+              state.userPinnedPortfolio = true;
+              renderPortfolioDrivenViews();
+            },
+            async simulateMix(weights) {
+              const change = {
+                title: 'More USDC in your custom simulation',
+                prevSnapshot: snapshotInputs(),
+                fromHistory: true,
+              };
+              state.appliedLeverUndo = change;
+              state.activePresetId = null;
+              const result = await runSimulation({ customWeights: weights, riskProfile: 'custom', seed: state.seed });
+              if (state.appliedLeverUndo !== change || state.isLoading) return;
+              syncAppliedBanner();
+              // The hero ranks all portfolios. Keep this action beside the actual custom chart.
+              if (result) dom.fanCard.before(appliedBanner);
+              undoBtn.focus({ preventScroll: true });
+              scrollToStudioResult(appliedBanner);
+            },
+          });
+        } catch {
+          historyContent.textContent = 'Unable to open the backtest. Close and reopen to retry.';
+          return;
+        }
+      }
+      syncPortfolioHistory();
+    });
+    dom.historyPanel = historyPanel;
 
     // 4. LOWER SECTIONS
     const leversSection = el('section', 'pmc-section');
@@ -1018,6 +1084,7 @@
       optBanner,
       errorBanner,
       workspace,
+      historyPanel,
       leversSection,
       portfoliosSection,
       matrixSection,
@@ -1042,6 +1109,8 @@
     dom.optBanner = optBanner;
     dom.optMeta = optMeta;
     dom.optHeadline = optHeadline;
+    dom.optCheck = optCheck;
+    dom.optDetails = optDetails;
     dom.optExplanation = optExplanation;
     dom.optUndoBtn = optUndoBtn;
     dom.errorBanner = errorBanner;
@@ -1245,7 +1314,7 @@
       label: 'Monthly Addition',
       prefix: '$',
       min: 0,
-      max: 10000,
+      max: MAX_MONTHLY_ADDITION,
       step: 50,
       getValue: () => state.monthlyContributionUsd,
       onChange: (val) => {
@@ -1289,7 +1358,7 @@
     // Target Return Goal
     const targetCtrl = buildNumberSliderControl({
       idPrefix: 'pmcTarget',
-      label: 'Target Return Goal',
+      label: 'Profit goal (% of starting capital)',
       prefix: '+',
       suffix: '%',
       min: 5,
@@ -1580,7 +1649,7 @@
       const btn = el('button', 'pmc-chip-btn', tpl.label);
       btn.type = 'button';
       btn.addEventListener('click', () => {
-        state.customWeights = normalizeWeightsInteger(tpl.weights);
+        state.customWeights = allocateWeights(tpl.weights);
         clearOptimizationResult();
         syncCustomMixToDom();
         if (state.selectedPortfolioId === 'custom') {
@@ -1626,7 +1695,7 @@
       slider.dataset.customBucket = b.key;
       slider.min = '0';
       slider.max = '100';
-      slider.step = '1';
+      slider.step = '0.1';
       slider.setAttribute('aria-label', `${b.label} percentage`);
       slider.addEventListener('input', () => {
         state.customWeights = rebalanceCustomWeights(state.customWeights, b.key, slider.value);
@@ -1667,7 +1736,7 @@
       state.optimizationResult = null;
       syncOptimizeBanner();
       runSimulation().then(() => {
-        dom.fanCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        scrollToStudioResult(dom.fanCard);
       });
     });
 
@@ -1739,12 +1808,20 @@
     }
   }
 
+  function syncPortfolioHistory() {
+    if (!dom.historyPanel?.open || !dom.historyView) return;
+    dom.historyView.update(
+      getSelectedPortfolio(state.data)?.id ?? 'custom',
+      WEIGHT_KEYS.map((key) => roundWeight(state.customWeights[key])).join(',')
+    );
+  }
+
   function syncCustomMixToDom() {
     if (!dom.customControls) return;
-    let sum = 0;
+    let sumTenths = 0;
     CUSTOM_BUCKETS.forEach((b) => {
-      const val = Math.round(clamp(state.customWeights[b.key], 0, 100));
-      sum += val;
+      const val = roundWeight(state.customWeights[b.key]);
+      sumTenths += Math.round(val * 10);
       const ctrl = dom.customControls[b.key];
       if (ctrl) {
         ctrl.slider.value = String(val);
@@ -1758,24 +1835,74 @@
       }
     });
     if (dom.customTotalLabel) {
-      dom.customTotalLabel.textContent = `Total allocation: ${sum}%`;
+      dom.customTotalLabel.textContent = `Total allocation: ${sumTenths / 10}%`;
     }
+    syncPortfolioHistory();
   }
 
   function syncAppliedBanner() {
     if (!dom.appliedBanner) return;
+    if (dom.appliedBanner.parentNode === dom.stage) dom.optBanner.before(dom.appliedBanner);
     if (!state.appliedLeverUndo) {
       dom.appliedBanner.classList.add('hidden');
       return;
     }
-    dom.appliedText.textContent = `Applied improvement: ${state.appliedLeverUndo.title}`;
+    dom.appliedText.textContent = `Applied change · ${state.appliedLeverUndo.title}`;
     dom.appliedBanner.classList.remove('hidden');
   }
 
   function clearOptimizationResult() {
+    // An input edit can precede the next debounced request. Do not let the
+    // earlier search overwrite that edit, even when viewing a preset chart.
+    if (state.isOptimizing) {
+      requestSeq++;
+      activeAbortController?.abort();
+      state.isOptimizing = false;
+      state.isLoading = false;
+      syncStatusUI();
+    }
     if (!state.optimizationResult) return;
     state.optimizationResult = null;
     syncOptimizeBanner();
+  }
+
+  function renderOptimizationCheck(res) {
+    const check = dom.optCheck;
+    clearNode(check);
+    const v = res.validation;
+    if (
+      !v || !Number.isInteger(v.paths) || v.paths <= 0 ||
+      !Number.isInteger(v.seed) || v.seed === state.data?.seed ||
+      ![v.baselineCleanWinProbPct, v.optimizedCleanWinProbPct].every((p) => Number.isFinite(p) && p >= 0 && p <= 100) ||
+      ![v.optimizedOnlyWins, v.baselineOnlyWins].every((n) => Number.isInteger(n) && n >= 0) ||
+      v.optimizedOnlyWins + v.baselineOnlyWins > v.paths
+    ) {
+      check.appendChild(el('span', null, 'Second simulation unavailable for this result.'));
+      return;
+    }
+    // Compare counts before rounding. One additional win in 5,000 paths can
+    // leave both displayed percentages identical without being a tie.
+    const extraWins = v.optimizedOnlyWins - v.baselineOnlyWins;
+    const points = (Math.abs(extraWins) * 100) / v.paths;
+    const magnitude = points < 0.1 ? 'Less than 0.1' : String(Number(points.toFixed(1)));
+    const comparison = extraWins === 0
+      ? 'Same success rate'
+      : `${magnitude} percentage ${magnitude === '1' ? 'point' : 'points'} ${extraWins > 0 ? 'higher' : 'lower'}`;
+    const summary = el('div', 'pmc-opt-top-row');
+    const tone = extraWins < 0 ? 'amber' : extraWins > 0 ? 'emerald' : 'neutral';
+    summary.append(
+      el('strong', null, `Second simulation · ${v.paths.toLocaleString('en-US')} new paths`),
+      el('span', `pmc-pill pmc-pill-${tone}`, comparison)
+    );
+    check.append(
+      summary,
+      el(
+        'p',
+        'pmc-opt-explanation',
+        `The selected mix reached your goal within the drawdown limit in ${fmtPct(v.optimizedCleanWinProbPct)} of these paths, ` +
+          `compared with ${fmtPct(v.baselineCleanWinProbPct)} for ${res.baselineBestPortfolioName || 'the best preset from the search'}.`
+      )
+    );
   }
 
   function syncOptimizeBanner() {
@@ -1786,23 +1913,18 @@
       return;
     }
     const metaParts = [];
-    if (Number.isFinite(Number(res.optimizedCleanWinProbPct))) {
-      metaParts.push(`Clean win: ${fmtPct(res.optimizedCleanWinProbPct, 1)}`);
-    }
-    if (Number.isFinite(Number(res.optimizedGoalSuccessProbPct))) {
-      metaParts.push(`Goal odds: ${fmtPct(res.optimizedGoalSuccessProbPct, 1)}`);
-    }
     if (Number.isFinite(Number(res.candidatesEvaluated)) && Number(res.candidatesEvaluated) > 0) {
       metaParts.push(`${Math.round(Number(res.candidatesEvaluated))} mixes tested`);
     }
-    if (Number.isFinite(Number(res.computeMs)) && Number(res.computeMs) > 0) {
-      metaParts.push(`${Math.max(1, Math.round(Number(res.computeMs)))} ms`);
+    if (Number.isInteger(res.searchPaths) && res.searchPaths > 0) {
+      metaParts.push(`${res.searchPaths.toLocaleString('en-US')} search paths`);
     }
     dom.optMeta.textContent = metaParts.join(' • ');
-    dom.optHeadline.textContent = res.headline || 'Found the highest-odds custom mix for your goal.';
-    dom.optExplanation.textContent =
-      res.explanation ||
-      'Your custom sliders were updated to the winning mix and loaded into the charts below.';
+    dom.optHeadline.textContent = res.headline || 'The selected mix is loaded into your charts.';
+    renderOptimizationCheck(res);
+    dom.optDetails.open = false;
+    dom.optDetails.hidden = !res.explanation;
+    dom.optExplanation.textContent = res.explanation || '';
     dom.optBanner.classList.remove('hidden');
   }
 
@@ -1828,12 +1950,15 @@
           dom.rateSourceBadge.classList.add('is-loading');
           dom.rateSourceBadge.textContent = 'Checking Live Rates...';
         } else if (isLiveConfirmed) {
-          dom.rateSourceBadge.classList.add('is-live');
+          const partial = Boolean(
+            state.data?.liveRatesSummary?.degradedSources?.length || state.data?.liveRatesSummary?.baselineSleeves?.length
+          );
+          dom.rateSourceBadge.classList.add(partial ? 'is-fallback' : 'is-live');
           const ratesCount = Number(state.data?.liveRatesSummary?.ratesCount);
           dom.rateSourceBadge.textContent =
             Number.isFinite(ratesCount) && ratesCount > 0
-              ? `Live · ${Math.round(ratesCount)} vaults`
-              : 'Live Rates Active';
+              ? `${partial ? 'Partial' : 'Live'} · ${Math.round(ratesCount)} ${ratesCount === 1 ? 'rate' : 'rates'}`
+              : partial ? 'Partial Live Rates' : 'Live Rates Active';
         } else {
           dom.rateSourceBadge.classList.add('is-fallback');
           dom.rateSourceBadge.textContent = 'Baseline Rates (Live Unavailable)';
@@ -1939,23 +2064,7 @@
   }
 
   function buildOptimizePayload() {
-    const payload = {
-      principalUsd: state.principalUsd,
-      horizonDays: state.horizonDays,
-      targetReturnPct: state.targetReturnPct,
-      maxDrawdownTolerancePct: state.maxDrawdownTolerancePct,
-      monthlyContributionUsd: state.monthlyContributionUsd,
-      regimeFocus: state.regimeFocus,
-      paths: state.paths,
-      useLiveRates: Boolean(state.useLiveRates),
-    };
-    if (state.seed !== null && Number.isFinite(Number(state.seed))) {
-      payload.seed = Number(state.seed);
-    }
-    if (state.walletWeights) {
-      payload.currentWalletWeights = { ...state.walletWeights };
-    }
-    return payload;
+    return { ...buildRequestPayload(), useLiveRates: Boolean(state.useLiveRates) };
   }
 
   function isValidSimulationSchema(payload) {
@@ -1975,6 +2084,7 @@
     if (!mounted) {
       mountShell();
     }
+    clearOptimizationResult();
     if (optionalPatch && typeof optionalPatch === 'object') {
       applyInputPatch(optionalPatch);
       syncControlsToDom();
@@ -2077,6 +2187,7 @@
       mountShell();
     }
     clearTimeout(debounceTimer);
+    clearOptimizationResult();
 
     const prevSnapshot = snapshotInputs();
     const bodyStr = JSON.stringify(buildOptimizePayload());
@@ -2114,7 +2225,11 @@
 
       const validWeights = parseValidWalletWeights(payload?.optimizedWeights);
       const validSim = isValidSimulationSchema(payload?.simulation);
-      if (!response.ok || !payload || payload.ok !== true || !validWeights || !validSim) {
+      const custom = validSim && payload.simulation.portfolios.find((p) => p?.id === 'custom');
+      const chartWeights = Array.isArray(custom?.allocations)
+        ? Object.fromEntries(custom.allocations.map((a) => [a.key, a.weightPct]))
+        : null;
+      if (!response.ok || payload?.ok !== true || !weightsEqual(validWeights, chartWeights)) {
         const msg =
           payload?.error ||
           payload?.message ||
@@ -2135,20 +2250,12 @@
       state.isOptimizing = false;
       state.errorMessage = null;
       state.optimizationResult = {
-        headline: payload.headline || 'Found the highest-odds mix for your goal.',
-        explanation:
-          payload.explanation ||
-          'Sliders were updated to the optimized allocation and loaded into the charts below.',
-        computeMs: payload.computeMs,
+        headline: payload.headline,
+        explanation: payload.explanation,
+        validation: payload.validation,
+        searchPaths: payload.simulation.pathsPerPortfolio,
         candidatesEvaluated: payload.candidatesEvaluated,
-        optimizedWeights: { ...validWeights },
         baselineBestPortfolioName: payload.baselineBestPortfolioName || '',
-        baselineCleanWinProbPct: payload.baselineCleanWinProbPct,
-        optimizedCleanWinProbPct: payload.optimizedCleanWinProbPct,
-        deltaCleanWinProbPct: payload.deltaCleanWinProbPct,
-        baselineGoalSuccessProbPct: payload.baselineGoalSuccessProbPct,
-        optimizedGoalSuccessProbPct: payload.optimizedGoalSuccessProbPct,
-        deltaGoalSuccessProbPct: payload.deltaGoalSuccessProbPct,
         prevSnapshot,
       };
 
@@ -2159,7 +2266,7 @@
       renderAllResults();
 
       if (opts && opts.scrollToResult) {
-        dom.optBanner?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        scrollToStudioResult(dom.optBanner);
       }
       return payload;
     } catch (err) {
@@ -2182,7 +2289,7 @@
       state.principalUsd = Math.round(clamp(patch.principalUsd, 1000, 500000));
     }
     if (patch.monthlyContributionUsd !== undefined) {
-      state.monthlyContributionUsd = Math.round(clamp(patch.monthlyContributionUsd, 0, 10000));
+      state.monthlyContributionUsd = Math.round(clamp(patch.monthlyContributionUsd, 0, MAX_MONTHLY_ADDITION));
     }
     if (patch.horizonDays !== undefined) {
       state.horizonDays = Math.round(clamp(patch.horizonDays, 30, 1825));
@@ -2203,7 +2310,7 @@
       state.paths = Math.round(clamp(patch.paths, 200, 5000));
     }
     if (patch.customWeights && typeof patch.customWeights === 'object') {
-      state.customWeights = normalizeWeightsInteger(patch.customWeights);
+      state.customWeights = allocateWeights(patch.customWeights);
       if (!patch.portfolioId) {
         state.selectedPortfolioId = 'custom';
         state.userPinnedPortfolio = true;
@@ -2301,9 +2408,9 @@
       const pillClass = deltaGoal < -0.5 ? 'pmc-pill-emerald' : deltaGoal > 0.5 ? 'pmc-pill-teal' : 'pmc-pill-neutral';
       const pillText =
         deltaGoal < -0.5
-          ? `Recommended boosts goal odds by +${Number(Math.abs(deltaGoal).toFixed(1))}%`
+          ? `Goal odds ${fmtPoints(deltaGoal)} higher for the recommendation`
           : deltaGoal > 0.5
-          ? `Your wallet leads goal odds by +${Number(deltaGoal.toFixed(1))}%`
+          ? `Goal odds ${fmtPoints(deltaGoal)} higher for your wallet`
           : 'Similar goal odds to Recommended';
       badgeRow.appendChild(el('span', `pmc-pill ${pillClass}`, pillText));
     }
@@ -2369,18 +2476,18 @@
       const ddSubText = !Number.isFinite(ddDelta)
         ? 'Peak-to-trough dip'
         : ddDelta > 0.5
-        ? `Your wallet dips ${Number(ddDelta.toFixed(1))}% deeper`
+        ? `Your wallet drops ${fmtPoints(ddDelta)} more`
         : ddDelta < -0.5
-        ? `Your wallet dips ${Number(Math.abs(ddDelta).toFixed(1))}% less`
+        ? `Your wallet drops ${fmtPoints(ddDelta)} less`
         : 'Similar peak-to-trough dip';
 
       const dropCell = el('div', 'pmc-wallet-metric');
       dropCell.append(
-        el('span', 'pmc-wallet-metric-k', 'Typical Max Drop'),
+        el('span', 'pmc-wallet-metric-k', 'Average maximum drop'),
         el(
           'span',
           'pmc-wallet-metric-v',
-          `-${fmtPct(Math.abs(safeNum(wm.expectedMaxDrawdownPct, 0)), 1)} vs -${fmtPct(Math.abs(safeNum(rm.expectedMaxDrawdownPct, 0)), 1)}`
+          `${fmtPct(-Math.abs(safeNum(wm.expectedMaxDrawdownPct, 0)), 1)} vs ${fmtPct(-Math.abs(safeNum(rm.expectedMaxDrawdownPct, 0)), 1)}`
         ),
         el('span', 'pmc-wallet-metric-sub', ddSubText)
       );
@@ -2394,7 +2501,7 @@
     const allocBar = el('div', 'pmc-alloc-bar');
     const allocChips = el('div', 'pmc-alloc-chips');
     CUSTOM_BUCKETS.forEach((b) => {
-      const pct = Math.round(clamp(walletWeights[b.key], 0, 100));
+      const pct = roundWeight(walletWeights[b.key]);
       if (pct <= 0) return;
       const meta = SLEEVE_META[b.key] || b;
       const seg = el('div', 'pmc-alloc-seg');
@@ -2429,10 +2536,7 @@
       syncCustomMixToDom();
       syncOptimizeBanner();
       runSimulation().then(() => {
-        dom.customTotalLabel?.closest?.('.pmc-custom-builder')?.scrollIntoView({
-          behavior: 'smooth',
-          block: 'nearest',
-        });
+        scrollToStudioResult(dom.customTotalLabel?.closest('.pmc-custom-builder'));
       });
     });
     footer.append(footNote, loadBtn);
@@ -2451,12 +2555,14 @@
       dom.portSelect.value = selected.id;
     }
     if (dom.jumpTopBtn) {
+      dom.jumpTopBtn.textContent = state.data.bestRecommendation?.cleanWinHits === 0 ? 'Back to Comparison' : 'Back to Top Pick';
       dom.jumpTopBtn.classList.toggle('pmc-hidden', !topId || selected.id === topId);
     }
 
     renderFanChart(selected);
     renderHistogram(selected);
     renderPortfolioCards();
+    syncPortfolioHistory();
   }
 
   // =====================================================================
@@ -2477,7 +2583,9 @@
       state.data.portfolios?.find((p) => p.id === rec.portfolioId) || state.data.portfolios?.[0];
     const m = recPortfolio?.metrics || {};
     const inputs = state.data.inputs || {};
-    const odds = clamp(safeNum(rec.goalSuccessProbPct, 0), 0, 100);
+    const joint = rec.selectionBasis === 'goal_and_drawdown';
+    const noHits = rec.cleanWinHits === 0;
+    const odds = clamp(safeNum(joint ? m.cleanWinProbPct : rec.goalSuccessProbPct, 0), 0, 100);
 
     const card = el('section', 'pmc-hero-card');
     card.id = 'pmcHeroCard';
@@ -2490,11 +2598,12 @@
     const heading = el('div', 'pmc-hero-heading');
 
     const badgeRow = el('div', 'pmc-badge-row');
-    badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Best Match for Your Goal'));
-    if (rec.bestRegime) {
+    const basis = noHits ? 'No paths met both targets' : joint ? 'Selected by the optimizer' : 'Highest profile score';
+    badgeRow.appendChild(el('span', `pmc-pill pmc-pill-${noHits ? 'amber' : 'emerald'}`, basis));
+    if (!noHits && rec.bestRegime) {
       badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-teal', `Strongest in ${rec.bestRegime}`));
     }
-    if (rec.toughestRegime) {
+    if (!noHits && rec.toughestRegime) {
       badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-neutral', `Toughest in ${rec.toughestRegime}`));
     }
 
@@ -2504,7 +2613,7 @@
       'p',
       'pmc-hero-headline',
       rec.headline ||
-        `Gives you the highest combined odds of reaching ${fmtUsd(inputs.targetValueUsd)} while respecting your drop comfort limit.`
+        `Simulated against a balance goal of ${fmtUsd(inputs.targetValueUsd)}.`
     );
 
     heading.append(badgeRow, name, headline);
@@ -2512,7 +2621,7 @@
 
     // Gauge + 4 Plain-English Key Metrics
     const metricsWrap = el('div', 'pmc-hero-metrics-wrap');
-    metricsWrap.appendChild(buildOddsGauge(odds));
+    metricsWrap.appendChild(buildOddsGauge(odds, joint));
 
     const kpiGrid = el('div', 'pmc-kpi-grid');
 
@@ -2523,7 +2632,7 @@
       buildKpiBlock(
         'Typical Outcome',
         fmtUsd(rec.medianEndUsd ?? m.medianEndUsd),
-        `${fmtSignedUsd(typicalProfit)} (${fmtSignedPct(typicalReturn)}) profit`,
+        `${fmtSignedUsd(typicalProfit)} · ${fmtSignedPct(typicalReturn)} return on total deposited`,
         typicalProfit >= 0 ? 'is-positive' : 'is-negative',
         'pmcHeroTypicalEnd'
       )
@@ -2551,13 +2660,13 @@
       )
     );
 
-    // KPI 4: Biggest Temporary Drop
+    // KPI 4: Average maximum drop
     const expDrop = Math.abs(safeNum(m.expectedMaxDrawdownPct, 0));
     const safeOdds = safeNum(rec.safeDrawdownProbPct ?? m.safeDrawdownProbPct, 0);
     kpiGrid.appendChild(
       buildKpiBlock(
-        'Biggest Temporary Drop',
-        `-${fmtPct(expDrop, 1)}`,
+        'Average maximum drop',
+        fmtPct(-expDrop, 1),
         `Stays inside your -${inputs.maxDrawdownTolerancePct ?? state.maxDrawdownTolerancePct}% comfort limit ${fmtPct(safeOdds, 0)} of runs`,
         '',
         'pmcHeroDrop'
@@ -2570,7 +2679,7 @@
     const guidance = el('div', 'pmc-hero-guidance');
 
     const whyBlock = el('div', 'pmc-why-block');
-    whyBlock.appendChild(el('h3', 'pmc-subhead', 'Why this wins'));
+    whyBlock.appendChild(el('h3', 'pmc-subhead', 'Simulation results'));
     const whyList = el('ul', 'pmc-why-list');
     const reasons = Array.isArray(rec.whyItWins) && rec.whyItWins.length > 0
       ? rec.whyItWins.slice(0, 3)
@@ -2580,9 +2689,12 @@
         ];
     reasons.forEach((reason) => {
       const li = el('li', 'pmc-why-item');
-      const chk = el('span', 'pmc-why-check');
-      chk.appendChild(createCheckSvg());
-      li.append(chk, el('span', null, reason));
+      if (!noHits) {
+        const chk = el('span', 'pmc-why-check');
+        chk.appendChild(createCheckSvg());
+        li.appendChild(chk);
+      }
+      li.appendChild(el('span', null, reason));
       whyList.appendChild(li);
     });
     whyBlock.appendChild(whyList);
@@ -2655,7 +2767,9 @@
     host.appendChild(card);
   }
 
-  function buildOddsGauge(oddsPct) {
+  function buildOddsGauge(oddsPct, joint) {
+    const displayedOdds = joint ? Number(oddsPct.toFixed(1)) : Math.round(oddsPct);
+    const captionText = joint ? 'Search paths meeting both targets' : 'Chance of Hitting Your Goal';
     const box = el('div', 'pmc-gauge-box');
     const size = 140;
     const cx = size / 2;
@@ -2669,7 +2783,7 @@
       class: 'pmc-gauge-svg',
       viewBox: `0 0 ${size} ${size}`,
       role: 'img',
-      'aria-label': `Chance of hitting your goal: ${Math.round(oddsPct)} percent`,
+      'aria-label': `${captionText}, ${displayedOdds} percent`,
     });
 
     svg.appendChild(
@@ -2708,10 +2822,10 @@
         'dominant-baseline': 'central',
         fill: '#0a0a0a',
         'font-family': "'Plus Jakarta Sans', 'Inter', sans-serif",
-        'font-size': 34,
+        'font-size': joint ? 29 : 34,
         'font-weight': 800,
       },
-      `${Math.round(oddsPct)}%`
+      `${displayedOdds}%`
     );
     numText.style.fontVariantNumeric = 'tabular-nums';
     svg.appendChild(numText);
@@ -2727,11 +2841,11 @@
         'font-size': 14,
         'font-weight': 600,
       },
-      'goal odds'
+      joint ? 'both targets' : 'goal odds'
     );
     svg.appendChild(subText);
 
-    const caption = el('span', 'pmc-gauge-caption', 'Chance of Hitting Your Goal');
+    const caption = el('span', 'pmc-gauge-caption', captionText);
     box.append(svg, caption);
     return box;
   }
@@ -2754,7 +2868,7 @@
     state.data.portfolios.forEach((p) => {
       const opt = el('option');
       opt.value = p.id;
-      opt.textContent = p.isRecommended ? `${p.name} (Recommended)` : p.name;
+      opt.textContent = p.isRecommended && state.data.bestRecommendation?.cleanWinHits !== 0 ? `${p.name} (Recommended)` : p.name;
       dom.portSelect.appendChild(opt);
     });
     const selected = getSelectedPortfolio(state.data);
@@ -3341,11 +3455,16 @@
       svg.appendChild(rect);
     });
 
-    // Vertical Goal marker line interpolated across bin range
+    // Dollar ranges vary at the tails and the two thresholds. Each bar is
+    // one category, so use its actual boundaries for the marker and ticks.
     const firstMin = safeNum(bins[0].minUsd, 0);
     const lastMax = safeNum(bins[bins.length - 1].maxUsd, 1);
     if (lastMax > firstMin && targetValue >= firstMin && targetValue <= lastMax) {
-      const gx = pad.left + ((targetValue - firstMin) / (lastMax - firstMin)) * plotW;
+      const idx = bins.findIndex((bin) => targetValue < bin.maxUsd);
+      const localFraction = idx < 0 ? 0 : clamp(
+        (targetValue - bins[idx].minUsd) / (bins[idx].maxUsd - bins[idx].minUsd), 0, 1
+      );
+      const gx = pad.left + (idx < 0 ? bins.length : idx + localFraction) * slotW;
       svg.appendChild(
         svgEl('line', {
           x1: gx.toFixed(1),
@@ -3392,9 +3511,9 @@
     // X-axis dollar labels (3 on narrow, 4-5 on desktop)
     const tickCount = isNarrow ? 3 : 5;
     for (let i = 0; i < tickCount; i++) {
-      const frac = i / (tickCount - 1);
-      const val = firstMin + (lastMax - firstMin) * frac;
-      const x = pad.left + frac * plotW;
+      const edge = Math.round((i * bins.length) / (tickCount - 1));
+      const val = edge === bins.length ? lastMax : bins[edge].minUsd;
+      const x = pad.left + edge * slotW;
       const anchor = i === 0 ? 'start' : i === tickCount - 1 ? 'end' : 'middle';
       svg.appendChild(
         svgEl(
@@ -3435,7 +3554,10 @@
     if (!grid) return;
     clearNode(grid);
 
-    const levers = Array.isArray(state.data?.winningLevers) ? state.data.winningLevers : [];
+    const levers = (Array.isArray(state.data?.winningLevers) ? state.data.winningLevers : []).filter((lever) => {
+      const monthly = lever.patch?.monthlyContributionUsd;
+      return monthly === undefined || (monthly <= MAX_MONTHLY_ADDITION && monthly > state.monthlyContributionUsd);
+    });
     dom.leversSection?.classList.toggle('pmc-hidden', levers.length === 0);
     grid.dataset.count = String(levers.length);
 
@@ -3444,12 +3566,9 @@
 
       const top = el('div', 'pmc-lever-top');
       const delta = safeNum(lever.deltaGoalSuccessProbPct, 0);
-      const deltaText =
-        delta > 0
-          ? `+${Number(delta.toFixed(1))}% higher goal odds`
-          : delta < 0
-          ? `${Number(delta.toFixed(1))}% goal odds`
-          : 'Improves risk balance';
+      const deltaText = delta === 0
+        ? 'Same goal odds'
+        : `Goal odds ${fmtPoints(delta)} ${delta > 0 ? 'higher' : 'lower'}`;
       const deltaBadge = el(
         'span',
         delta > 0 ? 'pmc-lever-delta' : 'pmc-lever-delta is-neutral',
@@ -3532,7 +3651,8 @@
         badges.appendChild(el('span', `pmc-pill ${riskPillClass(p.riskLevel)}`, formatRiskLabel(p.riskLevel)));
       }
       if (p.isRecommended) {
-        badges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Top Pick'));
+        const noHits = state.data?.bestRecommendation?.cleanWinHits === 0;
+        badges.appendChild(el('span', `pmc-pill pmc-pill-${noHits ? 'neutral' : 'emerald'}`, noHits ? 'Comparison' : 'Top Pick'));
       }
 
       const name = el('h3', 'pmc-card-name', p.name);
@@ -3563,8 +3683,8 @@
 
       const dropStat = el('div', 'pmc-stat-item');
       dropStat.append(
-        el('span', 'pmc-stat-label', 'Typical Max Drop'),
-        el('span', 'pmc-stat-mid', `-${fmtPct(Math.abs(safeNum(m.expectedMaxDrawdownPct, 0)), 1)}`)
+        el('span', 'pmc-stat-label', 'Average maximum drop'),
+        el('span', 'pmc-stat-mid', fmtPct(-Math.abs(safeNum(m.expectedMaxDrawdownPct, 0)), 1))
       );
 
       stats.append(oddsStat, medStat, floorStat, dropStat);
@@ -3587,7 +3707,7 @@
           const chip = el('span', 'pmc-alloc-chip');
           const dot = el('span', 'pmc-alloc-dot');
           dot.style.backgroundColor = color;
-          chip.append(dot, el('span', null, `${a.label} ${Math.round(safeNum(a.weightPct, 0))}%`));
+          chip.append(dot, el('span', null, `${a.label} ${roundWeight(a.weightPct)}%`));
           allocChips.appendChild(chip);
         });
       allocWrap.append(allocBar, allocChips);
@@ -3685,7 +3805,7 @@
       const subDiv = el(
         'div',
         'pmc-matrix-port-sub',
-        p.isRecommended ? 'Top match right now' : formatRiskLabel(p.riskLevel)
+        p.isRecommended ? 'Featured mix' : formatRiskLabel(p.riskLevel)
       );
       nameTd.append(nameDiv, subDiv);
       tr.appendChild(nameTd);
@@ -3780,7 +3900,7 @@
         state.selectedPortfolioId = g.bestPortfolioId;
         state.userPinnedPortfolio = true;
         renderPortfolioDrivenViews();
-        dom.fanCard?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        scrollToStudioResult(dom.fanCard);
       });
 
       card.append(top, stats, summary, btn);
@@ -3944,7 +4064,7 @@
             key: a.key,
             label: meta.label || a.label || String(a.key || 'Sleeve'),
             color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || '#0369a1',
-            weightPct: Math.round(clamp(a.weightPct, 0, 100)),
+            weightPct: roundWeight(a.weightPct),
             actionNote: meta.actionNote || '',
           };
         });
@@ -3953,7 +4073,7 @@
       key: b.key,
       label: SLEEVE_META[b.key].label,
       color: SLEEVE_META[b.key].color,
-      weightPct: Math.round(clamp(state.customWeights[b.key], 0, 100)),
+      weightPct: roundWeight(state.customWeights[b.key]),
       actionNote: SLEEVE_META[b.key].actionNote,
     })).filter((a) => a.weightPct > 0);
   }
@@ -4029,7 +4149,7 @@
         el('span', `pmc-pill ${riskPillClass(portfolio.riskLevel)}`, formatRiskLabel(portfolio.riskLevel))
       );
     }
-    if (portfolio.isRecommended) {
+    if (portfolio.isRecommended && state.data?.bestRecommendation?.cleanWinHits !== 0) {
       dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Top Pick'));
     }
 
@@ -4225,7 +4345,7 @@
     if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
     const sum = parts.reduce((acc, n) => acc + n, 0);
     if (sum <= 0) return null;
-    return normalizeWeightsInteger({
+    return allocateWeights({
       stable_yield: parts[0],
       sol_staking: parts[1],
       jlp_fees: parts[2],
@@ -4271,7 +4391,7 @@
 
         const monthlyNum = parseNumParam(['monthly', 'monthlyContributionUsd']);
         if (monthlyNum !== null && monthlyNum >= 0 && merged.monthlyContributionUsd === undefined) {
-          merged.monthlyContributionUsd = Math.round(clamp(monthlyNum, 0, 10000));
+          merged.monthlyContributionUsd = Math.round(clamp(monthlyNum, 0, MAX_MONTHLY_ADDITION));
         }
 
         const horizonNum = parseNumParam(['horizon', 'horizonDays']);
@@ -4303,6 +4423,15 @@
         const pathsNum = parseNumParam(['paths']);
         if (pathsNum !== null && pathsNum >= 200 && merged.paths === undefined) {
           merged.paths = Math.round(clamp(pathsNum, 200, 5000));
+        }
+
+        const profile = (params.get('riskProfile') ?? '').trim().toLowerCase();
+        if (VALID_RISK_PROFILES.has(profile) && merged.riskProfile === undefined) {
+          merged.riskProfile = profile;
+        }
+        const seed = parseNumParam(['seed']);
+        if (Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff && merged.seed === undefined) {
+          merged.seed = seed;
         }
 
         const rawLive = (params.get('live') ?? params.get('useLiveRates') ?? '').trim().toLowerCase();
@@ -4359,7 +4488,7 @@
     }
 
     if (opts.monthlyContributionUsd !== undefined && Number.isFinite(Number(opts.monthlyContributionUsd))) {
-      const next = Math.round(clamp(opts.monthlyContributionUsd, 0, 10000));
+      const next = Math.round(clamp(opts.monthlyContributionUsd, 0, MAX_MONTHLY_ADDITION));
       if (next !== state.monthlyContributionUsd) {
         state.monthlyContributionUsd = next;
         changed = true;
@@ -4423,11 +4552,14 @@
         if (differedFromCurrent) {
           changed = true;
         }
-        if (!opts.portfolioId && !weightsEqual(validCustom, DEFAULT_STATE.customWeights)) {
+        if (!opts.portfolioId && !opts.riskProfile && !weightsEqual(validCustom, DEFAULT_STATE.customWeights)) {
+          if (state.selectedPortfolioId !== 'custom' || !state.userPinnedPortfolio || state.riskProfile !== 'custom') {
+            changed = true;
+            planTouched = true;
+          }
           state.selectedPortfolioId = 'custom';
           state.userPinnedPortfolio = true;
           state.riskProfile = 'custom';
-          planTouched = true;
         }
       }
     }
@@ -4439,6 +4571,13 @@
         state.userPinnedPortfolio = true;
         changed = true;
       }
+    }
+
+    const profile = opts.riskProfile ?? (opts.portfolioId === 'custom' ? 'custom' : null);
+    if (VALID_RISK_PROFILES.has(profile) && profile !== state.riskProfile) {
+      state.riskProfile = profile;
+      planTouched = true;
+      changed = true;
     }
 
     if (opts.walletWeights === null) {
@@ -4461,6 +4600,10 @@
     if (planTouched) {
       state.activePresetId = null;
       state.seed = null;
+    }
+    if (Number.isInteger(opts.seed) && opts.seed >= 0 && opts.seed <= 0xffffffff && opts.seed !== state.seed) {
+      state.seed = opts.seed;
+      changed = true;
     }
     return changed;
   }
