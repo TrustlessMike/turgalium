@@ -17,7 +17,7 @@ import {
   sendEvmRevokeCalls,
   signAndSendAllSolanaVersionedTxs,
   signAndSendSolanaVersionedTx,
-} from './wallets.js?v=14';
+} from './wallets.js?v=15';
 
 const SUPPORTED_APPROVAL_CHAINS = [
   { id: 'ethereum', label: 'Ethereum', explorer: 'https://etherscan.io/tx/' },

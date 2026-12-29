@@ -11,6 +11,22 @@ npm run build
 npm test
 ```
 
+Check the npm and Solana lockfiles with `python3 tests/dependency-alerts.py` (Python 3.11+).
+For changes under `programs/`, use Rust 1.89 or newer and Solana platform tools v1.56
+or a compatible newer release. Run these checks from the repository root.
+
+```bash
+for program in turgalium-intel turgalium-vault; do
+  manifest="programs/$program/Cargo.toml"
+  cargo test --locked --manifest-path "$manifest"
+  cargo build-sbf --tools-version v1.56 --manifest-path "$manifest" -- --locked
+done
+```
+
+When a wallet bundle changes, update its versioned import in `public/wallets.js`
+and the browser test, then refresh the importing scripts and service worker cache
+versions. The browser caches vendor files for a year.
+
 For frontend / wallet / UX changes, also run syntax checks and the Playwright regression suite:
 
 ```bash

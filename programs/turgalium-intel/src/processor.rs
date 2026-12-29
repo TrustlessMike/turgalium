@@ -1,4 +1,3 @@
-#[allow(deprecated)]
 use solana_program::{
     account_info::{next_account_info, AccountInfo},
     clock::Clock,
@@ -6,10 +5,9 @@ use solana_program::{
     program::{invoke, invoke_signed},
     pubkey::Pubkey,
     rent::Rent,
-    system_instruction,
-    system_program,
     sysvar::Sysvar,
 };
+use solana_system_interface::{instruction as system_instruction, program as system_program};
 
 use crate::error::IntelError;
 use crate::instruction::IntelInstruction;
@@ -99,7 +97,6 @@ pub fn process_instruction(
     }
 }
 
-#[allow(deprecated)]
 pub(crate) fn ensure_pda_allocated<'a>(
     payer: &AccountInfo<'a>,
     target_pda: &AccountInfo<'a>,

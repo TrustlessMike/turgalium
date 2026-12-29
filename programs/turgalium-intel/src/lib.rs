@@ -272,7 +272,7 @@ mod tests {
         let mut state_data = vec![0u8; IntelEngineState::LEN];
         let mut strat_data = vec![0u8; StrategyRecord::LEN];
 
-        let system_owner = solana_program::system_program::ID;
+        let system_owner = solana_system_interface::program::ID;
 
         // 1. InitializeEngine
         {
@@ -284,7 +284,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -294,7 +293,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::InitializeEngine {
                 initial_regime_code: 1,
@@ -327,7 +325,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -337,7 +334,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::InitializeEngine {
                 initial_regime_code: 1,
@@ -361,7 +357,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -371,7 +366,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strategy_pda,
@@ -381,7 +375,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::PublishStrategySnapshot {
                 strategy_key_hash,
@@ -417,7 +410,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -427,7 +419,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash,
@@ -461,7 +452,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -471,7 +461,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash,
@@ -501,7 +490,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strategy_pda,
@@ -511,7 +499,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -533,7 +520,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strategy_pda,
@@ -543,7 +529,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -566,7 +551,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strategy_pda,
@@ -576,7 +560,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -598,7 +581,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strategy_pda,
@@ -608,7 +590,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -627,7 +608,7 @@ mod tests {
         let pid = program_id();
         let authority = Pubkey::new_from_array(sample_hash(70));
         let (state_pda, _) = IntelEngineState::derive_pda(&authority, &pid);
-        let system_owner = solana_program::system_program::ID;
+        let system_owner = solana_system_interface::program::ID;
         let mut auth_lamports = 10_000_000;
         let mut state_lamports = 2_000_000;
         let mut auth_data = vec![];
@@ -641,7 +622,6 @@ mod tests {
             &mut auth_data,
             &system_owner,
             false,
-            0,
         );
         let state_info = AccountInfo::new(
             &state_pda,
@@ -651,7 +631,6 @@ mod tests {
             &mut state_data,
             &pid,
             false,
-            0,
         );
         let ix = IntelInstruction::InitializeEngine {
             initial_regime_code: 0,
@@ -712,7 +691,6 @@ mod tests {
             &mut state_data,
             &pid,
             false,
-            0,
         );
         let strat_info = AccountInfo::new(
             &strategy_pda,
@@ -722,7 +700,6 @@ mod tests {
             &mut strat_data,
             &pid,
             false,
-            0,
         );
         let guard_ix = IntelInstruction::AssertStrategyGuard {
             max_staleness_slots: 100,
@@ -747,7 +724,7 @@ mod tests {
         let authority = Pubkey::new_from_array(sample_hash(80));
         let attacker = Pubkey::new_from_array(sample_hash(81));
         let (state_pda, _) = IntelEngineState::derive_pda(&authority, &pid);
-        let system_owner = solana_program::system_program::ID;
+        let system_owner = solana_system_interface::program::ID;
 
         let mut auth_lamports = 10_000_000;
         let mut attacker_lamports = 10_000_000;
@@ -766,7 +743,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -776,7 +752,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::InitializeEngine {
                 initial_regime_code: 0,
@@ -798,7 +773,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -808,7 +782,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -833,7 +806,6 @@ mod tests {
                 &mut attacker_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -843,7 +815,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -871,7 +842,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -881,7 +851,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -916,7 +885,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -926,7 +894,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -949,7 +916,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info2 = AccountInfo::new(
                 &state_pda,
@@ -959,7 +925,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix2 = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -987,7 +952,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -997,7 +961,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::RecordOutcomeAndEvolve {
                 strategy_key_hash: sample_hash(83),
@@ -1020,7 +983,7 @@ mod tests {
         let (state_pda, _) = IntelEngineState::derive_pda(&authority, &pid);
         let strat_key = sample_hash(91);
         let (strat_pda, _) = StrategyRecord::derive_pda(&state_pda, &strat_key, &pid);
-        let system_owner = solana_program::system_program::ID;
+        let system_owner = solana_system_interface::program::ID;
 
         let mut auth_lamports = 10_000_000;
         let mut state_lamports = 2_000_000;
@@ -1039,7 +1002,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -1049,7 +1011,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::InitializeEngine {
                 initial_regime_code: 0,
@@ -1071,7 +1032,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -1081,7 +1041,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strat_pda,
@@ -1091,7 +1050,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::PublishStrategySnapshot {
                 strategy_key_hash: strat_key,
@@ -1121,7 +1079,6 @@ mod tests {
                 &mut auth_data,
                 &system_owner,
                 false,
-                0,
             );
             let state_info = AccountInfo::new(
                 &state_pda,
@@ -1131,7 +1088,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strat_pda,
@@ -1141,7 +1097,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::PublishStrategySnapshot {
                 strategy_key_hash: strat_key,
@@ -1169,7 +1124,6 @@ mod tests {
                 &mut state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strat_pda,
@@ -1179,7 +1133,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -1222,7 +1175,6 @@ mod tests {
                 &mut other_state_data,
                 &pid,
                 false,
-                0,
             );
             let strat_info = AccountInfo::new(
                 &strat_pda,
@@ -1232,7 +1184,6 @@ mod tests {
                 &mut strat_data,
                 &pid,
                 false,
-                0,
             );
             let ix = IntelInstruction::AssertStrategyGuard {
                 max_staleness_slots: 100,
@@ -1277,8 +1228,7 @@ mod tests {
         let pid = program_id();
         let authority = Pubkey::new_from_array(sample_hash(120));
         let (state_pda, bump) = IntelEngineState::derive_pda(&authority, &pid);
-        #[allow(deprecated)]
-        let sys_id = solana_program::system_program::ID;
+        let sys_id = solana_system_interface::program::ID;
         let required_rent = Rent::default().minimum_balance(IntelEngineState::LEN);
         let seeds: [&[u8]; 3] = [INTEL_STATE_SEED, authority.as_ref(), &[bump]];
 
@@ -1300,7 +1250,6 @@ mod tests {
                 &mut auth_data,
                 &sys_id,
                 false,
-                0,
             );
             let target = AccountInfo::new(
                 &state_pda,
@@ -1310,7 +1259,6 @@ mod tests {
                 &mut pda_data,
                 &sys_id,
                 false,
-                0,
             );
             let sys_prog = AccountInfo::new(
                 &sys_id,
@@ -1320,7 +1268,6 @@ mod tests {
                 &mut sys_data,
                 &sys_id,
                 true,
-                0,
             );
 
             ensure_pda_allocated(
@@ -1364,7 +1311,6 @@ mod tests {
                 &mut auth_data,
                 &sys_id,
                 false,
-                0,
             );
             let target = AccountInfo::new(
                 &state_pda,
@@ -1374,7 +1320,6 @@ mod tests {
                 &mut pda_data,
                 &sys_id,
                 false,
-                0,
             );
             let sys_prog = AccountInfo::new(
                 &sys_id,
@@ -1384,7 +1329,6 @@ mod tests {
                 &mut sys_data,
                 &sys_id,
                 true,
-                0,
             );
 
             ensure_pda_allocated(
@@ -1442,7 +1386,6 @@ mod tests {
                 &mut auth_data,
                 &sys_id,
                 false,
-                0,
             );
             let target = AccountInfo::new(
                 &state_pda,
@@ -1452,7 +1395,6 @@ mod tests {
                 &mut pda_data,
                 &sys_id,
                 false,
-                0,
             );
             let sys_prog = AccountInfo::new(
                 &sys_id,
@@ -1462,7 +1404,6 @@ mod tests {
                 &mut sys_data,
                 &sys_id,
                 true,
-                0,
             );
 
             ensure_pda_allocated(

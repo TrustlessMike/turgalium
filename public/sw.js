@@ -5,8 +5,8 @@
    - NEVER intercepts or caches /api/*, /mcp, or non-GET requests
    ===================================================================== */
 
-const SHELL_CACHE = 'turgalium-shell-v16';
-const STATIC_CACHE = 'turgalium-static-v15';
+const SHELL_CACHE = 'turgalium-shell-v17';
+const STATIC_CACHE = 'turgalium-static-v16';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, STATIC_CACHE]);
 
 const PRECACHE_URLS = [

@@ -1475,8 +1475,8 @@ def main():
             sdk_gfx = pgD.evaluate("""async () => {
               const headRes = await fetch('/', { method: 'HEAD' });
               const [cbMod, wcMod, solMod, gsapMod] = await Promise.all([
-                import('/vendor/coinbase-sdk.js'),
-                import('/vendor/walletconnect-sdk.js'),
+                import('/vendor/coinbase-sdk.js?v=2'),
+                import('/vendor/walletconnect-sdk.js?v=2'),
                 import('/vendor/solana-web3.js'),
                 // Reuse the hero's module. A second URL starts an independent animation ticker.
                 import('/vendor/gsap.js?v=1'),
@@ -2122,7 +2122,13 @@ def main():
 
             # 2D. Direct Client-Side Pre-Sign Assertions + ton_rawSign Removal + ensureEvmChain Switch Check
             wallet_safety = pgS.evaluate(f"""async () => {{
-              const w = await import('/wallets.js?v=14');
+              // An alternate module URL would create a separate, disconnected wallet session.
+              const walletUrls = new Set(performance.getEntriesByType('resource')
+                .map(entry => new URL(entry.name))
+                .filter(url => url.origin === location.origin && url.pathname === '/wallets.js')
+                .map(url => url.href));
+              if (walletUrls.size !== 1) throw new Error('Expected a single wallet module in the app');
+              const w = await import([...walletUrls][0]);
               const checks = {{}};
 
               // 1. Blind ton_rawSign must be removed and throw structured TonConnect guidance

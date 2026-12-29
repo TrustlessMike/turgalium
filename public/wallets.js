@@ -576,7 +576,7 @@ async function loadSolanaWeb3Sdk() {
 async function loadCoinbaseSdk({ initCoinbase = false } = {}) {
   if (!cachedCoinbaseSdkModule) {
     if (!coinbaseSdkPromise) {
-      coinbaseSdkPromise = import('/vendor/coinbase-sdk.js')
+      coinbaseSdkPromise = import('/vendor/coinbase-sdk.js?v=2')
         .then((mod) => {
           cachedCoinbaseSdkModule = mod;
           return mod;
@@ -608,7 +608,7 @@ async function loadCoinbaseSdk({ initCoinbase = false } = {}) {
 async function loadWalletConnectSdk() {
   if (cachedWalletConnectSdkModule) return cachedWalletConnectSdkModule;
   if (!walletConnectSdkPromise) {
-    walletConnectSdkPromise = import('/vendor/walletconnect-sdk.js')
+    walletConnectSdkPromise = import('/vendor/walletconnect-sdk.js?v=2')
       .then((mod) => {
         cachedWalletConnectSdkModule = mod;
         return mod;
