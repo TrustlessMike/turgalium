@@ -3281,14 +3281,14 @@
   flex: 1; min-height: 36px; color: var(--pmc-ink-2); border: none;
   background: transparent; padding: 5px 16px; border-radius: 20px;
 }
-.pmc-history button:hover { background: var(--pmc-border); color: var(--pmc-ink-0); }
+.pmc-history-periods button:hover { background: var(--pmc-border); color: var(--pmc-ink-0); }
 .pmc-history-periods button { flex: 1 0 auto; white-space: nowrap; }
 .pmc-history button[aria-pressed=true], .pmc-history .pmc-history-retry,
 .pmc-history .pmc-history-simulate {
   background: var(--pmc-ink-0); color: var(--pmc-surface);
 }
 .pmc-history .pmc-history-simulate { flex: 0 0 auto; min-height: 44px; }
-.pmc-history .pmc-history-simulate:hover { background: var(--pmc-ink-1); }
+.pmc-history .pmc-history-simulate:hover, .pmc-history .pmc-history-retry:hover { background: var(--pmc-ink-1); }
 .pmc-history button:focus-visible, .pmc-undo-btn:focus-visible {
   outline: 2px solid var(--pmc-teal); outline-offset: 3px;
 }

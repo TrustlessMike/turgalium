@@ -125,6 +125,22 @@ def check_handoff(panel, before, mix, rounded):
         assert abs(value - source["reduced"][key]) <= 0.050001, visible
     action = panel.get_by_role("button", name="Simulate More USDC")
     expect(action).to_have_attribute("aria-describedby", "pmcHistoryPreview")
+    if page.viewport_size["width"] >= 600:
+        action.hover()
+        # The generic history button hover must not put dark text on this dark CTA.
+        contrast = action.evaluate("""async button => {
+          await new Promise(requestAnimationFrame);
+          await Promise.all(button.getAnimations().map(animation => animation.finished));
+          if (!button.matches(':hover')) throw Error('Simulation button lost hover');
+          const luminance = rgb => rgb.match(/[0-9.]+/g).slice(0, 3)
+            .map(n => Number(n) / 255)
+            .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+            .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+          const style = getComputedStyle(button);
+          const a = luminance(style.color), b = luminance(style.backgroundColor);
+          return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        }""")
+        assert contrast >= 4.5, f"Simulation button hover contrast {contrast:.2f}:1"
     shots = os.getenv("TURGALIUM_E2E_SCREENSHOT_DIR")
     if shots and rounded:
         prefix = Path(shots) / f"portfolio-replay-synthetic-{page.viewport_size['width']}"

@@ -1478,7 +1478,8 @@ def main():
                 import('/vendor/coinbase-sdk.js'),
                 import('/vendor/walletconnect-sdk.js'),
                 import('/vendor/solana-web3.js'),
-                import('/vendor/gsap.js'),
+                // Reuse the hero's module. A second URL starts an independent animation ticker.
+                import('/vendor/gsap.js?v=1'),
               ]);
               const sdk = cbMod.createCoinbaseWalletSDK({ appName: 'Turgalium', appChainIds: [1, 8453] });
               const prov = sdk.getProvider();
@@ -1535,13 +1536,13 @@ def main():
             pgD.wait_for_function("() => document.querySelector('#connectEvmBtn')?.textContent?.includes('Rabby')", timeout=15000)
             pgD.wait_for_function("() => document.querySelector('#tabLegCount')?.textContent !== '0'", timeout=15000)
 
-            # 1D. Verify turgalium-3d.js pauses rAF completely while #siteShell is hidden!
+            # 1D. The SVG hero must stop requesting frames while #siteShell is hidden.
             pgD.wait_for_timeout(120)
             raf_before = pgD.evaluate("() => window.__rafCount")
             pgD.wait_for_timeout(320)
             raf_after = pgD.evaluate("() => window.__rafCount")
             scene_running = pgD.evaluate("() => Boolean(window.__turgaliumHeroScene?.isRunning?.())")
-            assert raf_after == raf_before and not scene_running, f"3D rAF leaked while hidden: {raf_before}->{raf_after}, running={scene_running}"
+            assert raf_after == raf_before and not scene_running, f"Hero rAF leaked while hidden: {raf_before}->{raf_after}, running={scene_running}"
 
             # 1D-bis. Verify Lite mode default hides EIP / routing / fee / program details,
             # and switching to Pro mode reveals & persists them
