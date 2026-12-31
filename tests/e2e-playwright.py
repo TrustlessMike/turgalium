@@ -3659,6 +3659,9 @@ def main():
             pgP.wait_for_function(f"() => document.getElementById('solanaDestInput')?.value === '{SOL_PUBKEY}'", timeout=10000)
 
             # 7B. Empty-ATA Rent Reclaim: scan + verify 0.00611784 SOL + 1-Click Reclaim signing
+            assert pgP.locator("#preservationToolsGrid").is_hidden()
+            pgP.click("#togglePreservationToolsBtn")
+            assert pgP.locator("#togglePreservationToolsBtn").get_attribute("aria-expanded") == "true"
             pgP.click("#scanSolanaRentBtn")
             pgP.wait_for_selector("#reclaimSolBtn", timeout=8000)
             rent_text = pgP.locator("#rentVacuumCard").inner_text()
@@ -4120,6 +4123,7 @@ def main():
             pgW9.click("#toggleDestEditBtn")
             pgW9.fill("#solanaDestInput", SOL_PUBKEY)
             pgW9.locator("#solanaDestInput").dispatch_event("input")
+            pgW9.click("#togglePreservationToolsBtn")
             pgW9.fill("#rentOwnerInput", SOL_PUBKEY_ALT)
             pgW9.locator("#rentOwnerInput").dispatch_event("input")
             pgW9.click("#scanSolanaRentBtn")
@@ -4199,7 +4203,7 @@ def main():
               feeText: document.getElementById('summaryFeeText')?.textContent?.trim() || '',
             })""")
             assert iso_check["stripHidden"], f"Stale Preservation Strip leaked on Cosmos switch: {iso_check}"
-            assert iso_check["liteCost"] == "$0.00", f"Stale Lite Est. Fees leaked on Cosmos switch: {iso_check}"
+            assert iso_check["liteCost"] == "After scan", f"Stale Lite Est. Fees leaked on Cosmos switch: {iso_check}"
 
             # 8G. Verify client-side address family auto-detection (no manual family pill click needed)
             auto_detect_check = pgW9.evaluate("""() => {

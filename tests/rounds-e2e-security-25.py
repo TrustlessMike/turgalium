@@ -471,6 +471,7 @@ def round_77_xss_api_response_interception(base_url: str, port: int) -> Dict[str
             page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             wait_pmc_settled(page)
 
+            page.click("#pmcStudio .analysis-toggle")
             # Expand Math Details & trigger lever applied banner so EVERY poisoned field renders
             page.click("details.pmc-math-details summary")
             if page.locator(".pmc-lever-btn").count() > 0:
@@ -1022,6 +1023,7 @@ async def _run_r84_async(base_url: str, port: int) -> Dict[str, Any]:
             await page.route("**/api/solana/portfolio-monte-carlo*", route_handler)
             await page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             await page.wait_for_selector("#pmcHeroCard", timeout=10000)
+            await page.click("#pmcStudio .analysis-toggle")
 
             race_armed["on"] = True
             await page.click("[data-preset='protect_cash']")
@@ -1081,6 +1083,7 @@ async def _run_r84_async(base_url: str, port: int) -> Dict[str, Any]:
             )
             await page2.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             await page2.wait_for_selector("#pmcHeroCard", timeout=10000)
+            await page2.click("#pmcStudio .analysis-toggle")
             await page2.evaluate("() => { window.__armSeqRace = true; }")
             await page2.click("[data-preset='protect_cash']")
             await asyncio.sleep(0.1)
@@ -1145,6 +1148,7 @@ async def _run_r85_async(base_url: str) -> Dict[str, Any]:
                 timeout=8000,
             )
 
+            await page.click("#pmcStudio .analysis-toggle")
             before_box = await page.evaluate(
                 """() => {
                   const p = document.querySelector('.pmc-controls-panel')?.getBoundingClientRect();
@@ -1689,6 +1693,9 @@ def round_95_reload_and_multitab_isolation(base_url: str) -> Dict[str, Any]:
             wait_pmc_settled(tab1)
             wait_pmc_settled(tab2)
 
+            tab1.click("#pmcStudio .analysis-toggle")
+            tab2.click("#pmcStudio .analysis-toggle")
+
             # Mutate Tab 1 independently: Protect Cash, $15,000, Steady Dollar Vaults
             tab1.click("[data-preset='protect_cash']")
             wait_pmc_settled(tab1)
@@ -1768,6 +1775,7 @@ def round_96_persona_cautious_saver(base_url: str) -> Dict[str, Any]:
             page.wait_for_selector("#view-portfolio.active", timeout=8000)
             wait_pmc_settled(page)
 
+            page.click("#pmcStudio .analysis-toggle")
             # Protect Cash -> $50k, $1,000/mo, 2 Yr, +12% goal, 8% drop limit
             mc_posts: List[float] = []
             page.on(
@@ -1851,6 +1859,7 @@ def round_97_persona_whale_yield_optimizer(base_url: str) -> Dict[str, Any]:
             page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             wait_pmc_settled(page)
 
+            page.click("#pmcStudio .analysis-toggle")
             # $250k, $0/mo, 1 Yr, +35% goal, 25% drop limit -> Bull Market
             page.fill("#pmcPrincipalInput", "250000")
             page.dispatch_event("#pmcPrincipalInput", "blur")
@@ -1932,6 +1941,7 @@ def round_98_persona_crash_skeptic(base_url: str) -> Dict[str, Any]:
             page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             wait_pmc_settled(page)
 
+            page.click("#pmcStudio .analysis-toggle")
             # Stress Test Crash preset
             page.click("[data-preset='stress_test']")
             wait_pmc_settled(page)
@@ -2026,6 +2036,7 @@ def round_99_persona_mobile_commuter(base_url: str) -> Dict[str, Any]:
             page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded")
             wait_pmc_settled(page)
 
+            page.click("#pmcStudio .analysis-toggle")
             # Tap 2x2 preset
             page.click("[data-preset='protect_cash']")
             wait_pmc_settled(page)

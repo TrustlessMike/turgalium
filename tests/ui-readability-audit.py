@@ -547,6 +547,9 @@ def exercise_portfolio_simulator_interactions(
 
     report["present"] = True
     root_sel = "#view-portfolio"
+    toggle = root.locator('.analysis-toggle[aria-expanded="false"]')
+    if toggle.is_visible():
+        toggle.click()
 
     def record(name: str, ok: bool, detail: str) -> None:
         report["checks"][name] = {"ok": ok, "detail": detail}

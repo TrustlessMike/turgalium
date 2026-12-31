@@ -2122,71 +2122,16 @@ html[data-ui-mode="pro"] .proof-trigger-btn {
   justify-self: end;
 }
 
-/* Portfolio Monte Carlo Simulator Discovery Callout */
+/* Secondary navigation below the scanner */
 .portfolio-promo-banner {
-  margin-top: 20px;
-  padding: 20px 24px;
-  border-radius: var(--radius-card);
-  background:
-    radial-gradient(ellipse 70% 180% at 90% 100%, #3830849e, transparent 80%),
-    var(--bg-surface);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
+  margin: 14px 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  flex-wrap: wrap;
-}
-
-.portfolio-promo-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 380px;
-}
-
-.portfolio-promo-heading-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.portfolio-promo-copy h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 19px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--ink-0);
-}
-
-.portfolio-promo-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 10px;
-  border-radius: var(--radius-tag);
-  background: var(--allow-bg);
-  border: 1px solid var(--allow-border);
-  color: var(--allow);
-  font-size: 14px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-
-.portfolio-promo-copy p {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.55;
-  color: var(--ink-2);
-  max-width: 66ch;
+  justify-content: flex-end;
 }
 
 .portfolio-promo-cta {
-  min-height: 46px;
-  padding: 11px 22px;
+  min-height: 42px;
+  gap: 8px;
 }
 
 /* =====================================================================
@@ -4616,10 +4561,6 @@ html[data-ui-mode="pro"] .lite-only {
   .sweep-cta-btn {
     height: 42px;
     font-size: 15px;
-  }
-  .portfolio-promo-banner {
-    padding: 16px;
-    gap: 14px;
   }
   .portfolio-promo-cta {
     width: 100%;

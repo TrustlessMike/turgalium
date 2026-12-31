@@ -1261,6 +1261,8 @@ def round_57(browser: Browser, base_url: str) -> Dict[str, Any]:
 
         # Check Portfolio Simulator centering, grid proportions & SVG stretch check
         navigate_view(page, "portfolio", mode="lite")
+        page.click("#pmcStudio .analysis-toggle")
+        page.wait_for_selector("#pmcFanChartSvg")
         pmc_metrics = page.evaluate(
             r"""() => {
               const container = document.querySelector('.app-container')?.getBoundingClientRect();
@@ -1352,6 +1354,7 @@ def round_58(browser: Browser, base_url: str) -> Dict[str, Any]:
     for label, path, expected_principal in (
         ("query_portfolio", "/?view=portfolio", None),
         ("query_portfolio_principal", "/?view=portfolio&principal=42000", "42000"),
+        ("custom_period", "/?view=portfolio&principal=42000&horizon=120", "42000"),
         ("hash_portfolio", "/#portfolio", None),
     ):
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
@@ -1393,6 +1396,19 @@ def round_58(browser: Browser, base_url: str) -> Dict[str, Any]:
                 failures.append(f"{path}: Portfolio Simulator failed to hydrate (svgs={state['svgCount']}, cards={state['cardCount']})")
             if expected_principal is not None and str(state["principalVal"]) != expected_principal:
                 failures.append(f"{path}: principal handoff expected {expected_principal}, got {state['principalVal']}")
+            if label == "custom_period":
+                period = page.locator("#pmcPeriod")
+                if not period.is_visible() or period.input_value() != "120":
+                    failures.append("Lite did not display the exact duration of the shared simulation")
+                period.select_option("730")
+                wait_portfolio_settled(page)
+                toggle = page.locator("#pmcStudio .analysis-toggle")
+                toggle.press("Enter")
+                if page.locator('[data-horizon="730"]').get_attribute("aria-pressed") != "true":
+                    failures.append("The time period changed on opening full analysis")
+                toggle.click()
+                if period.input_value() != "730" or page.locator("#pmcPrincipalInput").input_value() != expected_principal:
+                    failures.append("Returning to the summary changed the duration or balance")
             if errs["console"] or errs["pageerror"] or errs["http5xx"]:
                 failures.append(f"{path}: runtime errors {errs}")
         finally:
@@ -1693,6 +1709,8 @@ def round_63(browser: Browser, base_url: str) -> Dict[str, Any]:
     try:
         page.goto(f"{base_url}/?view=sol-yield", wait_until="domcontentloaded", timeout=20000)
         wait_sol_yield_settled(page)
+
+        page.click("#solYieldStandaloneHost .analysis-toggle")
 
         def snapshot_sol_yield() -> Dict[str, Any]:
             return page.evaluate(
@@ -2735,6 +2753,7 @@ def round_74(browser: Browser, base_url: str, shot_dir: str) -> Dict[str, Any]:
         wait_portfolio_settled(pg)
 
         # Expand "Show Math Details" drawer
+        pg.click("#pmcStudio .analysis-toggle")
         pg.evaluate(
             """() => {
               document.querySelectorAll('#view-portfolio details').forEach((d) => {
@@ -2803,6 +2822,7 @@ def round_75(browser: Browser, base_url: str, shot_dir: str) -> Dict[str, Any]:
     try:
         pg.goto(f"{base_url}/?view=sol-yield", wait_until="domcontentloaded", timeout=20000)
         wait_sol_yield_settled(pg)
+        pg.click("#solYieldStandaloneHost .analysis-toggle")
 
         opened = pg.evaluate(
             """() => {

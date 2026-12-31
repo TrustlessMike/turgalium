@@ -9,7 +9,8 @@
  */
 
 import { createUiIcon } from './turgalium-svg.js?v=13';
-import { renderSolHistory } from './sol-history.js?v=2';
+import { renderSolHistory, renderSolSummary } from './sol-history.js?v=3';
+import { createAnalysisToggle } from './analysis-view.js?v=1';
 import {
   getConnectedEvmAddress,
   getConnectedSolanaAddress,
@@ -5327,13 +5328,23 @@ function resolveMonitorSolanaAddress() {
   return '';
 }
 
-function renderSolYieldTabPanel() {
+function renderSolYieldTabPanel(standaloneHost = null) {
   const wrap = el('div', 'sol-vaults-desk sol-yield-tab-desk');
   wrap.id = 'solYieldTabDesk';
 
+  if (standaloneHost) {
+    const header = el('header', 'yield-heading lite-only');
+    header.append(el('h1', '', 'SOL Yield'), createAnalysisToggle(standaloneHost, wrap.id));
+    wrap.appendChild(header);
+  }
   if (state.solLoopsBacktestData) {
     try {
-      wrap.appendChild(renderSolHistory(state.solLoopsBacktestData, state, createMoreDetails));
+      const history = renderSolHistory(state.solLoopsBacktestData, state, createMoreDetails);
+      if (standaloneHost) {
+        history.classList.add('analysis-detail');
+        wrap.appendChild(renderSolSummary(state.solLoopsBacktestData));
+      }
+      wrap.appendChild(history);
     } catch {
       // Keep malformed or incompatible responses away from the live quote controls.
       state.solLoopsBacktestData = null;
@@ -5346,6 +5357,12 @@ function renderSolYieldTabPanel() {
     status.setAttribute('role', 'status');
     status.id = 'solHistoryStatus';
     wrap.appendChild(status);
+    if (standaloneHost && state.solHistoryError) {
+      const retry = el('button', 'btn-outline-sm analysis-summary', 'Refresh rates');
+      retry.type = 'button';
+      retry.addEventListener('click', () => fetchSolanaLoopsData({ refresh: true }));
+      wrap.appendChild(retry);
+    }
   }
 
   // Portfolio simulator handoff
@@ -5359,7 +5376,10 @@ function renderSolYieldTabPanel() {
   wrap.appendChild(bridgeBar);
 
   const solLoopsCard = renderSolLoopCondensedPanel();
-  if (solLoopsCard) wrap.appendChild(solLoopsCard);
+  if (solLoopsCard) {
+    if (standaloneHost) solLoopsCard.classList.add('analysis-detail');
+    wrap.appendChild(solLoopsCard);
+  }
   return wrap;
 }
 
@@ -5371,7 +5391,7 @@ function renderStandaloneSolYieldView() {
     if (host.childNodes.length > 0) host.replaceChildren();
     return;
   }
-  host.replaceChildren(renderSolYieldTabPanel());
+  host.replaceChildren(renderSolYieldTabPanel(host));
 }
 
 function renderSolanaPositionMonitor() {
@@ -7143,16 +7163,6 @@ function pickBestApprovalChainFromScan(scanReport) {
 }
 
 function bindEvents() {
-  const toggleBtn = document.getElementById('togglePreservationToolsBtn');
-  const grid = document.getElementById('preservationToolsGrid');
-  if (toggleBtn && grid) {
-    toggleBtn.addEventListener('click', () => {
-      const collapsed = grid.classList.toggle('hidden');
-      toggleBtn.setAttribute('aria-expanded', String(!collapsed));
-      toggleBtn.textContent = collapsed ? 'Show Tools' : 'Hide Tools';
-    });
-  }
-
   document.getElementById('rentOwnerInput')?.addEventListener('input', (ev) => {
     const val = String(ev.target?.value || '').trim();
     state.userEditedRentOwner = Boolean(val);

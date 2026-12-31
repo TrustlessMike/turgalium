@@ -273,6 +273,19 @@ def open_portfolio_view(page: Page, base_url: str) -> None:
         }"""
     )
     wait_settled(page, min_wait_ms=250)
+    # Lite starts with one result and the inputs needed to change it.
+    toggle = page.locator("#pmcStudio .analysis-toggle")
+    assert toggle.get_attribute("aria-expanded") == "false"
+    assert page.locator("#pmcControls input[type=number]:visible, #pmcControls select:visible").evaluate_all(
+        "fields => fields.map(field => field.id)"
+    ) == ["pmcPrincipalInput", "pmcMonthlyInput", "pmcPeriod"]
+    assert page.locator("#pmcHeroTypicalEnd").is_visible()
+    assert page.locator("#pmcHeroCard .pmc-kpi-value:visible").count() == 1
+    assert page.locator("#pmcHeroCard .pmc-watchout-body:visible").count() == 1
+    assert page.locator("#pmcFanCard").is_hidden()
+    toggle.click()
+    assert toggle.get_attribute("aria-expanded") == "true"
+    page.wait_for_selector("#pmcFanCard")
 
 
 def wait_settled(page: Page, min_wait_ms: int = 260, timeout_ms: int = 10000) -> None:
@@ -1414,6 +1427,7 @@ def check_optimizer_roundtrip(page: Page, tel: BrowserTelemetry, seed: int, widt
         weights = ",".join(map(str, mix))
         tab.goto(f"{origin}/?view=portfolio&seed={seed}&portfolio=custom&weights={weights}", wait_until="domcontentloaded")
         wait_settled(tab, min_wait_ms=0)
+        tab.click("#pmcStudio .analysis-toggle")
         tab.evaluate("walletWeights => window.switchView('portfolio', {walletWeights})", wallet)
         tab.wait_for_selector("#pmcWalletBenchmarkCard")
         original = tab.evaluate("TurgaliumPortfolioStudio.buildShareUrl()")

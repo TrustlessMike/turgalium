@@ -18,10 +18,11 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preload" href="/fonts/plus-jakarta-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/dm-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="/styles.css?v=39" />
+    <link rel="stylesheet" href="/styles.css?v=40" />
     <link rel="stylesheet" href="/icon-motion.css?v=1" />
     <link rel="stylesheet" href="/preservation.css?v=12" data-turgalium-preservation-css="1" />
     <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=9" />
+    <link rel="stylesheet" href="/summary.css?v=1" />
   </head>
   <body>
     <a href="#top" class="skip-to-content">Skip to main content</a>
@@ -429,7 +430,7 @@
                   </div>
                   <div class="receipt-row lite-only">
                     <span>Estimated network fee</span>
-                    <span id="summaryLiteCostText">$0.00</span>
+                    <span id="summaryLiteCostText">After scan</span>
                   </div>
                   <div class="receipt-row pro-only">
                     <span>Bridge Route</span>
@@ -536,14 +537,7 @@
           </div>
 
           <!-- Portfolio Monte Carlo Simulator Discovery Callout -->
-          <section class="portfolio-promo-banner" aria-label="Portfolio Monte Carlo Simulator">
-            <div class="portfolio-promo-copy">
-              <div class="portfolio-promo-heading-row">
-                <h2>Plan your Solana portfolio before you commit</h2>
-                <span class="portfolio-promo-tag">1,000+ scenarios</span>
-              </div>
-              <p>Compare steady dollar vaults, staked SOL, JLP fee harvesting, or your own custom mix across bull markets, sideways chop, and crash tests.</p>
-            </div>
+          <section class="portfolio-promo-banner" aria-label="Portfolio Simulator">
             <button type="button" class="btn-pill-dark portfolio-promo-cta" data-jump-view="portfolio" id="scannerJumpPortfolioBtn">
               Open Portfolio Simulator <svg class="tg-ui-icon tg-ui-icon-forward" width="17" height="17" aria-hidden="true"><use href="/icons/controls.svg?v=2#forward"/></svg>
             </button>
@@ -561,14 +555,14 @@
                     <span class="ptools-chip" id="toolsSummaryApprovalsBadge">Approvals</span>
                   </div>
                 </div>
-                <p class="ptools-sub">Reclaim SOL locked in empty token accounts, earn principal-safe yield on Solana, and remove old wallet permissions.</p>
+                <p class="ptools-sub">Reclaim SOL, convert small balances or review permissions.</p>
               </div>
-              <button type="button" class="btn-outline-sm ptools-toggle-btn" id="togglePreservationToolsBtn" aria-expanded="true" aria-controls="preservationToolsGrid">
-                Hide Tools
+              <button type="button" class="btn-outline-sm ptools-toggle-btn" id="togglePreservationToolsBtn" aria-expanded="false" aria-controls="preservationToolsGrid">
+                Show tools
               </button>
             </div>
 
-            <div class="ptools-grid" id="preservationToolsGrid">
+            <div class="ptools-grid hidden" id="preservationToolsGrid">
               <!-- Card 1: Reclaim SOL Rent -->
               <article class="ptool-card" id="rentVacuumCard">
                 <div class="ptool-card-head">
@@ -1106,10 +1100,10 @@
 
                   <div class="ai-prompt-wrap">
                     <div class="ai-prompt-head">
-                      <span class="ai-field-label">Your prompt</span>
+                      <button type="button" class="text-action" id="previewAiPromptBtn" aria-expanded="false" aria-controls="aiPromptPreview">Review prompt</button>
                       <button type="button" class="text-action" id="copyAiPromptBtn">Copy prompt</button>
                     </div>
-                    <pre class="ai-prompt-box mono" id="aiPromptPreview"></pre>
+                    <pre class="ai-prompt-box mono hidden" id="aiPromptPreview" tabindex="0" aria-label="Prompt for your assistant"></pre>
                   </div>
 
                   <p class="ai-review-note"><svg class="tg-ui-icon tg-ui-icon-shield-check" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#shield-check"/></svg>Check the address, amount and fees in your wallet before signing.</p>
@@ -1292,8 +1286,8 @@
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=46"></script>
+    <script type="module" src="/app.js?v=47"></script>
     <script type="module" src="/icon-motion.js?v=1"></script>
-    <script type="module" src="/portfolio-monte-carlo-ui.js?v=7"></script>
+    <script type="module" src="/portfolio-monte-carlo-ui.js?v=8"></script>
   </body>
 </html>

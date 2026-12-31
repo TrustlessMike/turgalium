@@ -150,6 +150,63 @@ function stats(items) {
   return row;
 }
 
+// Both returns describe the same strategy over the same period. This is the
+// historical model, independent of the configurable live-rate comparison.
+export function renderSolSummary(bt) {
+  const score = bt.solYieldScorecard;
+  const primary = bt.allStrategies.find(row => row.id === score.strategyId);
+  const solReturn = primary.fullHistory.totalReturnPct;
+  const usdReturn = primary.usdMetrics?.usdTotalReturnPct;
+  const drawdown = primary.usdMetrics?.usdMaxDrawdownPct;
+  const summary = node('section', 'yield-summary analysis-summary');
+  const title = node('div', 'yield-summary-title');
+  const asset = node('img');
+  asset.src = '/art/sol-tile.webp';
+  asset.alt = '';
+  asset.width = asset.height = 54;
+  const heading = node('div');
+  const month = day => new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', {
+    month: 'short', year: 'numeric', timeZone: 'UTC',
+  });
+  const period = node('p', '', `Backtest · ${month(bt.startDate)} – ${month(bt.endDate)}`);
+  period.title = `${shortDate(bt.startDate)} – ${shortDate(bt.endDate)}`;
+  heading.append(node('h2', '', 'Guarded jupSOL'), period);
+  title.append(asset, heading);
+  const metrics = node('dl', 'yield-returns');
+  for (const [label, value] of [['SOL return', solReturn], ['USD return', usdReturn]]) {
+    const pair = node('div');
+    const tone = value > 0 ? 'is-positive' : value < 0 ? 'is-negative' : '';
+    pair.append(node('dt', '', label), node('dd', tone, Number.isFinite(value) ? pct(value) : 'Unavailable'));
+    metrics.append(pair);
+  }
+  summary.append(title, metrics);
+  if (solReturn > 0 && usdReturn < 0) {
+    summary.append(node('p', 'yield-takeaway', 'The strategy gained SOL but lost dollar value.'));
+  } else if (solReturn < 0 && usdReturn > 0) {
+    summary.append(node('p', 'yield-takeaway', 'The strategy lost SOL but gained dollar value.'));
+  }
+  const risk = node('div', 'yield-risk');
+  const loss = Number.isFinite(drawdown)
+    ? `Dollar value fell as much as ${drop(Math.abs(drawdown))} from its peak.`
+    : 'The largest drop in dollar value is unavailable.';
+  risk.append(node('strong', '', 'Risk'), node('p', '',
+    `${loss} The model uses up to 7.5× leverage and excludes liquidations.`));
+  if (score.gatesPassedCount < score.gatesTotalCount) {
+    risk.append(node('p', '', 'Some historical checks failed.'));
+  }
+  summary.append(risk);
+  if (bt.dataQuality.kaminoBorrowEstimatedDays || bt.degradedSources.length) {
+    const notes = node('details', 'yield-notes');
+    notes.append(node('summary', '', 'Data limitations'));
+    if (bt.dataQuality.kaminoBorrowEstimatedDays) {
+      notes.append(node('p', '', 'The model used estimates for some borrowing rates.'));
+    }
+    for (const notice of bt.degradedSources) notes.append(node('p', '', notice));
+    summary.append(notes);
+  }
+  return summary;
+}
+
 function solView(bt) {
   const sy = bt.solYieldScorecard;
   const primary = bt.allStrategies.find((r) => r.id === sy.strategyId);

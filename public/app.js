@@ -72,6 +72,7 @@ let activeChainFilter = 'all';
 let activeView = 'scanner';
 let executionMode = 'direct'; // 'direct' | 'gasless'
 let uiMode = 'lite'; // 'lite' | 'pro'
+const toolsVisible = { lite: false, pro: true };
 let outputAsset = 'USDC';
 let heroScene = null;
 let contractData = null;
@@ -635,8 +636,19 @@ function isProMode() {
   return uiMode === 'pro';
 }
 
+function syncWalletTools() {
+  const button = document.getElementById('togglePreservationToolsBtn');
+  const grid = document.getElementById('preservationToolsGrid');
+  if (!button || !grid) return;
+  const open = toolsVisible[uiMode];
+  grid.classList.toggle('hidden', !open);
+  button.setAttribute('aria-expanded', String(open));
+  button.textContent = open ? 'Hide tools' : 'Show tools';
+}
+
 function syncUiModeButtons() {
   document.documentElement.dataset.uiMode = uiMode;
+  syncWalletTools();
   document.querySelectorAll('.ui-mode-btn[data-ui-mode]').forEach((btn) => {
     const isActive = btn.dataset.uiMode === uiMode;
     btn.classList.toggle('active', isActive);
@@ -792,7 +804,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=23')
+  preservationToolsPromise = import('./preservation-tools.js?v=24')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -1420,7 +1432,7 @@ function renderEmptyScanState() {
   const fromSumEl = document.getElementById('sweepFromSummary');
   if (fromSumEl) fromSumEl.textContent = '0 assets (0 chains)';
   const liteCostEl = document.getElementById('summaryLiteCostText');
-  if (liteCostEl) liteCostEl.textContent = '$0.00';
+  if (liteCostEl) liteCostEl.textContent = 'After scan';
   const gasEl = document.getElementById('summaryGasText');
   if (gasEl) gasEl.textContent = '$0.00 · 1 click / chain';
   const feeEl = document.getElementById('summaryFeeText');
@@ -7516,6 +7528,10 @@ function wireEvents() {
   document.querySelectorAll('.ui-mode-btn[data-ui-mode]').forEach((btn) => {
     btn.addEventListener('click', () => setUiMode(btn.dataset.uiMode));
   });
+  document.getElementById('togglePreservationToolsBtn')?.addEventListener('click', () => {
+    toolsVisible[uiMode] = !toolsVisible[uiMode];
+    syncWalletTools();
+  });
 
   document.getElementById('bgAgentDock')?.addEventListener('click', () => openApp('scanner'));
 
@@ -9852,10 +9868,12 @@ function renderZeroKeyAiPrompt() {
 
   const gptBtn = document.getElementById('openChatGptBtn');
   if (gptBtn) {
+    gptBtn.classList.toggle('hidden', zeroKeyAiAgent !== 'ChatGPT');
     gptBtn.href = `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`;
   }
   const claudeBtn = document.getElementById('openClaudeBtn');
   if (claudeBtn) {
+    claudeBtn.classList.toggle('hidden', zeroKeyAiAgent !== 'Claude');
     claudeBtn.href = `https://claude.ai/new?q=${encodeURIComponent(prompt)}`;
   }
 }
@@ -9913,6 +9931,11 @@ function initZeroKeyAiLaunchpad() {
   document.getElementById('aiWalletInput')?.addEventListener('input', renderZeroKeyAiPrompt);
   document.getElementById('aiSolDestInput')?.addEventListener('input', renderZeroKeyAiPrompt);
 
+  document.getElementById('previewAiPromptBtn')?.addEventListener('click', (event) => {
+    const closed = document.getElementById('aiPromptPreview').classList.toggle('hidden');
+    event.currentTarget.setAttribute('aria-expanded', String(!closed));
+    event.currentTarget.textContent = closed ? 'Review prompt' : 'Hide prompt';
+  });
   document.getElementById('copyAiPromptBtn')?.addEventListener('click', async () => {
     const prompt = buildZeroKeyAgentPrompt();
     await navigator.clipboard?.writeText(prompt).catch(() => {});

@@ -11,6 +11,7 @@
  * createElementNS — zero innerHTML interpolation with API data.
  */
 import { createUiIcon } from './turgalium-svg.js?v=13';
+import { createAnalysisToggle } from './analysis-view.js?v=1';
 
 (() => {
 
@@ -701,9 +702,11 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
 
     titleBlock.append(h1, statusPill);
     headerActions.append(liveRatesToggle, copyLinkBtn, rateSourceBadge);
-    headerTop.append(titleBlock, headerActions);
+    const analysisToggle = createAnalysisToggle(root,
+      'pmcControls pmcStage pmcHistoryPanel pmcLeversSection pmcPortfoliosSection pmcMatrixSection pmcGoalsSection');
+    headerTop.append(titleBlock, headerActions, analysisToggle);
 
-    const presetsWrap = el('div', 'pmc-presets-wrap');
+    const presetsWrap = el('div', 'pmc-presets-wrap analysis-detail');
     const presetGrid = el('div', 'pmc-preset-grid');
     presetGrid.setAttribute('role', 'group');
     presetGrid.setAttribute('aria-label', 'Quick portfolio goal presets');
@@ -824,11 +827,26 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
 
     const heroHost = el('div');
     heroHost.id = 'pmcHeroHost';
+    const resultStatus = el('span', 'pmc-result-status analysis-summary');
+    resultStatus.setAttribute('role', 'status');
+    dom.resultStatus = resultStatus;
+    const art = el('tg-art', 'motion-art pmc-result-art analysis-summary');
+    art.dataset.art = 'portfolio';
+    art.setAttribute('aria-hidden', 'true');
+    const image = el('img');
+    image.alt = '';
+    image.width = image.height = 100;
+    image.src = '/art/portfolio.webp?v=2';
+    art.appendChild(image);
 
     const fanCard = buildFanChartShell();
     const histCard = buildHistogramShell();
 
-    stage.append(loadingCard, walletBenchmarkHost, heroHost, fanCard, histCard);
+    const pending = el('p', 'pmc-pending analysis-summary pmc-hidden', 'Updating your simulation…');
+    pending.setAttribute('role', 'status');
+    dom.pending = pending;
+    stage.append(pending, resultStatus);
+    stage.append(loadingCard, walletBenchmarkHost, heroHost, art, fanCard, histCard);
     workspace.append(controlsPanel, stage);
 
     const historyPanel = el('details', 'pmc-history');
@@ -956,6 +974,13 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     goalsSection.append(goalsHead, goalsGrid);
 
     const actionPlanBackdrop = buildActionPlanDrawerShell();
+
+    // Share the existing inputs, simulation and result. The summary only changes
+    // presentation, so a wallet handoff or a custom plan survives both views.
+    for (const section of [fanCard, histCard, walletBenchmarkHost, historyPanel, leversSection,
+      portfoliosSection, matrixSection, goalsSection, copyLinkBtn, liveRatesToggle, statusPill, loadingSub]) {
+      section.classList.add('analysis-detail');
+    }
 
     studio.append(
       header,
@@ -1144,11 +1169,12 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
 
   function buildControlsPanel() {
     const panel = el('aside', 'pmc-controls-panel');
+    panel.id = 'pmcControls';
     panel.setAttribute('aria-label', 'Simulation controls');
 
     const head = el('div', 'pmc-controls-head');
-    head.appendChild(el('h2', 'pmc-panel-title', 'Your Plan'));
-    const resetBtn = el('button', 'pmc-reset-link', 'Reset Defaults');
+    head.appendChild(el('h2', 'pmc-panel-title', 'Your plan'));
+    const resetBtn = el('button', 'pmc-reset-link', 'Reset');
     resetBtn.type = 'button';
     resetBtn.addEventListener('click', () => {
       state.customWeights = { ...DEFAULT_STATE.customWeights };
@@ -1170,7 +1196,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     // Starting Portfolio
     const principalCtrl = buildNumberSliderControl({
       idPrefix: 'pmcPrincipal',
-      label: 'Starting Portfolio',
+      label: 'Starting balance',
       prefix: '$',
       min: 1000,
       max: 500000,
@@ -1190,7 +1216,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     // Monthly Addition / DCA
     const monthlyCtrl = buildNumberSliderControl({
       idPrefix: 'pmcMonthly',
-      label: 'Monthly Addition',
+      label: 'Add each month',
       prefix: '$',
       min: 0,
       max: MAX_MONTHLY_ADDITION,
@@ -1208,31 +1234,39 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     panel.appendChild(monthlyCtrl.group);
 
     // Time Horizon Segmented Control
-    const horizonGroup = el('div', 'pmc-control-group');
+    const horizonGroup = el('div', 'pmc-control-group analysis-detail');
     horizonGroup.appendChild(el('span', 'pmc-label', 'Time Horizon'));
     const horizonSeg = el('div', 'pmc-segmented');
     horizonSeg.setAttribute('role', 'group');
     horizonSeg.setAttribute('aria-label', 'Time horizon');
     const horizonButtons = {};
+    const period = el('label', 'pmc-control-row analysis-summary');
+    const horizonSelect = el('select', 'pmc-period');
+    horizonSelect.id = 'pmcPeriod';
+    period.append(el('span', 'pmc-label', 'Time period'), horizonSelect);
+    function changeHorizon(days) {
+      state.horizonDays = days;
+      state.activePresetId = null;
+      state.seed = null;
+      clearOptimizationResult();
+      syncControlsToDom();
+      scheduleSimulation(80);
+    }
+    horizonSelect.addEventListener('change', () => changeHorizon(Number(horizonSelect.value)));
+    dom.horizonSelect = horizonSelect;
     HORIZONS.forEach((h) => {
+      horizonSelect.add(new Option(h.full.toLowerCase(), String(h.days)));
       const btn = el('button', 'pmc-seg-btn', h.label);
       btn.type = 'button';
       btn.dataset.horizon = String(h.days);
       btn.title = h.full;
-      btn.addEventListener('click', () => {
-        state.horizonDays = h.days;
-        state.activePresetId = null;
-        state.seed = null;
-        clearOptimizationResult();
-        syncControlsToDom();
-        scheduleSimulation(80);
-      });
+      btn.addEventListener('click', () => changeHorizon(h.days));
       horizonButtons[h.days] = btn;
       horizonSeg.appendChild(btn);
     });
     const horizonHint = el('div', 'pmc-control-hint');
     horizonGroup.append(horizonSeg, horizonHint);
-    panel.appendChild(horizonGroup);
+    panel.append(period, horizonGroup);
 
     // Target Return Goal
     const targetCtrl = buildNumberSliderControl({
@@ -1276,7 +1310,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     });
     panel.appendChild(drawdownCtrl.group);
 
-    panel.appendChild(el('div', 'pmc-divider'));
+    panel.appendChild(el('div', 'pmc-divider analysis-detail'));
 
     // Market Environment Selector
     const regimeGroup = el('div', 'pmc-control-group');
@@ -1310,7 +1344,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     regimeGroup.appendChild(regimeGrid);
     panel.appendChild(regimeGroup);
 
-    panel.appendChild(el('div', 'pmc-divider'));
+    panel.appendChild(el('div', 'pmc-divider analysis-detail'));
 
     // Simulation Depth Toggle
     const depthGroup = el('div', 'pmc-control-group');
@@ -1347,6 +1381,11 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
       runSimulation();
     });
     panel.appendChild(rerunBtn);
+
+    for (const control of [principalCtrl.hint, monthlyCtrl.hint, targetCtrl.group,
+      drawdownCtrl.group, regimeGroup, depthGroup, rerunBtn]) {
+      control.classList.add('analysis-detail');
+    }
 
     panel.addEventListener('scroll', syncControlsScrollCue, { passive: true });
 
@@ -1644,6 +1683,13 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     dom.monthlyCtrl.setValue(state.monthlyContributionUsd);
     dom.targetCtrl.setValue(state.targetReturnPct);
     dom.drawdownCtrl.setValue(state.maxDrawdownTolerancePct);
+    // Shared scenarios can specify an exact duration between the preset dates.
+    const period = dom.horizonSelect;
+    if (period.options.length > HORIZONS.length) period.remove(HORIZONS.length);
+    if (!dom.horizonButtons[state.horizonDays]) {
+      period.add(new Option(`${state.horizonDays} days`, String(state.horizonDays)));
+    }
+    period.value = String(state.horizonDays);
 
     for (const [days, btn] of Object.entries(dom.horizonButtons)) {
       const active = Number(days) === state.horizonDays;
@@ -1855,6 +1901,9 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
   function syncStatusUI() {
     if (!dom.statusPill) return;
 
+    dom.pending.classList.toggle('pmc-hidden', !state.isLoading || !state.hasLoadedOnce);
+    dom.stage.classList.toggle('pmc-stale', state.isLoading || Boolean(state.errorMessage));
+    dom.stage.setAttribute('aria-busy', String(state.isLoading));
     dom.statusPill.classList.toggle('is-loading', state.isLoading);
     dom.statusPill.classList.toggle('is-error', Boolean(state.errorMessage && !state.isLoading));
 
@@ -1885,7 +1934,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
         ? 'Optimizing your custom mix...'
         : `Simulating ${state.paths.toLocaleString()} paths...`;
       if (dom.loadingTitle) {
-        dom.loadingTitle.textContent = `Simulating ${state.paths.toLocaleString()} Solana market paths`;
+        dom.loadingTitle.textContent = 'Simulating your plan…';
       }
     } else if (state.errorMessage) {
       dom.statusText.textContent = 'Simulation unavailable';
@@ -2479,6 +2528,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     const basis = noHits ? 'No paths met both targets' : joint ? 'Selected by the optimizer' : 'Highest profile score';
     badgeRow.appendChild(el('span', `pmc-pill pmc-pill-${noHits ? 'amber' : 'emerald'}`, basis));
     const regimes = el('div', 'pmc-badge-row');
+    badgeRow.classList.add('analysis-detail');
     if (!noHits && rec.bestRegime) {
       regimes.appendChild(el('span', 'pmc-pill pmc-pill-teal', `Strongest in ${rec.bestRegime}`));
     }
@@ -2495,28 +2545,38 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
         `Simulated against a balance goal of ${fmtUsd(inputs.targetValueUsd)}.`
     );
 
-    heading.append(badgeRow, name);
-    if (noHits) heading.append(headline);
+    const mix = el('span', 'pmc-mix-label analysis-summary', 'Simulated mix');
+    heading.append(badgeRow, mix, name);
+    if (noHits) {
+      headline.classList.add('analysis-detail');
+      heading.append(headline, el('p', 'pmc-hero-headline analysis-summary',
+        'No simulation reached the goal while staying within the loss limit.'));
+    }
     top.appendChild(heading);
 
     // Gauge + 4 Plain-English Key Metrics
     const metricsWrap = el('div', 'pmc-hero-metrics-wrap');
-    metricsWrap.appendChild(buildOddsGauge(odds, joint));
+    const gauge = buildOddsGauge(odds, joint);
+    gauge.classList.add('analysis-detail');
+    metricsWrap.appendChild(gauge);
 
     const kpiGrid = el('div', 'pmc-kpi-grid');
 
     // KPI 1: Typical Outcome
     const typicalProfit = safeNum(rec.medianProfitUsd, safeNum(m.medianProfitUsd, 0));
     const typicalReturn = safeNum(m.medianReturnPct, 0);
-    kpiGrid.appendChild(
-      buildKpiBlock(
-        'Typical Outcome',
-        fmtUsd(rec.medianEndUsd ?? m.medianEndUsd),
-        `${fmtSignedUsd(typicalProfit)} · ${fmtSignedPct(typicalReturn)} on deposits`,
-        typicalProfit >= 0 ? 'is-positive' : 'is-negative',
-        'pmcHeroTypicalEnd'
-      )
+    const typical = buildKpiBlock(
+      'Typical ending balance',
+      fmtUsd(rec.medianEndUsd ?? m.medianEndUsd),
+      `${fmtSignedUsd(typicalProfit)} · ${fmtSignedPct(typicalReturn)} on deposits`,
+      typicalProfit >= 0 ? 'is-positive' : 'is-negative',
+      'pmcHeroTypicalEnd'
     );
+    typical.querySelector('.pmc-kpi-sub').classList.add('analysis-detail');
+    const deposits = el('span', 'pmc-kpi-sub analysis-summary', `Total deposits · ${fmtUsd(inputs.totalContributedUsd)}`);
+    typical.append(deposits);
+    dom.resultStatus.textContent = `Typical ending balance ${fmtUsd(rec.medianEndUsd ?? m.medianEndUsd)}. ${deposits.textContent}.`;
+    kpiGrid.appendChild(typical);
 
     // KPI 2: 10th percentile
     kpiGrid.appendChild(
@@ -2553,6 +2613,9 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
       )
     );
 
+    for (const metric of kpiGrid.children) {
+      if (metric !== typical) metric.classList.add('analysis-detail');
+    }
     metricsWrap.appendChild(kpiGrid);
 
     // Keep risk visible. Put the reasoning alongside the underlying metrics.
@@ -2579,28 +2642,32 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     whyBlock.appendChild(whyList);
 
     const watchBox = el('div', 'pmc-watchout-box');
-    watchBox.append(
-      el('div', 'pmc-watchout-title', 'Watch out'),
-      el(
-        'p',
-        'pmc-watchout-body',
-        rec.mainRisk ||
-          recPortfolio?.plainEnglish?.watchOut ||
-          'Short-term Solana price swings can still cause temporary dips along the way.'
-      )
-    );
+    const risk = el('p', 'pmc-watchout-body', rec.mainRisk || recPortfolio?.plainEnglish?.watchOut ||
+      'Short-term Solana price swings can still cause temporary dips along the way.');
+    watchBox.append(el('div', 'pmc-watchout-title', 'Risk'), risk);
+    const toughest = recPortfolio?.scenarioBreakdown?.find(row => row.regimeLabel === rec.toughestRegime);
+    let simpleRisk;
+    if (rec.portfolioId === 'safe_vaults') {
+      simpleRisk = 'If yields fall, reaching your goal could take longer or require larger deposits.';
+    } else if (toughest?.regimeId === 'stress' && Number.isFinite(toughest.p95MaxDrawdownPct)) {
+      simpleRisk = `In a simulated flash crash, this mix could fall ${toughest.p95MaxDrawdownPct}% or more from its peak.`;
+    }
+    if (simpleRisk) {
+      risk.classList.add('analysis-detail');
+      watchBox.appendChild(el('p', 'pmc-watchout-body analysis-summary', simpleRisk));
+    }
 
     // Hero Action Footer (1-Click Action Plan + Secondary Auto-Optimize CTA)
     const heroActions = el('div', 'pmc-hero-actions');
     const heroPlanBtn = el('button', 'pmc-action-plan-btn');
     heroPlanBtn.type = 'button';
     heroPlanBtn.id = 'pmcHeroActionPlanBtn';
-    heroPlanBtn.append(createUiIcon('plan', 16), el('span', null, 'View dollar plan'));
+    heroPlanBtn.append(createUiIcon('plan', 16), el('span', null, 'View plan'));
     heroPlanBtn.addEventListener('click', () => {
       openActionPlan(recPortfolio, { triggerEl: heroPlanBtn });
     });
 
-    const heroOptBtn = el('button', 'pmc-hero-optimize-btn');
+    const heroOptBtn = el('button', 'pmc-hero-optimize-btn analysis-detail');
     heroOptBtn.type = 'button';
     heroOptBtn.id = 'pmcHeroOptimizeBtn';
     heroOptBtn.disabled = state.isLoading;
@@ -2612,7 +2679,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     heroActions.append(heroPlanBtn, heroOptBtn);
 
     // Optional Expandable "Show Math Details" Drawer
-    const details = el('details', 'pmc-math-details');
+    const details = el('details', 'pmc-math-details analysis-detail');
     details.open = Boolean(state.mathDetailsOpen);
     details.addEventListener('toggle', () => {
       state.mathDetailsOpen = Boolean(details.open);
@@ -3809,7 +3876,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     headBadges.id = 'pmcActionPlanBadges';
     const title = el('h2', 'pmc-drawer-title', 'Dollar Action Plan');
     title.id = 'pmcActionPlanTitle';
-    const sub = el('p', 'pmc-drawer-sub', '');
+    const sub = el('p', 'pmc-drawer-sub analysis-detail', '');
     sub.id = 'pmcActionPlanSub';
     headCopy.append(headBadges, title, sub);
 
@@ -4021,14 +4088,14 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     const steps = buildExecutionSteps(portfolio, principalUsd, monthlyUsd, startingSlices);
 
     clearNode(dom.actionPlanBadges);
-    dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Dollar Action Plan'));
+    dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-teal analysis-detail', 'Dollar Action Plan'));
     if (portfolio.riskLevel) {
       dom.actionPlanBadges.appendChild(
         el('span', `pmc-pill ${riskPillClass(portfolio.riskLevel)}`, formatRiskLabel(portfolio.riskLevel))
       );
     }
     if (portfolio.isRecommended && state.data?.bestRecommendation?.cleanWinHits !== 0) {
-      dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-emerald', 'Top Pick'));
+      dom.actionPlanBadges.appendChild(el('span', 'pmc-pill pmc-pill-emerald analysis-detail', 'Top Pick'));
     }
 
     dom.actionPlanTitle.textContent = portfolio.name || 'Portfolio Action Plan';
@@ -4041,7 +4108,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
 
     // Stacked palette bar
     const allocSection = el('div', 'pmc-drawer-section');
-    allocSection.appendChild(el('h3', 'pmc-drawer-section-title', 'Exact Dollar Split by Sleeve'));
+    allocSection.appendChild(el('h3', 'pmc-drawer-section-title', 'How your money is split'));
     const bar = el('div', 'pmc-alloc-bar is-large');
     startingSlices.forEach((s) => {
       const seg = el('div', 'pmc-alloc-seg');
@@ -4058,7 +4125,9 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
       const nameLine = el('div', 'pmc-drawer-slice-name');
       const dot = el('span', 'pmc-alloc-dot');
       dot.style.backgroundColor = s.color;
-      nameLine.append(dot, el('span', null, `${s.label} (${s.weightPct}%)`));
+      const label = el('span', null, s.label);
+      label.appendChild(el('span', 'analysis-detail', ` (${s.weightPct}%)`));
+      nameLine.append(dot, label);
       left.appendChild(nameLine);
       if (s.actionNote) {
         left.appendChild(el('div', 'pmc-drawer-slice-note', s.actionNote));
@@ -4075,7 +4144,7 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
       list.appendChild(row);
     });
 
-    const totalRow = el('div', 'pmc-drawer-total-row');
+    const totalRow = el('div', 'pmc-drawer-total-row analysis-detail');
     totalRow.append(
       el('span', 'pmc-drawer-total-k', 'Total Starting Capital'),
       el(
@@ -4087,8 +4156,10 @@ import { createUiIcon } from './turgalium-svg.js?v=13';
     allocSection.append(list, totalRow);
 
     // 3 Plain-English Execution Steps
-    const stepsSection = el('div', 'pmc-drawer-section');
-    stepsSection.appendChild(el('h3', 'pmc-drawer-section-title', '3-Step Plain-English Checklist'));
+    const stepsSection = el('details', 'pmc-plan-steps');
+    stepsSection.open = document.documentElement.dataset.uiMode === 'pro' ||
+      Boolean(dom.actionPlanBody.closest('.analysis-open'));
+    stepsSection.appendChild(el('summary', 'pmc-drawer-section-title', 'Plan checklist'));
     const stepsList = el('ol', 'pmc-drawer-steps');
     steps.forEach((st, idx) => {
       const li = el('li', 'pmc-drawer-step');

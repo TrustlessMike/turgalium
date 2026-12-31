@@ -1,0 +1,262 @@
+/* The summary is the starting point in Lite. The full view shares the same
+   model, inputs and wallet controls. Pro always exposes the analysis. */
+html[data-ui-mode="lite"] .analysis-view:not(.analysis-open) .analysis-detail,
+html[data-ui-mode="pro"] .analysis-summary,
+.analysis-open .analysis-summary {
+  display: none !important;
+}
+.analysis-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 100px;
+  font: 650 14px/1.2 var(--font-sans);
+  color: var(--ink-0);
+  min-height: 42px;
+  padding: 10px 15px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.analysis-toggle .tg-ui-icon { color: #c5c7ff; --facet: #74f4e5; }
+.analysis-toggle:is(:hover, :focus-visible) { border-color: var(--accent-teal); }
+.analysis-toggle[aria-expanded="true"] { color: var(--accent-teal); }
+.pmc-plan-steps summary { cursor: pointer; padding-block: 10px; }
+.pmc-plan-steps summary:focus-visible { outline: 2px solid var(--accent-teal); }
+.pmc-result-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.analysis-view .pmc-header-actions:has(.pmc-rate-source-badge:not(.pmc-hidden)) { flex-wrap: wrap; }
+.pmc-period {
+  appearance: auto;
+  border: 1px solid var(--pmc-border-strong);
+  color-scheme: dark;
+  font: 700 16px/1.3 var(--pmc-font-display);
+  padding: 7px;
+  color: var(--pmc-ink-0);
+  background: var(--pmc-well);
+  border-radius: var(--pmc-radius-sm);
+  min-height: 44px;
+  width: 130px;
+  max-width: 100%;
+  cursor: pointer;
+}
+.pmc-period:focus-visible, .analysis-toggle:focus-visible, .yield-notes summary:focus-visible {
+  outline: 2px solid var(--accent-teal);
+  outline-offset: 3px;
+}
+
+html[data-ui-mode="lite"] {
+  /* No empty totals or duplicate payout estimates before a scan. */
+  #view-scanner:has(.scan-prompt) :is(.sweep-from-well, .sweep-transfer-divider, .payout-amount-row, .payout-sub) {
+    display: none;
+  }
+  #view-scanner:has(.scan-prompt) .payout-hero { padding-block: 12px; }
+  #view-scanner:has(.scan-prompt) .sweep-card-top { margin: 0; }
+  #preservationToolsSection:has(#preservationToolsGrid.hidden) :is(.ptools-summary-chips, .ptools-sub),
+  #view-ai .ai-endpoints-card .card-head { display: none; }
+
+  .analysis-view:not(.analysis-open) {
+    margin-inline: auto;
+    max-width: 1030px;
+    padding-top: clamp(6px, 4vw, 48px);
+  }
+  .analysis-view:not(.analysis-open) .pmc-header {
+    border: 0;
+    padding: 0;
+    margin-bottom: 22px;
+  }
+  .analysis-view:not(.analysis-open) .pmc-header-actions:has(.pmc-rate-source-badge.pmc-hidden) {
+    display: none;
+  }
+  .analysis-view:not(.analysis-open) .pmc-title-block { flex: 1 1 auto; }
+  .analysis-view:not(.analysis-open) .pmc-workspace {
+    grid-template-columns: minmax(305px, .85fr) minmax(0, 1.25fr);
+    align-items: stretch;
+    gap: 18px;
+  }
+  .analysis-view:not(.analysis-open) .pmc-controls-panel {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    justify-content: space-between;
+    gap: 24px;
+    padding: clamp(22px, 2.35vw, 32px);
+  }
+  .analysis-view:not(.analysis-open) .pmc-controls-panel::after { display: none; }
+  .analysis-view:not(.analysis-open) .pmc-input-box {
+    min-height: 44px;
+    width: 130px;
+    background: var(--pmc-well);
+  }
+  .analysis-view:not(.analysis-open) .pmc-stage { position: relative; }
+  .analysis-view:not(.analysis-open) #pmcHeroHost { flex: 1; }
+  .analysis-view:not(.analysis-open) .pmc-hero-card {
+    height: 100%;
+    gap: 17px;
+    padding: clamp(22px, 2.35vw, 32px);
+    border: 1px solid #434877;
+    background:
+      radial-gradient(ellipse at top right, #224f6880, transparent 54%),
+      linear-gradient(135deg, #191d41, #111530 70%);
+  }
+  .pmc-result-art {
+    position: absolute;
+    pointer-events: none;
+    top: 16px;
+    right: 16px;
+    width: clamp(76px, 10vw, 116px);
+    filter: drop-shadow(0 7px 17px #2fffe12b);
+  }
+  .analysis-view:not(.analysis-open) .pmc-hero-metrics-wrap {
+    display: block;
+    order: -1;
+    border: 0;
+    padding: 0 25% 0 0;
+  }
+  .analysis-view:not(.analysis-open) .pmc-kpi-grid { display: block; }
+  .analysis-view:not(.analysis-open) .pmc-kpi-label {
+    font: 600 16px/1.4 var(--font-sans);
+    color: var(--ink-1);
+  }
+  .analysis-view:not(.analysis-open) .pmc-kpi-value {
+    font-size: clamp(36px, 4.2vw, 58px);
+    color: #f7f9ff;
+    letter-spacing: -.055em;
+    margin-block: 2px;
+    line-height: 1.15;
+  }
+  .analysis-view:not(.analysis-open) .pmc-kpi-sub { color: var(--ink-2); font-size: 15px; }
+  .analysis-view:not(.analysis-open) .pmc-hero-heading {
+    flex-flow: row wrap;
+    align-items: baseline;
+    gap: 5px 10px;
+  }
+  .analysis-view:not(.analysis-open) .pmc-badge-row { width: 100%; }
+  .pmc-mix-label { color: var(--ink-2); font-size: 15px; }
+  .analysis-view:not(.analysis-open) .pmc-hero-name { font-size: 17px; letter-spacing: -.02em; }
+  .analysis-view:not(.analysis-open) .pmc-hero-actions { margin-top: auto; }
+  .analysis-view:not(.analysis-open) .pmc-watchout-body { text-wrap: pretty; }
+  .analysis-view:not(.analysis-open) .pmc-action-plan-btn { width: 100%; }
+  .analysis-view:not(.analysis-open) .pmc-drawer-slice-left { flex: 1 1 125px; }
+  .analysis-view:not(.analysis-open) .pmc-drawer-slice-amounts { align-items: flex-end; }
+  .analysis-view:not(.analysis-open) .pmc-drawer-slice-name { text-wrap: balance; }
+  .analysis-view:not(.analysis-open) .pmc-drawer-slice-note { text-wrap: pretty; }
+  .analysis-view:not(.analysis-open) .pmc-stage.pmc-stale :is(#pmcHeroHost, .pmc-result-art),
+  .analysis-view:not(.analysis-open) #pmcHeroHost:empty + .pmc-result-art { visibility: hidden; }
+  .pmc-pending {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    color: var(--ink-1);
+  }
+}
+
+/* SOL and USD outcomes always appear side by side, even on small screens. */
+.yield-heading, .yield-summary-title { display: flex; align-items: center; gap: 14px; }
+.yield-heading { justify-content: space-between; }
+.yield-heading h1, .yield-summary-title h2 {
+  margin: 0;
+  color: var(--ink-0);
+  font: 800 30px/1.18 var(--font-display);
+  letter-spacing: -.035em;
+}
+.yield-summary-title h2 { font-size: 22px; }
+.yield-summary-title img { flex: none; object-fit: contain; }
+.yield-summary-title p, .yield-notes {
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 4px 0 0;
+}
+html[data-ui-mode="lite"] #solYieldStandaloneHost:not(.analysis-open) { max-width: 740px; }
+.yield-summary {
+  padding: clamp(20px, 3vw, 36px);
+  background: radial-gradient(ellipse at top right, #32327180, transparent 63%), var(--bg-surface);
+  border: 1px solid #373d65;
+  border-radius: 22px;
+  color: var(--ink-0);
+  display: grid;
+  gap: 20px;
+}
+.yield-returns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 20px 0;
+  border-block: 1px solid var(--border);
+  text-align: center;
+}
+.yield-returns > div + div { border-left: 1px solid var(--border); }
+.yield-returns dt { font-size: 15px; color: var(--ink-1); }
+.yield-returns dd { margin: 5px 0 0; font: 750 16px/1.2 var(--font-display); }
+.yield-returns dd:is(.is-positive, .is-negative) {
+  font-size: clamp(26px, 6.7vw, 48px);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.045em;
+}
+.yield-returns .is-positive { color: var(--allow); }
+.yield-returns .is-negative { color: var(--block); }
+.yield-takeaway { font-size: 17px; line-height: 1.5; margin: 0; }
+.yield-risk {
+  padding: 14px 16px;
+  border: 1px solid var(--hold-border);
+  background: var(--hold-bg);
+  color: var(--hold);
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.yield-risk p, .yield-notes p { margin: 4px 0 0; }
+.yield-notes summary { cursor: pointer; color: var(--accent-teal); font-weight: 650; }
+.yield-notes p { overflow-wrap: anywhere; }
+
+@media (max-width: 800px) {
+  html[data-ui-mode="lite"] {
+    .analysis-view:not(.analysis-open) { padding-top: 0; }
+    .analysis-view:not(.analysis-open) .pmc-workspace { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .analysis-view:not(.analysis-open) .pmc-controls-panel { padding: 16px; gap: 12px; }
+    .analysis-view:not(.analysis-open) .pmc-header { margin-bottom: 14px; }
+    .analysis-view:not(.analysis-open) .pmc-control-group .pmc-slider { display: none; }
+    .analysis-view:not(.analysis-open) .pmc-hero-card { padding: 20px; gap: 14px; }
+    .analysis-view:not(.analysis-open) .pmc-stage { min-width: 0; }
+    .pmc-result-art { width: 78px; right: 14px; top: 21px; }
+    .pmc-h1, .yield-heading h1 { font-size: clamp(18px, 5.5vw, 25px); margin: 0; }
+    .pmc-header-top { gap: 12px 6px; }
+    .analysis-toggle { font-size: 14px; padding: 9px 11px; gap: 6px; }
+    .analysis-open .pmc-title-block { flex: 1 1 auto; }
+    .analysis-open .pmc-header-actions { order: 1; width: 100%; justify-content: start; }
+    .analysis-view:not(.analysis-open) .pmc-hero-actions { flex-direction: row; }
+  }
+}
+@media (max-width: 720px) {
+  html[data-ui-mode="lite"] .analysis-view:not(.analysis-open) .pmc-drawer-panel {
+    height: auto;
+    max-height: 92dvh;
+  }
+}
+@media (max-width: 480px) {
+  .yield-summary { gap: 15px; padding: 16px; }
+  .yield-summary-title { gap: 10px; }
+  .yield-summary-title img { width: 42px; height: 42px; }
+  .yield-summary-title h2 { font-size: 19px; }
+  .yield-returns { padding-block: 14px; }
+  .yield-takeaway { font-size: 16px; }
+  .yield-risk { padding: 12px 14px; }
+  .analysis-view:not(.analysis-open) .sol-yield-sim-bridge button { width: 100%; }
+}
+@media (max-width: 360px) {
+  html[data-ui-mode="lite"] .analysis-toggle .tg-ui-icon { display: none; }
+  html[data-ui-mode="lite"] .pmc-result-art { width: 62px; }
+  html[data-ui-mode="lite"] .analysis-view:not(.analysis-open) .pmc-kpi-value { font-size: 31px; }
+  html[data-ui-mode="lite"] .analysis-view:not(.analysis-open) .pmc-hero-metrics-wrap { padding-right: 20%; }
+}

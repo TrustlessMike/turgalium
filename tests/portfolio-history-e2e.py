@@ -197,6 +197,8 @@ def exercise(page):
     page.route("**/*", route_request)
     page.goto(BASE + "/?view=portfolio&portfolio=custom&seed=19", wait_until="domcontentloaded")
     panel = page.locator("details#pmcHistoryPanel")
+    expect(panel).to_be_hidden()
+    page.get_by_role("button", name="Full analysis").click()
     chart = page.locator("#pmcChartPortfolioSelect")
     mix = panel.locator("select#pmcHistoryMix")
     slider = page.locator("#pmcMixSlider_stable_yield")
