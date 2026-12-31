@@ -1488,12 +1488,13 @@ def round_60(browser: Browser, base_url: str) -> Dict[str, Any]:
             }"""
         )
 
-        # 1. Jump from Scanner CTA (#scannerJumpPortfolioBtn)
+        # 1. With no scan, the persistent Portfolio tab is the only handoff.
         navigate_view(page, "scanner", mode="lite")
         before_req_1 = len(mc_requests)
         page.evaluate("window.__openPortfolioEventCount = 0")
-        page.locator("#scannerJumpPortfolioBtn").scroll_into_view_if_needed()
-        page.click("#scannerJumpPortfolioBtn")
+        if page.locator("#scannerJumpPortfolioBtn").is_visible():
+            failures.append("Empty scanner duplicates the Portfolio tab")
+        page.click("#appTabPortfolio")
         wait_portfolio_settled(page)
         page.wait_for_timeout(400)
         s1 = page.evaluate(
@@ -1550,7 +1551,7 @@ def round_60(browser: Browser, base_url: str) -> Dict[str, Any]:
     finally:
         ctx.close()
 
-    return make_result("R60", "CTA Jumps ([data-jump-view='portfolio']) from Scanner & SOL Yield", failures, metrics)
+    return make_result("R60", "Portfolio navigation from Scanner and SOL Yield", failures, metrics)
 
 
 def round_61(browser: Browser, base_url: str) -> Dict[str, Any]:
@@ -1572,13 +1573,17 @@ def round_61(browser: Browser, base_url: str) -> Dict[str, Any]:
             ("hero_portfolio", '.hero-cta-row [data-open-app="portfolio"]', "view-portfolio"),
             ("hero_scanner", '.hero-cta-row [data-open-app="scanner"]', "view-scanner"),
             ("hero_ai", '.hero-cta-row [data-open-app="ai"]', "view-ai"),
-            ("footer_portfolio", 'footer.site-footer [data-open-app="portfolio"]', "view-portfolio"),
-            ("footer_activity", 'footer.site-footer [data-open-app="activity"]', "view-activity"),
-            ("footer_sol_yield", 'footer.site-footer [data-open-app="sol-yield"]', "view-sol-yield"),
+            ("nav_activity", 'header.site-nav [data-open-app="activity"]', "view-activity"),
+            ("nav_scanner", 'header.site-nav [data-open-app="scanner"]', "view-scanner"),
+            ("footer_contract", 'footer.site-footer [data-open-app="contract"]', "view-contract"),
         ]
         for label, selector, expected_pane in targets:
             # Return to landing page cleanly
             navigate_view(page, "landing")
+            if label.startswith("nav_"):
+                assert page.locator("#siteMenuBtn").get_attribute("aria-expanded") == "false"
+                page.click("#siteMenuBtn")
+                assert page.locator("#siteLinks").is_visible()
             loc = page.locator(selector).first
             if loc.count() == 0:
                 failures.append(f"{label}: button {selector} missing on landing page")
@@ -1932,7 +1937,9 @@ def round_65(browser: Browser, base_url: str) -> Dict[str, Any]:
             if pill.count() == 0:
                 failures.append(f"Missing scanner family pill: {fam}")
                 continue
-            pill.click()
+            page.select_option("#sourceFamily", fam)
+            assert page.locator("#sourceFamily").input_value() == fam
+            assert page.locator("#scanSourceIcon").get_attribute("src") == pill.locator("img").get_attribute("src")
             page.wait_for_timeout(200)
             st = page.evaluate(
                 """(fam) => {
@@ -2092,19 +2099,19 @@ def round_67(browser: Browser, base_url: str) -> Dict[str, Any]:
         page.click("#togglePreservationToolsBtn")
         page.wait_for_timeout(200)
         t2 = tools_state()
-        metrics["walletToolsToggle"] = {"initial": t0, "collapsed": t1, "reexpanded": t2}
+        metrics["walletToolsToggle"] = {"initial": t0, "expanded": t1, "collapsed": t2}
 
-        if not t0["gridVisible"] or t0["ariaExpanded"] != "true":
+        if t0["gridVisible"] or t0["ariaExpanded"] != "false":
             failures.append(f"Wallet Tools initial state unexpected: {t0}")
-        if t1["gridVisible"] or t1["ariaExpanded"] != "false" or "show" not in t1["btnText"].lower():
-            failures.append(f"Wallet Tools collapse state broken: {t1}")
-        if not t2["gridVisible"] or t2["ariaExpanded"] != "true" or "hide" not in t2["btnText"].lower():
-            failures.append(f"Wallet Tools re-expand state broken: {t2}")
+        if not t1["gridVisible"] or t1["ariaExpanded"] != "true" or "hide" not in t1["btnText"].lower():
+            failures.append(f"Wallet Tools expand state broken: {t1}")
+        if t2 != t0 or "wallet tools" not in t2["btnText"].lower():
+            failures.append(f"Wallet Tools collapse state broken: {t2}")
 
         # 2. Empty-state clarity across Scanner, Activity, Agents, Contracts
         empty_checks: Dict[str, Any] = {}
         for view_name, selector, expected_pattern in (
-            ("scanner", "#assetListBody", r"connect.*wallet.*paste an address"),
+            ("scanner", ".scan-entry", r"scan a wallet[\s\S]+connect wallet[\s\S]+scan"),
             ("activity", "#liveExecLogBody", r"start a sweep"),
             ("agents", "#agentApprovalsHost", r"no (pending approvals|permission requests)"),
             ("contract", "#contractCodeHost", r"pragma solidity"),

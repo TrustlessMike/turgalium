@@ -1,6 +1,6 @@
 """Render from a local build with Playwright Chromium and ffmpeg.
-blender -b --factory-startup -P scripts/motion/render-tiles.py -- /tmp/camera 464 6 36
-python3 scripts/motion/export-film.py /tmp/camera /tmp/Turgalium.mp4 --port 4493
+blender -b --factory-startup -P scripts/motion/render-tiles.py -- /tmp/camera 512 16 36
+python3 scripts/motion/export-film.py /tmp/camera /tmp/Turgalium.mp4 --port 4493 --web
 """
 import argparse
 import base64
@@ -13,6 +13,7 @@ parser.add_argument('camera', type=Path)
 parser.add_argument('output', type=Path)
 parser.add_argument('--port', type=int, default=4493)
 parser.add_argument('--proof', action='store_true', help='Write storyboard frames only')
+parser.add_argument('--web', action='store_true', help='Encode the 1440 × 810 site video from the 1080p capture')
 args = parser.parse_args()
 assets = Path(__file__).resolve().parent
 args.output.parent.mkdir(exist_ok=True, parents=True)
@@ -36,10 +37,14 @@ with sync_playwright() as pw:
         for i,t in enumerate([.05,1.6,2.93,3.6,5.35,6.39,6.85,8.3,10.05,10.52,11.31,13.8]):
             (args.output.parent/f'shot{i:02}.jpg').write_bytes(frame(t))
     else:
+        # Downsample during encoding to avoid transcoding a compressed master.
+        scale = 'scale=1440:810:flags=lanczos:out_range=full:' if args.web else 'scale='
+        quality = (['-crf','23','-preset','slow','-g','60','-color_range','pc'] if args.web
+                   else ['-crf','16','-preset','fast'])
         command = [
             'ffmpeg','-y','-loglevel','error','-f','image2pipe','-framerate','30','-vcodec','mjpeg',
-            '-i','-','-vf','scale=out_color_matrix=bt709,format=yuv420p','-c:v','libx264',
-            '-threads','5','-crf','16','-preset','fast','-colorspace','bt709','-color_primaries',
+            '-i','-','-vf',scale+'out_color_matrix=bt709,format=yuv420p','-c:v','libx264',
+            '-threads','5',*quality,'-colorspace','bt709','-color_primaries',
             'bt709','-color_trc','bt709','-an','-movflags','+faststart',str(args.output),
         ]
         with subprocess.Popen(command, stdin=subprocess.PIPE) as enc:

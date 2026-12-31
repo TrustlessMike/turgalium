@@ -7,7 +7,7 @@ const sol = (v) => Number.isFinite(v) ? `${v.toFixed(2)} SOL` : '—';
 const shortDate = (day) => new Date(day + 'T00:00:00Z').toLocaleDateString('en-US', {
   month: 'short', year: 'numeric', day: 'numeric', timeZone: 'UTC',
 });
-const colors = ['var(--allow)', 'var(--accent-teal)', 'var(--ink-3)'];
+const colors = ['var(--accent-lime)', 'var(--ink-0)', 'var(--ink-3)'];
 
 function node(tag, cls, content) {
   const element = document.createElement(tag);
@@ -161,7 +161,7 @@ export function renderSolSummary(bt) {
   const summary = node('section', 'yield-summary analysis-summary');
   const title = node('div', 'yield-summary-title');
   const asset = node('img');
-  asset.src = '/art/sol-tile.webp';
+  asset.src = '/art/sol-tile.webp?v=3';
   asset.alt = '';
   asset.width = asset.height = 54;
   const heading = node('div');
@@ -181,13 +181,13 @@ export function renderSolSummary(bt) {
   }
   summary.append(title, metrics);
   if (solReturn > 0 && usdReturn < 0) {
-    summary.append(node('p', 'yield-takeaway', 'The strategy gained SOL but lost dollar value.'));
+    summary.append(node('p', 'yield-takeaway', 'The SOL balance grew. Its dollar value fell.'));
   } else if (solReturn < 0 && usdReturn > 0) {
-    summary.append(node('p', 'yield-takeaway', 'The strategy lost SOL but gained dollar value.'));
+    summary.append(node('p', 'yield-takeaway', 'The SOL balance fell. Its dollar value grew.'));
   }
   const risk = node('div', 'yield-risk');
   const loss = Number.isFinite(drawdown)
-    ? `Dollar value fell as much as ${drop(Math.abs(drawdown))} from its peak.`
+    ? `The largest drop was ${drop(Math.abs(drawdown))} from the peak in USD.`
     : 'The largest drop in dollar value is unavailable.';
   risk.append(node('strong', '', 'Risk'), node('p', '',
     `${loss} The model uses up to 7.5× leverage and excludes liquidations.`));

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#06081b" />
+    <meta name="theme-color" content="#0a0b0d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Turgalium" />
@@ -12,17 +12,17 @@
       content="Sweep tokens and DeFi deposits from 30+ networks into SOL or USDC on Solana with a 0% protocol fee. Compare routes and simulate portfolio outcomes."
     />
     <title>Turgalium — Sweep 30+ Networks to Solana</title>
-    <link rel="icon" type="image/svg+xml" href="/logos/turgalium.svg?v=6" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=3" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=3" />
+    <link rel="icon" type="image/svg+xml" href="/logos/turgalium.svg?v=7" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=4" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=4" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preload" href="/fonts/plus-jakarta-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/dm-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="/styles.css?v=40" />
+    <link rel="stylesheet" href="/styles.css?v=41" />
     <link rel="stylesheet" href="/icon-motion.css?v=1" />
-    <link rel="stylesheet" href="/preservation.css?v=12" data-turgalium-preservation-css="1" />
-    <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=9" />
-    <link rel="stylesheet" href="/summary.css?v=2" />
+    <link rel="stylesheet" href="/preservation.css?v=13" data-turgalium-preservation-css="1" />
+    <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=10" />
+    <link rel="stylesheet" href="/summary.css?v=3" />
   </head>
   <body>
     <a href="#top" class="skip-to-content">Skip to main content</a>
@@ -33,7 +33,7 @@
       <header class="site-nav">
         <div class="site-nav-inner">
           <a href="#top" class="brand-mark">
-            <img src="/logos/turgalium.svg?v=6" width="28" height="28" alt="" class="brand-logo-img" />
+            <img src="/logos/turgalium.svg?v=7" width="28" height="28" alt="" class="brand-logo-img" />
             <span>Turgalium</span>
           </a>
 
@@ -47,14 +47,13 @@
           </nav>
 
           <div class="site-nav-actions">
-            <button type="button" class="btn-outline-sm" id="siteConnectBtn"><svg class="tg-ui-icon tg-ui-icon-wallet" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#wallet"/></svg>Connect Wallet</button>
-            <button type="button" class="btn-pill-dark btn-sm" id="navLaunchBtn">Launch App <svg class="tg-ui-icon tg-ui-icon-launch" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg></button>
+            <button type="button" class="btn-pill-dark btn-sm" id="navLaunchBtn">Open app <svg class="tg-ui-icon tg-ui-icon-launch" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg></button>
             <button type="button" id="siteMenuBtn" aria-label="Menu" aria-expanded="false" aria-controls="siteLinks"><svg class="tg-ui-icon tg-ui-icon-menu" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#menu"/></svg><svg class="tg-ui-icon tg-ui-icon-x" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#x"/></svg></button>
           </div>
         </div>
       </header>
 
-      <main id="top" class="site-rail">
+      <main id="top" class="site-rail" tabindex="-1">
         <section class="hero-grid" aria-labelledby="heroTitle">
           <canvas class="hero-light" id="heroLight" aria-hidden="true"></canvas>
           <div class="hero-copy-col">
@@ -79,10 +78,10 @@
               <button type="submit" class="btn-pill-dark" id="heroScanBtn"><span>Scan<span> wallet</span></span><span class="scan-progress">Scanning…</span><svg class="tg-ui-icon tg-ui-icon-forward" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#forward"/></svg></button>
             </form>
             <div class="hero-connect">
-              <button type="button" id="heroConnectBtn"><svg class="tg-ui-icon tg-ui-icon-wallet" width="21" height="21" aria-hidden="true"><use href="/icons/controls.svg?v=2#wallet"/></svg><span>Connect Wallet</span></button>
+              <button type="button" id="heroConnectBtn"><svg class="tg-ui-icon tg-ui-icon-wallet" width="21" height="21" aria-hidden="true"><use href="/icons/controls.svg?v=2#wallet"/></svg><span>Connect wallet</span></button>
               <button type="button" id="introBtn" aria-haspopup="dialog" aria-controls="introDialog">
                 <svg class="tg-ui-icon tg-ui-icon-watch" width="22" height="22" aria-hidden="true"><use href="/icons/controls.svg?v=2#watch"/></svg>
-                Watch intro <span>0:14</span>
+                Watch intro
               </button>
             </div>
           </div>
@@ -93,17 +92,17 @@
 
         <nav class="hero-cta-row" aria-label="Explore Turgalium">
           <button type="button" data-open-app="scanner" aria-label="Sweep assets">
-            <tg-art class="motion-art tool-figure" data-art="sweep" aria-hidden="true"><img src="/art/sweep.webp?v=2" width="112" height="112" alt="" class="tool-art" /></tg-art>
+            <tg-art class="motion-art tool-figure" data-art="sweep" aria-hidden="true"><img src="/art/sweep.webp?v=3" width="112" height="112" alt="" class="tool-art" /></tg-art>
             <strong>Sweep<span> assets</span></strong>
             <svg class="tg-ui-icon tg-ui-icon-launch" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg>
           </button>
           <button type="button" data-open-app="portfolio" aria-label="Portfolio Simulator">
-            <tg-art class="motion-art tool-figure" data-art="portfolio" aria-hidden="true"><img src="/art/portfolio.webp?v=2" width="112" height="112" alt="" class="tool-art" /></tg-art>
+            <tg-art class="motion-art tool-figure" data-art="portfolio" aria-hidden="true"><img src="/art/portfolio.webp?v=3" width="112" height="112" alt="" class="tool-art" /></tg-art>
             <strong><span>Portfolio </span>Simulator</strong>
             <svg class="tg-ui-icon tg-ui-icon-launch" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg>
           </button>
           <button type="button" data-open-app="ai" id="heroLaunchAiBtn" aria-label="Plan with AI">
-            <tg-art class="motion-art tool-figure" data-art="assistant" aria-hidden="true"><img src="/art/assistant.webp?v=2" width="112" height="112" alt="" class="tool-art" /></tg-art>
+            <tg-art class="motion-art tool-figure" data-art="assistant" aria-hidden="true"><img src="/art/assistant.webp?v=3" width="112" height="112" alt="" class="tool-art" /></tg-art>
             <strong>Plan with AI</strong>
             <svg class="tg-ui-icon tg-ui-icon-launch" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg>
           </button>
@@ -118,14 +117,10 @@
               class="link-btn link-btn-icon"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
-              GitHub (MIT)
+              GitHub
             </a>
           </div>
           <div class="footer-right">
-            <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
-            <button type="button" class="link-btn" data-open-app="portfolio">Portfolio Simulator</button>
-            <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
-            <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
           </div>
         </footer>
@@ -139,8 +134,8 @@
       <header class="app-topbar">
         <div class="app-topbar-inner">
           <div class="app-brand-group">
-            <button type="button" class="brand-mark brand-btn" id="backToSiteBtn" title="Back to Turgalium homepage">
-              <img src="/logos/turgalium.svg?v=6" width="28" height="28" alt="" class="brand-logo-img" />
+            <button type="button" class="brand-mark brand-btn" id="backToSiteBtn" aria-label="Turgalium home" title="Back to Turgalium homepage">
+              <img src="/logos/turgalium.svg?v=7" width="28" height="28" alt="" class="brand-logo-img" />
               <span>Turgalium</span>
             </button>
             <div class="ui-mode-switch" id="uiModeSwitch" role="group" aria-label="Interface mode">
@@ -158,7 +153,7 @@
             </button>
             <button type="button" class="app-tab" data-view="portfolio" role="tab" aria-selected="false" id="appTabPortfolio">
               <svg class="tg-ui-icon tg-ui-icon-portfolio" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#portfolio"/></svg>
-              <span>Portfolio<span class="tab-detail"> Simulator</span></span>
+              Portfolio
             </button>
             <button type="button" class="app-tab" data-view="sol-yield" role="tab" aria-selected="false" id="appTabSolYield">
               <svg class="tg-ui-icon tg-ui-icon-yield" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#yield"/></svg>
@@ -175,7 +170,7 @@
             </button>
             <button type="button" class="app-tab pro-only" data-view="agents" role="tab" aria-selected="false">
               <svg class="tg-ui-icon tg-ui-icon-agents" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#agents"/></svg>
-              Agents &amp; AI
+              Agents
               <span class="tab-count muted" id="tabApprovalCount" hidden>0</span>
             </button>
             <button type="button" class="app-tab pro-only" data-view="contract" role="tab" aria-selected="false">
@@ -186,10 +181,10 @@
 
           <div class="app-top-right">
             <button type="button" class="btn-outline-sm btn-with-logo" id="connectEvmBtn">
-              <img src="/logos/ethereum.svg" width="15" height="15" alt="" class="btn-logo" />
-              <span>Connect EVM</span>
+              <svg class="tg-ui-icon tg-ui-icon-wallet" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#wallet"/></svg>
+              <span>Wallet</span>
             </button>
-            <button type="button" class="btn-outline-sm btn-with-logo" id="connectSolBtn">
+            <button type="button" class="btn-outline-sm btn-with-logo" id="connectSolBtn" hidden>
               <img src="/logos/solana.svg" width="15" height="15" alt="" class="btn-logo" />
               <span>Connect Solana</span>
             </button>
@@ -197,7 +192,7 @@
         </div>
       </header>
 
-      <main class="app-container">
+      <main id="appMain" class="app-container" tabindex="-1">
         <!-- PERSISTENT IN-FLIGHT BRIDGE TRACKER (Restored from localStorage < 24h) -->
         <section class="inflight-bridge-banner hidden" id="inflightBridgeBanner" aria-label="In-flight bridge transfers" aria-live="polite"></section>
 
@@ -208,61 +203,83 @@
         <!-- VIEW 1: SWEEP WORKSPACE                                 -->
         <!-- ======================================================= -->
         <section class="view-pane active" id="view-scanner">
-          <h1 class="sweep-title lite-only">Sweep to <span>Solana</span></h1>
-          <!-- Compact Single-Line Ecosystem Selector (7 Ecosystems -> Solana) -->
-          <div class="family-bar" id="familyBar" role="tablist" aria-label="Select source blockchain ecosystem">
-            <button type="button" class="family-pill active" data-family="evm" role="tab" aria-selected="true">
-              <img src="/logos/ethereum.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>EVM</span>
-              <span class="family-count pro-only">20</span>
-            </button>
-            <button type="button" class="family-pill" data-family="cosmos" role="tab" aria-selected="false">
-              <img src="/logos/cosmos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>Cosmos</span>
-              <span class="family-count pro-only">6</span>
-            </button>
-            <button type="button" class="family-pill" data-family="sui" role="tab" aria-selected="false">
-              <img src="/logos/sui.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>Sui</span>
-            </button>
-            <button type="button" class="family-pill" data-family="aptos" role="tab" aria-selected="false">
-              <img src="/logos/aptos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>Aptos</span>
-            </button>
-            <button type="button" class="family-pill" data-family="ton" role="tab" aria-selected="false">
-              <img src="/logos/ton.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>TON</span>
-            </button>
-            <button type="button" class="family-pill" data-family="tron" role="tab" aria-selected="false">
-              <img src="/logos/tron.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>Tron</span>
-            </button>
-            <button type="button" class="family-pill" data-family="btc" role="tab" aria-selected="false">
-              <img src="/logos/btc.svg" width="15" height="15" alt="" class="chain-logo-xs" />
-              <span>Bitcoin</span>
-            </button>
-          </div>
-
-          <!-- Single-Row Auto-Detecting Source Wallet Bar -->
-          <div class="source-strip">
-            <form class="source-strip-form" id="appScanForm">
-              <div class="source-input-wrap">
-                <svg class="tg-ui-icon tg-ui-icon-scan" width="21" height="21" aria-hidden="true"><use href="/icons/controls.svg?v=2#scan"/></svg>
-                <input
-                  type="text"
-                  id="appEvmInput"
-                  class="source-input"
-                  spellcheck="false"
-                  autocapitalize="none"
-                  maxlength="128"
-                  placeholder="Wallet address or .eth name"
-                  aria-label="Source wallet address"
-                />
+          <div class="scan-entry">
+            <div class="scan-prompt">
+              <div class="scan-route" aria-hidden="true">
+                <img class="scan-endpoint" id="scanSourceIcon" alt="" src="/logos/ethereum.svg" width="40" height="40" />
+                <tg-art class="motion-art scan-figure" data-art="wallet"><img class="scan-art" src="/art/wallet.webp?v=3" width="110" height="110" alt="" /></tg-art>
+                <img class="scan-endpoint scan-output" alt="" src="/logos/usdc.svg" width="40" height="40" />
               </div>
-              <button type="submit" class="btn-pill-dark btn-sm" id="appScanBtn">Scan</button>
-              <button type="button" class="btn-outline-sm pro-only" id="toggleUnifyBarBtn">+ Unify Wallet</button>
-            </form>
-            <div class="source-strip-summary" id="sourceSummaryText">Connect a wallet or paste any address to scan</div>
+              <h1 class="sweep-title">Sweep to <span>Solana</span></h1>
+              <p>Scan a wallet to see what you can move.</p>
+            </div>
+            <div class="family-bar pro-only" id="familyBar" role="tablist" aria-label="Source network">
+              <button type="button" class="family-pill active" data-family="evm" role="tab" aria-selected="true">
+                <img src="/logos/ethereum.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>EVM</span>
+                <span class="family-count pro-only">20</span>
+              </button>
+              <button type="button" class="family-pill" data-family="cosmos" role="tab" aria-selected="false">
+                <img src="/logos/cosmos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>Cosmos</span>
+                <span class="family-count pro-only">6</span>
+              </button>
+              <button type="button" class="family-pill" data-family="sui" role="tab" aria-selected="false">
+                <img src="/logos/sui.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>Sui</span>
+              </button>
+              <button type="button" class="family-pill" data-family="aptos" role="tab" aria-selected="false">
+                <img src="/logos/aptos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>Aptos</span>
+              </button>
+              <button type="button" class="family-pill" data-family="ton" role="tab" aria-selected="false">
+                <img src="/logos/ton.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>TON</span>
+              </button>
+              <button type="button" class="family-pill" data-family="tron" role="tab" aria-selected="false">
+                <img src="/logos/tron.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>Tron</span>
+              </button>
+              <button type="button" class="family-pill" data-family="btc" role="tab" aria-selected="false">
+                <img src="/logos/btc.svg" width="15" height="15" alt="" class="chain-logo-xs" />
+                <span>Bitcoin</span>
+              </button>
+            </div>
+
+            <div class="source-strip">
+              <div class="scan-wallet-row">
+                <label class="network-select">
+                  <img id="familyIcon" src="/logos/ethereum.svg" alt="" width="19" height="19" />
+                  <select id="sourceFamily" aria-label="Source network"></select>
+                </label>
+                <button type="button" class="btn-pill-dark" data-connect-source>
+                  <svg class="tg-ui-icon tg-ui-icon-wallet" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#wallet"/></svg>
+                  <span>Connect wallet</span>
+                </button>
+              </div>
+              <div class="scan-or" aria-hidden="true">or</div>
+              <form class="source-strip-form" id="appScanForm">
+                <div class="source-input-wrap">
+                  <svg class="tg-ui-icon tg-ui-icon-scan" width="21" height="21" aria-hidden="true"><use href="/icons/controls.svg?v=2#scan"/></svg>
+                  <input
+                    type="text"
+                    id="appEvmInput"
+                    class="source-input"
+                    spellcheck="false"
+                    autocapitalize="none"
+                    maxlength="128"
+                    placeholder="Wallet address or .eth name"
+                    aria-label="Source wallet address"
+                  />
+                </div>
+                <button type="submit" class="btn-pill-dark btn-sm" id="appScanBtn">Scan</button>
+                <button type="button" class="btn-outline-sm pro-only" id="toggleUnifyBarBtn">Add wallet</button>
+              </form>
+              <div class="source-strip-summary" id="sourceSummaryText"></div>
+            </div>
+            <button type="button" class="text-action scan-options" id="scanOptionsBtn" aria-expanded="false" aria-controls="sweepSettings">
+              <span>Receive <strong id="scanOutputLabel">USDC</strong> on Solana<span class="pro-only"> · Routing</span></span>
+            </button>
           </div>
 
           <!-- Multi-Wallet Unification Strip (Pro Only) -->
@@ -299,7 +316,8 @@
               <!-- Live Solana Position Monitor (Auto-visible whenever a Solana wallet or destination is active) -->
               <section class="card sol-monitor-card hidden" id="solanaPositionMonitor" aria-label="Solana Position Monitor" aria-live="polite"></section>
 
-              <!-- DeFi Positions Quick-Unwind Panel -->
+              <!-- Ready deposits are also listed below. Keep withdrawals on demand in Lite. -->
+              <button type="button" class="result-disclosure lite-only" id="defiDetailsBtn" aria-controls="defiUnwindPanel" aria-expanded="false" hidden>DeFi withdrawals</button>
               <section class="card defi-unwind-panel hidden" id="defiUnwindPanel" aria-label="DeFi Positions Quick-Unwind">
                 <div class="defi-unwind-head">
                   <div class="defi-unwind-title-wrap">
@@ -324,12 +342,16 @@
               </section>
 
               <!-- Chain Filter Chips -->
-              <div class="chain-filter-bar" id="chainFilterBar" role="group" aria-label="Filter by source chain"></div>
+              <div class="chain-filter-bar pro-only" id="chainFilterBar" role="group" aria-label="Filter by source chain"></div>
 
               <!-- Asset List Card -->
               <div class="card asset-list-card">
                 <div class="asset-list-head">
-                  <div class="filter-tabs" role="group" aria-label="Filter assets by type">
+                  <div class="result-filters lite-only">
+                    <label class="network-select"><select id="scanChain" aria-label="Filter by source chain"></select></label>
+                    <label class="network-select"><select id="scanType" aria-label="Filter by asset type"></select></label>
+                  </div>
+                  <div class="filter-tabs pro-only" role="group" aria-label="Filter assets by type">
                     <button type="button" class="filter-pill active" data-filter="all">All</button>
                     <button type="button" class="filter-pill" data-filter="liquid">Ready</button>
                     <button type="button" class="filter-pill" data-filter="dust">Small balances</button>
@@ -349,21 +371,17 @@
 
                 <div class="dust-strategy-banner hidden" id="dustStrategyBanner" aria-live="polite"></div>
 
-                <div class="asset-list-body" id="assetListBody">
-                  <div class="empty-state-msg">
-                    Connect a wallet or paste an address above to scan balances across chains.
-                  </div>
-                </div>
+                <div class="asset-list-body" id="assetListBody"></div>
               </div>
             </div>
 
             <!-- RIGHT STICKY COLUMN: Jupiter From -> To Sweep Card -->
             <aside class="sweep-right">
-              <div class="card sweep-summary-card">
+              <div class="card sweep-summary-card" id="sweepSettings">
                 <div class="sweep-transfer-stack">
                   <!-- From Well -->
                   <div class="sweep-from-well">
-                    <span class="sweep-from-label">From</span>
+                    <span class="sweep-from-label">Selected</span>
                     <strong class="sweep-from-val" id="sweepFromSummary">0 assets (0 chains)</strong>
                   </div>
 
@@ -390,7 +408,7 @@
                       <img src="/logos/usdc.svg" width="26" height="26" alt="" class="payout-asset-logo" id="payoutAssetLogo" />
                       <strong class="payout-val" id="kpiNetUsdc">$0.00</strong>
                     </div>
-                    <div class="payout-sub" id="kpiNetSub">0.00 SOL eq · arrives in seconds</div>
+                    <div class="payout-sub" id="kpiNetSub">Estimate available after scanning</div>
                   </div>
                 </div>
 
@@ -509,8 +527,10 @@
                   Sweeps directly to your Solana wallet
                 </div>
 
-                <!-- Step-Based Execution Hooks & Auto-Sign / Signature Collapse Strip -->
-                <div class="step-hooks-strip hidden" id="stepHooksStrip" role="region" aria-label="Step hooks and signature optimization"></div>
+                <button type="button" class="result-disclosure lite-only" id="routeDetailsBtn" aria-controls="routeDetails" aria-expanded="false">Route details</button>
+                <div id="routeDetails">
+                  <div class="step-hooks-strip hidden" id="stepHooksStrip" role="region" aria-label="Sweep steps and wallet approvals"></div>
+                </div>
 
                 <!-- Bounded Per-Chain Quick Queue (Pro Mode Only) -->
                 <div class="chain-queue-list pro-only" id="chainQueueList"></div>
@@ -536,19 +556,12 @@
             </aside>
           </div>
 
-          <!-- Portfolio Monte Carlo Simulator Discovery Callout -->
-          <section class="portfolio-promo-banner" aria-label="Portfolio Simulator">
-            <button type="button" class="btn-pill-dark portfolio-promo-cta" data-jump-view="portfolio" id="scannerJumpPortfolioBtn">
-              Open Portfolio Simulator <svg class="tg-ui-icon tg-ui-icon-forward" width="17" height="17" aria-hidden="true"><use href="/icons/controls.svg?v=2#forward"/></svg>
-            </button>
-          </section>
-
           <!-- Solana & Wallet Tools (Immediately reachable below bounded workspace) -->
           <section class="card preservation-tools-section" id="preservationToolsSection" aria-label="Solana and Wallet Tools">
             <div class="ptools-header">
               <div class="ptools-title-group">
                 <div class="ptools-title-row">
-                  <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-layers" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#layers"/></svg>Solana &amp; Wallet Tools</h2>
+                  <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-layers" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#layers"/></svg>Wallet tools</h2>
                   <div class="ptools-summary-chips" aria-label="Tool status">
                     <span class="ptools-chip" id="toolsSummaryRentBadge">Reclaim Rent</span>
                     <span class="ptools-chip" id="toolsSummaryYieldBadge">Earn on Solana</span>
@@ -689,10 +702,10 @@
         <section class="view-pane" id="view-activity">
           <div class="view-header">
             <div>
-              <h1>Activity &amp; Receipts</h1>
+              <h1>Activity</h1>
             </div>
             <div class="btn-row">
-              <button type="button" class="btn-pill-dark btn-sm" id="openReceiptModalBtn"><svg class="tg-ui-icon tg-ui-icon-share" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#share"/></svg>Share Receipt</button>
+              <button type="button" class="btn-pill-dark btn-sm" id="openReceiptModalBtn" hidden><svg class="tg-ui-icon tg-ui-icon-share" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#share"/></svg><span>Share receipt</span></button>
               <button type="button" class="btn-outline-sm pro-only" id="downloadBurnCsvBtn"><svg class="tg-ui-icon tg-ui-icon-download" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#download"/></svg>Export Burn CSV</button>
               <button type="button" class="btn-outline-sm pro-only" id="copyBurnJsonBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy Burn JSON</button>
             </div>
@@ -700,7 +713,7 @@
 
           <div class="card table-card card-mb">
             <div class="card-head">
-              <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-route" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#route"/></svg>Transfer Jobs</h2>
+              <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-route" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#route"/></svg>Transfers</h2>
               <span class="muted-xs" id="liveExecStatusMeta">No active jobs yet</span>
             </div>
             <div class="table-scroll">
@@ -718,9 +731,9 @@
                   <tr class="activity-empty">
                     <td colspan="5">
                       <div class="activity-prompt">
-                        <tg-art class="motion-art activity-figure" data-art="activity" aria-hidden="true"><img src="/art/activity.webp" alt="" width="108" height="108" /></tg-art>
+                        <tg-art class="motion-art activity-figure" data-art="activity" aria-hidden="true"><img src="/art/activity.webp?v=3" alt="" width="108" height="108" /></tg-art>
                         <h3>No transfers yet</h3>
-                        <p>Your first sweep will appear here.</p>
+
                         <button type="button" class="btn-outline-sm" data-jump-view="scanner"><svg class="tg-ui-icon tg-ui-icon-sweep" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#sweep"/></svg>Start a sweep</button>
                       </div>
                     </td>
@@ -769,18 +782,18 @@
           <div class="view-header">
             <div>
               <h1>Agent permissions</h1>
-              <p>Set spending limits for Claude or ChatGPT. Requests above your auto-approve limit need your approval.</p>
+              <p>Review requests and limit what an assistant can spend.</p>
             </div>
           </div>
 
           <div class="card agents-locked-banner hidden" id="agentsAdminLockedBanner" role="status" aria-live="polite">
             <div class="agents-locked-copy">
               <div class="agents-locked-title-row">
-                <span class="agents-locked-badge">Admin Session Required</span>
-                <strong>Self-Hosted AI Control Plane Locked</strong>
+                <span class="agents-locked-badge">Admin access</span>
+                <strong>Settings locked</strong>
               </div>
               <p class="muted-xs card-sub-note">
-                Public deployments protect spending mandates, API token minting, and gas-window watchdogs behind an admin session. Run Turgalium locally (<code class="code-inline">npm run dev</code>) or enter your self-hosted <code class="code-inline">X-Turgalium-Admin-Session</code> token to unlock live controls.
+                Enter your self-hosted admin session token to manage rules, access tokens and gas alerts.
               </p>
             </div>
             <form class="agents-unlock-form" id="adminSessionUnlockForm">
@@ -797,7 +810,7 @@
           </div>
 
           <details class="more-details agent-setup">
-            <summary class="more-details-summary">How to set up an agent</summary>
+            <summary class="more-details-summary">Setup guide</summary>
             <div class="agents-flow-strip" aria-label="How AI assistants work in Turgalium">
               <div class="agents-flow-step">
                 <span class="step-glyph"><svg class="tg-ui-icon tg-ui-icon-sliders" width="22" height="22" aria-hidden="true"><use href="/icons/controls.svg?v=2#sliders"/></svg></span>
@@ -829,8 +842,8 @@
               <div class="card agents-card">
                 <div class="card-head">
                   <div>
-                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-shield-check" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#shield-check"/></svg>Approval Queue</h2>
-                    <span class="muted-xs" id="approvalsCountMeta">0 pending · 0 total</span>
+                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-shield-check" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#shield-check"/></svg>Approvals</h2>
+                    <span class="muted-xs" id="approvalsCountMeta"></span>
                   </div>
                 </div>
                 <div class="agents-list" id="agentApprovalsHost">
@@ -839,117 +852,114 @@
               </div>
 
               <div class="card agents-card">
-                <div class="card-head">
-                  <div>
-                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-sliders" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#sliders"/></svg>Spending Rules (Mandates)</h2>
-                    <p class="muted-xs card-sub-note">Caps and allowed actions enforced before any AI-proposed sweep executes.</p>
-                  </div>
-                  <span class="mono muted-xs contract-chip" title="Policy mirrors contracts/TurgaliumAgentVault.sol">TurgaliumAgentVault.sol</span>
-                </div>
+                <details class="agent-panel" id="agentRule">
+                  <summary class="more-details-summary"><span class="section-heading"><svg class="tg-ui-icon tg-ui-icon-sliders" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#sliders"/></svg>Spending rules</span></summary>
+                  <p class="muted-xs card-sub-note">Choose allowed actions and spending limits. The Solana destination is fixed once granted.</p>
 
-                <form class="mandate-form" id="createMandateForm">
-                  <label class="mandate-field">
-                    <span class="mandate-label">Rule name</span>
-                    <input type="text" id="mandateNameInput" class="mandate-input" maxlength="80" value="Dust &amp; DeFi Auto-Sweep Agent" placeholder="e.g. Daily Dust Sweeper" />
-                  </label>
-
-                  <div class="mandate-caps-grid">
+                  <form class="mandate-form" id="createMandateForm">
                     <label class="mandate-field">
-                      <span class="mandate-label">Max per sweep</span>
-                      <div class="mandate-input-prefix">
-                        <span>$</span>
-                        <input type="number" id="mandateMaxTxInput" class="tabular-nums" value="250" min="5" max="100000" step="1" />
-                      </div>
-                      <span class="mandate-hint">Hard ceiling per tx</span>
+                      <span class="mandate-label">Rule name</span>
+                      <input type="text" id="mandateNameInput" class="mandate-input" maxlength="80" value="Dust &amp; DeFi sweep" placeholder="e.g. Daily Dust Sweeper" />
                     </label>
 
-                    <label class="mandate-field">
-                      <span class="mandate-label">Daily cap (24h)</span>
-                      <div class="mandate-input-prefix">
-                        <span>$</span>
-                        <input type="number" id="mandateDailyCapInput" class="tabular-nums" value="1000" min="5" max="500000" step="1" />
+                    <div class="mandate-caps-grid">
+                      <label class="mandate-field">
+                        <span class="mandate-label">Max per sweep</span>
+                        <div class="mandate-input-prefix">
+                          <span>$</span>
+                          <input type="number" id="mandateMaxTxInput" class="tabular-nums" value="250" min="5" max="100000" step="1" />
+                        </div>
+                        </label>
+
+                      <label class="mandate-field">
+                        <span class="mandate-label">Daily limit</span>
+                        <div class="mandate-input-prefix">
+                          <span>$</span>
+                          <input type="number" id="mandateDailyCapInput" class="tabular-nums" value="1000" min="5" max="500000" step="1" />
+                        </div>
+                        <span class="mandate-hint">Rolling 24 hours</span>
+                      </label>
+
+                      <label class="mandate-field">
+                        <span class="mandate-label">Auto-approve under</span>
+                        <div class="mandate-input-prefix">
+                          <span>$</span>
+                          <input type="number" id="mandateAutoTierInput" class="tabular-nums" value="50" min="0" max="10000" step="1" />
+                        </div>
+                        <span class="mandate-hint">0 = always ask you</span>
+                      </label>
+                    </div>
+
+                    <div class="mandate-actions-block">
+                      <span class="mandate-label">Allowed actions</span>
+                      <div class="mandate-checks">
+                        <label class="inline-check"><input type="checkbox" name="mandateAction" value="dust_convert" checked /><span>Dust Conversion</span></label>
+                        <label class="inline-check"><input type="checkbox" name="mandateAction" value="defi_withdraw" checked /><span>DeFi Withdraw</span></label>
+                        <label class="inline-check"><input type="checkbox" name="mandateAction" value="bridge_solana" checked /><span>Bridge to Locked Solana</span></label>
+                        <label class="inline-check"><input type="checkbox" name="mandateAction" value="burn_zero_liq" /><span>Burn $0 Spam</span></label>
                       </div>
-                      <span class="mandate-hint">Rolling 24h limit</span>
-                    </label>
+                    </div>
 
-                    <label class="mandate-field">
-                      <span class="mandate-label">Auto-approve under</span>
-                      <div class="mandate-input-prefix">
-                        <span>$</span>
-                        <input type="number" id="mandateAutoTierInput" class="tabular-nums" value="50" min="0" max="10000" step="1" />
+                    <div class="mandate-form-foot">
+                      <div class="mandate-dest-status">
+                        <span class="mandate-dest-dot" id="mandateDestDot"></span>
+                        <span class="muted-xs" id="mandateLockedDestNote">Connect Solana or confirm a destination address first</span>
                       </div>
-                      <span class="mandate-hint">0 = always ask you</span>
-                    </label>
-                  </div>
-
-                  <div class="mandate-actions-block">
-                    <span class="mandate-label">Allowed actions</span>
-                    <div class="mandate-checks">
-                      <label class="inline-check"><input type="checkbox" name="mandateAction" value="dust_convert" checked /><span>Dust Conversion</span></label>
-                      <label class="inline-check"><input type="checkbox" name="mandateAction" value="defi_withdraw" checked /><span>DeFi Withdraw</span></label>
-                      <label class="inline-check"><input type="checkbox" name="mandateAction" value="bridge_solana" checked /><span>Bridge to Locked Solana</span></label>
-                      <label class="inline-check"><input type="checkbox" name="mandateAction" value="burn_zero_liq" /><span>Burn $0 Spam</span></label>
+                      <div class="btn-row">
+                        <button type="button" class="btn-outline-sm" id="mandateConnectSolBtn">Connect Solana</button>
+                        <button type="submit" class="btn-pill-dark btn-sm">Grant permission</button>
+                      </div>
                     </div>
-                  </div>
-
-                  <div class="mandate-form-foot">
-                    <div class="mandate-dest-status">
-                      <span class="mandate-dest-dot" id="mandateDestDot"></span>
-                      <span class="muted-xs" id="mandateLockedDestNote">Connect Solana or confirm a destination address first</span>
-                    </div>
-                    <div class="btn-row">
-                      <button type="button" class="btn-outline-sm" id="mandateConnectSolBtn">Connect Solana</button>
-                      <button type="submit" class="btn-pill-dark btn-sm">Grant Agent Mandate</button>
-                    </div>
-                  </div>
-                </form>
-
+                  </form>
+                </details>
                 <div class="agents-list list-mt" id="agentMandatesHost"></div>
               </div>
 
               <div class="card agents-card preservation-agents-card" id="gasWatchAgentsCard">
-                <div class="card-head">
-                  <div>
-                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-zap" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#zap"/></svg>Gas-Window Watchdog</h2>
-                    <p class="muted-xs card-sub-note">Alerts when chain gas drops at or below your target gwei. Never executes without a signed mandate.</p>
+                <details class="agent-panel" id="agentGas">
+                  <summary class="more-details-summary"><span class="section-heading"><svg class="tg-ui-icon tg-ui-icon-zap" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#zap"/></svg>Gas alerts</span></summary>
+                  <div class="card-head">
+                    <div>
+                      <p class="muted-xs card-sub-note">Alerts when chain gas drops at or below your target gwei. Never executes without a signed mandate.</p>
+                    </div>
+                    <div class="btn-row">
+                      <span class="gas-watch-live-badge" id="gasWatchLiveGweiBadge">Live L1: —</span>
+                      <button type="button" class="btn-outline-sm" id="refreshGasWatchBtn">Refresh</button>
+                    </div>
                   </div>
-                  <div class="btn-row">
-                    <span class="gas-watch-live-badge" id="gasWatchLiveGweiBadge">Live L1: —</span>
-                    <button type="button" class="btn-outline-sm" id="refreshGasWatchBtn">Refresh</button>
-                  </div>
-                </div>
-                <form class="gas-watch-form" id="createGasWatchForm">
-                  <label class="gas-watch-field">
-                    <span class="mandate-label">Chain</span>
-                    <select id="gasWatchChainSelect" class="gas-watch-select">
-                      <option value="ethereum" selected>Ethereum L1</option>
-                      <option value="base">Base</option>
-                      <option value="arbitrum">Arbitrum</option>
-                      <option value="optimism">Optimism</option>
-                      <option value="polygon">Polygon</option>
-                      <option value="avalanche">Avalanche</option>
-                      <option value="bnb">BNB Chain</option>
-                      <option value="sonic">Sonic</option>
-                      <option value="unichain">Unichain</option>
-                      <option value="linea">Linea</option>
-                      <option value="scroll">Scroll</option>
-                      <option value="mantle">Mantle</option>
-                      <option value="blast">Blast</option>
-                      <option value="worldchain">World Chain</option>
-                      <option value="hyperevm">HyperEVM</option>
-                      <option value="berachain">Berachain</option>
-                      <option value="zksync">zkSync Era</option>
-                      <option value="ink">Ink</option>
-                      <option value="gnosis">Gnosis</option>
-                      <option value="monad">Monad</option>
-                    </select>
-                  </label>
-                  <label class="gas-watch-field">
-                    <span class="mandate-label">Target max gwei</span>
-                    <input type="number" id="gasWatchMaxGweiInput" class="gas-watch-input tabular-nums" value="15" min="1" max="500" step="1" />
-                  </label>
-                  <button type="submit" class="btn-pill-dark btn-sm">Watch Gas</button>
-                </form>
+                  <form class="gas-watch-form" id="createGasWatchForm">
+                    <label class="gas-watch-field">
+                      <span class="mandate-label">Chain</span>
+                      <select id="gasWatchChainSelect" class="gas-watch-select">
+                        <option value="ethereum" selected>Ethereum L1</option>
+                        <option value="base">Base</option>
+                        <option value="arbitrum">Arbitrum</option>
+                        <option value="optimism">Optimism</option>
+                        <option value="polygon">Polygon</option>
+                        <option value="avalanche">Avalanche</option>
+                        <option value="bnb">BNB Chain</option>
+                        <option value="sonic">Sonic</option>
+                        <option value="unichain">Unichain</option>
+                        <option value="linea">Linea</option>
+                        <option value="scroll">Scroll</option>
+                        <option value="mantle">Mantle</option>
+                        <option value="blast">Blast</option>
+                        <option value="worldchain">World Chain</option>
+                        <option value="hyperevm">HyperEVM</option>
+                        <option value="berachain">Berachain</option>
+                        <option value="zksync">zkSync Era</option>
+                        <option value="ink">Ink</option>
+                        <option value="gnosis">Gnosis</option>
+                        <option value="monad">Monad</option>
+                      </select>
+                    </label>
+                    <label class="gas-watch-field">
+                      <span class="mandate-label">Target max gwei</span>
+                      <input type="number" id="gasWatchMaxGweiInput" class="gas-watch-input tabular-nums" value="15" min="1" max="500" step="1" />
+                    </label>
+                    <button type="submit" class="btn-pill-dark btn-sm">Watch Gas</button>
+                  </form>
+                </details>
                 <div class="gas-watch-list" id="gasWatchListHost">
                   <div class="muted-xs empty-list-note">No gas-window triggers active yet.</div>
                 </div>
@@ -959,16 +969,14 @@
             <!-- RIGHT: API Access Tokens -> Claude MCP -> ChatGPT Action -->
             <div class="agents-col">
               <div class="card agents-card">
-                <div class="card-head">
-                  <div>
-                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-key" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#key"/></svg>API Access Tokens</h2>
-                    <p class="muted-xs card-sub-note">Mint a scoped bearer token first — it auto-fills into the setup snippets below.</p>
+                <details class="agent-panel" id="agentTokens">
+                  <summary class="more-details-summary"><span class="section-heading"><svg class="tg-ui-icon tg-ui-icon-key" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#key"/></svg>API tokens</span></summary>
+                  <p class="muted-xs card-sub-note">A new token fills in the matching setup instructions.</p>
+                  <div class="btn-row row-mb">
+                    <button type="button" class="btn-pill-dark btn-sm" id="issueMcpTokenBtn">Create Claude token</button>
+                    <button type="button" class="btn-outline-sm" id="issueGptTokenBtn">Create ChatGPT token</button>
                   </div>
-                </div>
-                <div class="btn-row row-mb">
-                  <button type="button" class="btn-pill-dark btn-sm" id="issueMcpTokenBtn">Generate Claude Token</button>
-                  <button type="button" class="btn-outline-sm" id="issueGptTokenBtn">Generate ChatGPT Token</button>
-                </div>
+                </details>
                 <div class="issued-token-banner hidden" id="issuedTokenBanner">
                   <div class="issued-token-head">
                     <strong id="issuedTokenBannerTitle">New token generated</strong>
@@ -981,36 +989,40 @@
               </div>
 
               <div class="card agents-card">
-                <div class="card-head">
-                  <div>
-                    <h2>Claude (MCP)</h2>
-                    <p class="muted-xs card-sub-note">Works with Claude Desktop (stdio) or Claude Code (<code class="code-inline">POST /mcp</code>).</p>
+                <details class="agent-panel" id="agentClaude">
+                  <summary class="more-details-summary"><span class="section-heading">Connect Claude</span></summary>
+                  <div class="card-head">
+                    <div>
+                      <p class="muted-xs card-sub-note">Works with Claude Desktop (stdio) or Claude Code (<code class="code-inline">POST /mcp</code>).</p>
+                    </div>
+                    <button type="button" class="btn-outline-sm" id="copyClaudeMcpBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy JSON</button>
                   </div>
-                  <button type="button" class="btn-outline-sm" id="copyClaudeMcpBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy JSON</button>
-                </div>
 
-                <div class="snippet-label-row">
-                  <span class="mandate-label">Claude Desktop · <code class="code-inline">claude_desktop_config.json</code></span>
-                  <span class="token-filled-pill hidden" id="claudeTokenFilledBadge">Token filled</span>
-                </div>
-                <pre class="plugin-code-box mono" id="claudeMcpConfigHost">Preparing Claude MCP snippet…</pre>
+                  <div class="snippet-label-row">
+                    <span class="mandate-label">Claude Desktop · <code class="code-inline">claude_desktop_config.json</code></span>
+                    <span class="token-filled-pill hidden" id="claudeTokenFilledBadge">Token filled</span>
+                  </div>
+                  <pre class="plugin-code-box mono" id="claudeMcpConfigHost">Preparing Claude MCP snippet…</pre>
 
-                <div class="snippet-label-row snippet-mt">
-                  <span class="mandate-label">Claude Code CLI</span>
-                  <button type="button" class="btn-ghost-xs" id="copyClaudeCliBtn">Copy command</button>
-                </div>
-                <pre class="plugin-code-box plugin-code-single mono" id="claudeCodeCmdHost">Preparing Claude Code CLI command…</pre>
+                  <div class="snippet-label-row snippet-mt">
+                    <span class="mandate-label">Claude Code CLI</span>
+                    <button type="button" class="btn-ghost-xs" id="copyClaudeCliBtn">Copy command</button>
+                  </div>
+                  <pre class="plugin-code-box plugin-code-single mono" id="claudeCodeCmdHost">Preparing Claude Code CLI command…</pre>
+                </details>
               </div>
 
               <div class="card agents-card">
-                <div class="card-head">
-                  <div>
-                    <h2>ChatGPT (Custom GPT)</h2>
-                    <p class="muted-xs card-sub-note">Import <code class="code-inline">/openapi.json</code> or <code class="code-inline">/.well-known/ai-plugin.json</code> with a Bearer token.</p>
+                <details class="agent-panel" id="agentGpt">
+                  <summary class="more-details-summary"><span class="section-heading">Connect ChatGPT</span></summary>
+                  <div class="card-head">
+                    <div>
+                      <p class="muted-xs card-sub-note">Import <code class="code-inline">/openapi.json</code> or <code class="code-inline">/.well-known/ai-plugin.json</code> with a Bearer token.</p>
+                    </div>
+                    <button type="button" class="btn-outline-sm" id="copyChatgptUrlBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy OpenAPI URL</button>
                   </div>
-                  <button type="button" class="btn-outline-sm" id="copyChatgptUrlBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy OpenAPI URL</button>
-                </div>
-                <pre class="plugin-code-box mono" id="chatgptPluginHost">Preparing ChatGPT Action snippet…</pre>
+                  <pre class="plugin-code-box mono" id="chatgptPluginHost">Preparing ChatGPT Action snippet…</pre>
+                </details>
               </div>
             </div>
           </div>
@@ -1023,23 +1035,25 @@
           <div class="view-header">
             <div>
               <h1>Smart contracts</h1>
-              <p>Select a file to inspect its Solidity source.</p>
             </div>
             <div class="btn-row">
               <div class="seg-output" role="tablist" aria-label="Smart contract selector">
-                <button type="button" class="seg-opt contract-tab active" data-contract-id="router" role="tab" aria-selected="true"><svg class="tg-ui-icon tg-ui-icon-route" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#route"/></svg>TurgaliumRouter.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="delegate" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-key" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#key"/></svg>TurgaliumSweepDelegate.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="agent" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-agents" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#agents"/></svg>TurgaliumAgentVault.sol</button>
-                <button type="button" class="seg-opt contract-tab" data-contract-id="vault" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-vault" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#vault"/></svg>TurgaliumFeeVault.sol</button>
+                <button type="button" class="seg-opt contract-tab active" data-contract-id="router" role="tab" aria-selected="true"><svg class="tg-ui-icon tg-ui-icon-route" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#route"/></svg>Router</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="delegate" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-key" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#key"/></svg>Delegate</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="agent" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-agents" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#agents"/></svg>Agent vault</button>
+                <button type="button" class="seg-opt contract-tab" data-contract-id="vault" role="tab" aria-selected="false"><svg class="tg-ui-icon tg-ui-icon-vault" width="18" height="18" aria-hidden="true"><use href="/icons/controls.svg?v=2#vault"/></svg>Fee vault</button>
               </div>
-              <button type="button" class="btn-outline-sm" id="copyContractBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy Solidity Source</button>
+              <button type="button" class="btn-outline-sm" id="copyContractBtn"><svg class="tg-ui-icon tg-ui-icon-copy" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#copy"/></svg>Copy code</button>
             </div>
           </div>
 
           <div class="card code-card">
             <div class="code-meta-bar mono">
               <span id="contractFileLabel">contracts/TurgaliumRouter.sol</span>
-              <span id="contractStats">Solidity 0.8.24 · Domain 5 → Solana</span>
+              <details class="contract-details">
+                <summary>Details</summary>
+                <span id="contractStats"></span>
+              </details>
             </div>
             <pre class="code-viewer mono" id="contractCodeHost">Loading…</pre>
           </div>
@@ -1059,10 +1073,9 @@
           <div class="ai-launchpad-shell">
             <div class="view-header">
               <div class="ai-intro">
-                <tg-art class="motion-art assistant-figure" data-art="assistant" aria-hidden="true"><img src="/art/assistant.webp?v=2" width="72" height="72" alt="" /></tg-art>
+                <tg-art class="motion-art assistant-figure" data-art="assistant" aria-hidden="true"><img src="/art/assistant.webp?v=3" width="72" height="72" alt="" /></tg-art>
                 <div>
-                  <h1>Plan a sweep with AI</h1>
-                  <p>Choose an assistant and copy your prompt.</p>
+                  <h1>Plan with AI</h1>
                 </div>
               </div>
             </div>
@@ -1070,68 +1083,76 @@
             <div class="ai-launchpad-grid">
               <div class="card ai-builder-card">
                 <div class="ai-builder-body">
-                  <div class="ai-agent-picker" role="group" aria-label="Choose AI assistant">
-                    <button type="button" class="ai-agent-chip active" data-ai-agent="ChatGPT" aria-pressed="true">ChatGPT</button>
-                    <button type="button" class="ai-agent-chip" data-ai-agent="Claude" aria-pressed="false">Claude</button>
-                    <button type="button" class="ai-agent-chip" data-ai-agent="Cursor / OpenClaw" aria-pressed="false">Cursor / OpenClaw</button>
-                    <button type="button" class="ai-agent-chip" data-ai-agent="Custom Agent" aria-pressed="false">Custom Agent</button>
-                  </div>
+                  <label class="ai-assistant">
+                    <span class="ai-field-label">Assistant</span>
+                    <select id="aiAssistant" class="field-input">
+                      <option>ChatGPT</option>
+                      <option>Claude</option>
+                      <option>Cursor / OpenClaw</option>
+                      <option>Custom Agent</option>
+                    </select>
+                  </label>
 
                   <div class="ai-form-grid">
                     <label class="ai-field">
                       <span class="ai-field-label">Public wallet address</span>
-                      <input type="text" id="aiWalletInput" aria-describedby="aiPrivacyHint" class="field-input mono" maxlength="160" placeholder="Wallet address or .eth name" autocomplete="off" />
+                      <input type="text" id="aiWalletInput" aria-describedby="aiPrivacyHint aiInputError" class="field-input" maxlength="160" placeholder="Wallet address or .eth name" autocomplete="off" />
                       <span class="muted-xs" id="aiPrivacyHint">Never share a seed phrase or private key.</span>
                     </label>
-                    <div class="ai-form-row-2">
-                      <label class="ai-field">
-                        <span class="ai-field-label">Solana address (optional)</span>
-                        <input type="text" id="aiSolDestInput" class="field-input mono" maxlength="64" placeholder="Paste public Solana address" autocomplete="off" />
-                      </label>
-                      <div class="ai-field">
-                        <span class="ai-field-label">Receive on Solana</span>
-                        <div class="ai-output-toggle" role="group" aria-label="Solana output asset">
-                          <button type="button" class="ai-out-btn active" data-ai-output="USDC" aria-pressed="true">USDC</button>
-                          <button type="button" class="ai-out-btn" data-ai-output="SOL" aria-pressed="false">SOL</button>
+                    <label class="ai-field hidden" id="aiMoveField">
+                      <span class="ai-field-label">Address network</span>
+                      <select class="field-input" id="aiMoveFamily">
+                        <option value="">Choose a network</option>
+                        <option value="aptos">Aptos</option>
+                        <option value="sui">Sui</option>
+                      </select>
+                    </label>
+                    <details class="more-details" id="aiDestination">
+                      <summary class="more-details-summary" id="aiDestinationLabel">Receive USDC on Solana</summary>
+                      <div class="ai-form-row-2">
+                        <label class="ai-field">
+                          <span class="ai-field-label">Solana address (optional)</span>
+                          <input type="text" id="aiSolDestInput" aria-describedby="aiInputError" class="field-input" maxlength="64" placeholder="Public Solana address" autocomplete="off" />
+                        </label>
+                        <div class="ai-field">
+                          <span class="ai-field-label">Receive on Solana</span>
+                          <div class="ai-output-toggle" role="group" aria-label="Solana output asset">
+                            <button type="button" class="ai-out-btn active" data-ai-output="USDC" aria-pressed="true">USDC</button>
+                            <button type="button" class="ai-out-btn" data-ai-output="SOL" aria-pressed="false">SOL</button>
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    </details>
                   </div>
 
+                  <p id="aiInputError" class="muted-xs" role="status"></p>
                   <div class="ai-prompt-wrap">
                     <div class="ai-prompt-head">
                       <button type="button" class="text-action" id="previewAiPromptBtn" aria-expanded="false" aria-controls="aiPromptPreview">Review prompt</button>
-                      <button type="button" class="text-action" id="copyAiPromptBtn">Copy prompt</button>
+                      <button type="button" class="text-action hidden" id="copyAiReviewLinkBtn"><svg class="tg-ui-icon tg-ui-icon-link" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#link"/></svg>Copy review link</button>
                     </div>
                     <pre class="ai-prompt-box mono hidden" id="aiPromptPreview" tabindex="0" aria-label="Prompt for your assistant"></pre>
                   </div>
 
-                  <p class="ai-review-note"><svg class="tg-ui-icon tg-ui-icon-shield-check" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#shield-check"/></svg>Check the address, amount and fees in your wallet before signing.</p>
+                  <p class="ai-review-note"><svg class="tg-ui-icon tg-ui-icon-shield-check" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#shield-check"/></svg>Check the address, amount and fees before signing.</p>
                   <div class="ai-actions-row">
+                    <button type="button" class="btn-pill-dark ai-launch-btn hidden" id="copyAiPromptBtn">Copy prompt</button>
                     <a id="openChatGptBtn" class="btn-pill-dark ai-launch-btn" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">
                       <span>Open in ChatGPT</span>
                       <svg class="tg-ui-icon tg-ui-icon-launch" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg>
                     </a>
-                    <a id="openClaudeBtn" class="btn-outline-dark ai-launch-btn" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">
+                    <a id="openClaudeBtn" class="btn-pill-dark ai-launch-btn hidden" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer">
                       <span>Open in Claude</span>
                       <svg class="tg-ui-icon tg-ui-icon-launch" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#launch"/></svg>
                     </a>
-                    <button type="button" class="btn-outline-dark ai-launch-btn" id="copyAiReviewLinkBtn"><svg class="tg-ui-icon tg-ui-icon-link" width="16" height="16" aria-hidden="true"><use href="/icons/controls.svg?v=2#link"/></svg>Copy Review &amp; Sign Link</button>
                   </div>
                 </div>
               </div>
 
-              <div class="card ai-endpoints-card">
-                <div class="card-head">
-                  <div>
-                    <h2 class="section-heading"><svg class="tg-ui-icon tg-ui-icon-contract" width="20" height="20" aria-hidden="true"><use href="/icons/controls.svg?v=2#contract"/></svg>Developer tools</h2>
-                    <p class="muted-xs card-sub-note">Connect your own assistant.</p>
-                  </div>
-                </div>
-
+              <div class="ai-endpoints-card">
                 <div class="ai-endpoints-body">
                   <details class="more-details ai-endpoints-disclosure">
-                    <summary class="more-details-summary">API and MCP endpoints</summary>
+                    <summary class="more-details-summary">Developer tools</summary>
                     <div class="more-details-body">
                       <div class="ai-endpoint-row">
                         <div>
@@ -1165,15 +1186,14 @@
                         <button type="button" class="btn-outline-sm" data-copy-el="aiReviewApiUrl">Copy</button>
                       </div>
                     </div>
-                  </details>
-
-                  <div class="ai-pro-callout">
-                    <div>
-                      <strong>Self-Hosted Spending Rules (Pro)</strong>
-                      <p class="muted-xs card-sub-note">Running your own Docker/Fly instance? Configure on-chain spending caps, approval queues, and gas alerts.</p>
+                    <div class="ai-pro-callout">
+                      <div>
+                        <strong>Self-hosted spending rules</strong>
+                        <p class="muted-xs card-sub-note">Set spending limits and review requests in Pro.</p>
+                      </div>
+                      <button type="button" class="btn-outline-sm" data-open-app="agents">Agent permissions</button>
                     </div>
-                    <button type="button" class="btn-outline-sm" data-open-app="agents">Open Pro Agents</button>
-                  </div>
+                  </details>
                 </div>
               </div>
             </div>
@@ -1193,7 +1213,7 @@
     <div class="wallet-modal-backdrop hidden" id="walletModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="walletModalTitle">
       <div class="wallet-modal">
         <div class="wallet-modal-head">
-          <tg-art class="motion-art modal-figure" data-art="wallet" aria-hidden="true"><img class="modal-art" src="/art/wallet.webp?v=2" width="54" height="54" alt="" /></tg-art>
+          <tg-art class="motion-art modal-figure" data-art="wallet" aria-hidden="true"><img class="modal-art" src="/art/wallet.webp?v=3" width="54" height="54" alt="" /></tg-art>
           <div>
             <h3 id="walletModalTitle">Connect Wallet</h3>
             <p id="walletModalSub" class="muted-xs">Connect your source wallet and Solana destination.</p>
@@ -1218,14 +1238,11 @@
     <!-- FLOATING IN-FLIGHT BRIDGE PILL (Visible on Homepage when pending bridge < 24h exists) -->
     <div class="inflight-site-pill hidden" id="inflightSitePill" role="status" aria-live="polite"></div>
 
-    <!-- SHAREABLE MIGRATION RECEIPT MODAL (DAYLIGHT PORCELAIN) -->
+    <!-- SHAREABLE SWEEP RECEIPT -->
     <div class="wallet-modal-backdrop receipt-modal-backdrop hidden" id="receiptModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="receiptModalTitle">
       <div class="wallet-modal receipt-modal">
         <div class="wallet-modal-head">
-          <div>
-            <h3 id="receiptModalTitle">Sweep Receipt</h3>
-            <p id="receiptModalSub" class="muted-xs">Privacy-safe porcelain card — wallet addresses hidden by default.</p>
-          </div>
+          <h3 id="receiptModalTitle">Sweep receipt</h3>
           <button type="button" class="wallet-modal-close" id="receiptModalCloseBtn" aria-label="Close receipt modal"><svg class="tg-ui-icon tg-ui-icon-x" width="19" height="19" aria-hidden="true"><use href="/icons/controls.svg?v=2#x"/></svg></button>
         </div>
 
@@ -1236,23 +1253,28 @@
               class="receipt-card-canvas"
               width="1200"
               height="630"
-              aria-label="Turgalium sweep migration receipt card"
+              role="img"
+              aria-label="Turgalium sweep summary"
+              aria-describedby="receiptSummaryPreview"
             ></canvas>
           </div>
 
-          <div class="receipt-summary-box" id="receiptSummaryPreview"></div>
+          <details id="receiptTextVersion">
+            <summary>Text version</summary>
+            <div class="receipt-summary-box" id="receiptSummaryPreview"></div>
+          </details>
 
           <div class="receipt-privacy-row">
             <label class="inline-check receipt-privacy-toggle">
               <input type="checkbox" id="receiptIncludeAddrToggle" />
-              <span>Include truncated address</span>
+              <span>Show shortened address</span>
             </label>
             <span class="muted-xs" id="receiptPrivacyStatus">No wallet addresses included</span>
           </div>
 
           <div class="receipt-modal-actions">
             <button type="button" class="btn-pill-dark" id="receiptDownloadPngBtn">Download PNG</button>
-            <button type="button" class="btn-outline-sm" id="receiptCopySummaryBtn">Copy Summary</button>
+            <button type="button" class="btn-outline-sm" id="receiptCopySummaryBtn">Copy text</button>
             <button type="button" class="btn-outline-sm" id="receiptShareXBtn">Share on X</button>
           </div>
         </div>
@@ -1281,13 +1303,13 @@
       </header>
       <video controls playsinline muted preload="none" aria-label="Turgalium introduction" aria-describedby="introText"></video>
       <p id="introText">Sweep tokens from 30+ networks into SOL or USDC on Solana.</p>
-      <p id="introError" role="alert" hidden>Video unavailable. <a href="/art/turgalium-intro.mp4">Open the MP4</a></p>
+      <p id="introError" role="alert" hidden>Video unavailable. <a href="/art/turgalium-intro.mp4?v=3">Open the MP4</a></p>
     </dialog>
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=47"></script>
-    <script type="module" src="/icon-motion.js?v=1"></script>
-    <script type="module" src="/portfolio-monte-carlo-ui.js?v=8"></script>
+    <script type="module" src="/app.js?v=48"></script>
+    <script type="module" src="/icon-motion.js?v=2"></script>
+    <script type="module" src="/portfolio-monte-carlo-ui.js?v=9"></script>
   </body>
 </html>

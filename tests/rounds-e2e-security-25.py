@@ -1774,6 +1774,7 @@ def round_96_persona_cautious_saver(base_url: str) -> Dict[str, Any]:
 
             # Landing -> Portfolio Simulator
             page.goto(base_url, wait_until="networkidle")
+            page.click("#siteMenuBtn")
             page.locator("header.site-nav [data-open-app='portfolio']").click()
             page.wait_for_selector("#view-portfolio.active", timeout=8000)
             wait_pmc_settled(page)
@@ -2146,6 +2147,8 @@ def round_100_persona_power_pro_trader(base_url: str, port: int) -> Dict[str, An
             # Switch to SOL Yield -> toggle Compare All 10 -> expand scorecard <details>
             page.click("#appTabSolYield")
             page.wait_for_selector("#view-sol-yield.active", timeout=8000)
+            page.wait_for_selector(".yield-summary")
+            page.click("#solYieldStandaloneHost .analysis-toggle")
             toggle_btn = page.locator("#solLoopToggleAllBtn")
             toggle_btn.wait_for(state="visible", timeout=15000)
             before_toggle_txt = (toggle_btn.text_content() or "").strip()
@@ -2171,7 +2174,8 @@ def round_100_persona_power_pro_trader(base_url: str, port: int) -> Dict[str, An
             jump_cta.click()
             page.wait_for_selector("#view-portfolio.active", timeout=8000)
             wait_pmc_settled(page)
-
+            assert page.locator("#pmcPeriod").is_visible()
+            page.click("#pmcStudio .analysis-toggle")
             page.click("[data-paths='5000']")
             page.wait_for_function(
                 "() => (document.getElementById('pmcStatusPill')?.textContent || '').includes('5,000 paths simulated')",

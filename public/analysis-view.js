@@ -1,4 +1,4 @@
-import { createUiIcon } from './turgalium-svg.js?v=13';
+import { createUiIcon } from './turgalium-svg.js?v=14';
 
 // Detail is local to a page. Opening a chart must never switch wallet execution modes.
 // The host persists across quote updates, including when its children are rebuilt.
@@ -6,7 +6,7 @@ export function createAnalysisToggle(host, controls) {
   host.classList.add('analysis-view');
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'analysis-toggle lite-only';
+  button.className = 'analysis-toggle';
   button.setAttribute('aria-controls', controls);
   const label = document.createElement('span');
   button.append(createUiIcon('sliders', 17), label);

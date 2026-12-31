@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" fill="none">
-  <!-- The film's light paths are tinted in CSS for each instrument. -->
+  <!-- Standalone film colors. Instrument cards use these paths as an alpha mask. -->
   <defs>
     <linearGradient id="fade">
-      <stop stop-color="#fff" stop-opacity="0"/>
-      <stop offset=".4" stop-color="#fff" stop-opacity=".5"/>
-      <stop offset="1" stop-color="#fff"/>
+      <stop stop-color="#a4a8ac" stop-opacity="0"/>
+      <stop offset=".4" stop-color="#bdc0c3" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#edcb88"/>
     </linearGradient>
     <path id="beam" d="M1 178C95 118 206 192 322 21"/>
   </defs>
@@ -18,7 +18,7 @@
     <path d="M81 176C161 135 91 10 327 40" stroke-dasharray="2 5"/>
     <path d="M25 165C146 160 71 0 331 24"/>
   </g>
-  <g fill="#fff">
+  <g fill="#f4f4f2">
     <circle cx="122" cy="123" r="2.1"/>
     <circle cx="154" cy="60" r="1.6"/>
     <circle cx="280" cy="111" r="2"/>

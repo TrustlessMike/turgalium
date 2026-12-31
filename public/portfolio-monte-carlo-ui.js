@@ -10,8 +10,8 @@
  * Security: All dynamic strings are rendered strictly via textContent / createElement /
  * createElementNS — zero innerHTML interpolation with API data.
  */
-import { createUiIcon } from './turgalium-svg.js?v=13';
-import { createAnalysisToggle } from './analysis-view.js?v=1';
+import { createUiIcon } from './turgalium-svg.js?v=14';
+import { createAnalysisToggle } from './analysis-view.js?v=2';
 
 (() => {
 
@@ -97,7 +97,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
   ];
 
   const REGIMES = [
-    { id: 'all_weather', label: 'All-Weather Blend', short: 'All-Weather', color: 'var(--chart-blue)', wide: true },
+    { id: 'all_weather', label: 'All-Weather Blend', short: 'All-Weather', color: 'var(--ink-0)', wide: true },
     { id: 'bull', label: 'Bull Market', short: 'Bull Market', color: 'var(--allow)' },
     { id: 'sideways', label: 'Calm Sideways', short: 'Calm Sideways', color: 'var(--ink-3)' },
     { id: 'bear', label: 'Bear Market', short: 'Bear Market', color: 'var(--hold)' },
@@ -115,25 +115,25 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       key: 'stable_yield',
       label: 'USD Yield Vaults',
       desc: 'Dollar-pegged lending vaults for steady income and minimal drops',
-      color: '#42d9bd',
+      color: 'var(--pmc-action)',
     },
     {
       key: 'sol_staking',
       label: 'SOL Staking (LSTs)',
       desc: 'Liquid-staked SOL earning native staking rewards with upside',
-      color: '#a790ff',
+      color: 'var(--pmc-slate)',
     },
     {
       key: 'jlp_fees',
       label: 'JLP Fee Harvester',
       desc: 'Perpetual exchange liquidity pool collecting live trader fees',
-      color: '#5da6ff',
+      color: 'var(--pmc-ink-0)',
     },
     {
       key: 'sol_loop',
       label: 'SOL/JLP Growth Loops',
       desc: 'Capped-leverage yield loops for stronger upside and sharper swings',
-      color: '#f4ad54',
+      color: 'var(--pmc-bronze)',
     },
   ];
 
@@ -161,22 +161,22 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
   const SLEEVE_META = {
     stable_yield: {
       label: 'USD Yield Vaults',
-      color: '#42d9bd',
+      color: 'var(--pmc-action)',
       actionNote: 'Park in dollar-pegged Solana lending vaults for steady income and downside cushion.',
     },
     sol_staking: {
       label: 'SOL Staking (LSTs)',
-      color: '#a790ff',
+      color: 'var(--pmc-slate)',
       actionNote: 'Hold liquid-staked SOL (JitoSOL, jupSOL, or INF) to earn staking yield plus SOL upside.',
     },
     jlp_fees: {
       label: 'JLP Fee Harvester',
-      color: '#5da6ff',
+      color: 'var(--pmc-ink-0)',
       actionNote: 'Allocate to Jupiter Perps liquidity (JLP) to capture live trader fees without leverage.',
     },
     sol_loop: {
       label: 'SOL/JLP Growth Loops',
-      color: '#f4ad54',
+      color: 'var(--pmc-bronze)',
       actionNote: 'Use capped-leverage growth loops for higher upside and monitor health factor during dips.',
     },
   };
@@ -836,7 +836,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     const image = el('img');
     image.alt = '';
     image.width = image.height = 100;
-    image.src = '/art/portfolio.webp?v=2';
+    image.src = '/art/portfolio.webp?v=3';
     art.appendChild(image);
 
     const fanCard = buildFanChartShell();
@@ -1173,6 +1173,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     panel.setAttribute('aria-label', 'Simulation controls');
 
     const head = el('div', 'pmc-controls-head');
+    dom.controlsHead = head;
     head.appendChild(el('h2', 'pmc-panel-title', 'Your plan'));
     const resetBtn = el('button', 'pmc-reset-link', 'Reset');
     resetBtn.type = 'button';
@@ -1216,7 +1217,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     // Monthly Addition / DCA
     const monthlyCtrl = buildNumberSliderControl({
       idPrefix: 'pmcMonthly',
-      label: 'Add each month',
+      label: 'Monthly deposit',
       prefix: '$',
       min: 0,
       max: MAX_MONTHLY_ADDITION,
@@ -1243,7 +1244,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     const period = el('label', 'pmc-control-row analysis-summary');
     const horizonSelect = el('select', 'pmc-period');
     horizonSelect.id = 'pmcPeriod';
-    period.append(el('span', 'pmc-label', 'Time period'), horizonSelect);
+    period.append(el('span', 'pmc-label', 'Period'), horizonSelect);
     function changeHorizon(days) {
       state.horizonDays = days;
       state.activePresetId = null;
@@ -1437,9 +1438,9 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
 
     const legend = el('div', 'pmc-legend');
     const items = [
-      { type: 'line', color: 'var(--chart-blue)', label: 'Typical path (median)' },
-      { type: 'swatch', color: 'rgba(117, 179, 255, 0.25)', label: 'Middle half (25% to 75%)' },
-      { type: 'swatch', color: 'rgba(117, 179, 255, 0.12)', label: 'Wide range (10% to 90%)' },
+      { type: 'line', color: 'var(--pmc-action)', label: 'Typical path (median)' },
+      { type: 'swatch', color: 'var(--pmc-range-middle-swatch)', label: 'Middle half (25% to 75%)' },
+      { type: 'swatch', color: 'var(--pmc-range-wide)', label: 'Wide range (10% to 90%)' },
       { type: 'dash', color: 'var(--allow)', label: 'Your goal' },
       { type: 'dash', color: 'var(--ink-3)', label: 'Total put in' },
     ];
@@ -1452,7 +1453,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       } else if (it.type === 'swatch') {
         const s = el('span', 'pmc-legend-swatch');
         s.style.backgroundColor = it.color;
-        s.style.border = '1px solid rgba(117, 179, 255, 0.35)';
+        s.style.border = '1px solid var(--pmc-range-edge)';
         wrap.appendChild(s);
       } else {
         const d = el('span', 'pmc-legend-dash');
@@ -1515,7 +1516,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     const legend = el('div', 'pmc-legend');
     [
       { color: 'var(--allow)', label: 'Hit your goal' },
-      { color: 'var(--chart-blue)', label: 'Profitable (above money put in)' },
+      { color: 'var(--pmc-action)', label: 'Profitable (above money put in)' },
       { color: 'var(--block)', label: 'Below total money put in' },
     ].forEach((it) => {
       const item = el('span', 'pmc-legend-item');
@@ -1714,6 +1715,11 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
 
   function syncHintsAndPresets() {
     if (!dom.principalCtrl) return;
+    dom.controlsHead.classList.toggle('is-default',
+      state.activePresetId === 'balanced_growth' && !state.userPinnedPortfolio &&
+      state.principalUsd === DEFAULT_STATE.principalUsd &&
+      state.monthlyContributionUsd === DEFAULT_STATE.monthlyContributionUsd &&
+      state.horizonDays === DEFAULT_STATE.horizonDays);
     const totalContrib = getEstimatedTotalContributed();
     const targetValue = getEstimatedTargetValue();
 
@@ -2650,7 +2656,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     if (rec.portfolioId === 'safe_vaults') {
       simpleRisk = 'If yields fall, reaching your goal could take longer or require larger deposits.';
     } else if (toughest?.regimeId === 'stress' && Number.isFinite(toughest.p95MaxDrawdownPct)) {
-      simpleRisk = `In a simulated flash crash, this mix could fall ${toughest.p95MaxDrawdownPct}% or more from its peak.`;
+      simpleRisk = `A simulated flash crash could cut this balance by ${toughest.p95MaxDrawdownPct}% or more from its peak.`;
     }
     if (simpleRisk) {
       risk.classList.add('analysis-detail');
@@ -2721,7 +2727,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     const r = 55;
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - clamp(oddsPct, 0, 100) / 100);
-    const arcColor = oddsPct >= 65 ? 'var(--allow)' : oddsPct >= 40 ? 'var(--chart-blue)' : 'var(--hold)';
+    const arcColor = oddsPct >= 65 ? 'var(--allow)' : oddsPct >= 40 ? 'var(--pmc-action)' : 'var(--block)';
 
     const svg = svgEl('svg', {
       class: 'pmc-gauge-svg',
@@ -2976,7 +2982,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     svg.appendChild(
       svgEl('path', {
         d: buildAreaPath('p90', 'p10'),
-        fill: 'rgba(117, 179, 255, 0.11)',
+        fill: 'var(--pmc-range-wide)',
       })
     );
 
@@ -2984,7 +2990,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
     svg.appendChild(
       svgEl('path', {
         d: buildAreaPath('p75', 'p25'),
-        fill: 'rgba(117, 179, 255, 0.22)',
+        fill: 'var(--pmc-range-middle)',
       })
     );
 
@@ -2993,7 +2999,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       svgEl('path', {
         d: buildLinePath('p90'),
         fill: 'none',
-        stroke: 'rgba(117, 179, 255, 0.42)',
+        stroke: 'var(--pmc-range-edge)',
         'stroke-width': 1.5,
       })
     );
@@ -3001,7 +3007,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       svgEl('path', {
         d: buildLinePath('p10'),
         fill: 'none',
-        stroke: 'rgba(117, 179, 255, 0.42)',
+        stroke: 'var(--pmc-range-edge)',
         'stroke-width': 1.5,
       })
     );
@@ -3072,7 +3078,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       svgEl('path', {
         d: buildLinePath('p50'),
         fill: 'none',
-        stroke: 'var(--chart-blue)',
+        stroke: 'var(--pmc-action)',
         'stroke-width': 3.2,
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
@@ -3087,7 +3093,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
         cx: xAt(lastIdx).toFixed(1),
         cy: yAt(lastPt.p50).toFixed(1),
         r: 5,
-        fill: 'var(--chart-blue)',
+        fill: 'var(--pmc-action)',
         stroke: 'var(--bg-surface)',
         'stroke-width': 2,
       })
@@ -3105,8 +3111,8 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       'stroke-dasharray': '4 3',
     });
     const dotP90 = svgEl('circle', { r: 5, fill: 'var(--allow)', stroke: 'var(--bg-surface)', 'stroke-width': 2 });
-    const dotP50 = svgEl('circle', { r: 6.5, fill: 'var(--chart-blue)', stroke: 'var(--bg-surface)', 'stroke-width': 2.5 });
-    const dotP10 = svgEl('circle', { r: 5, fill: 'var(--hold)', stroke: 'var(--bg-surface)', 'stroke-width': 2 });
+    const dotP50 = svgEl('circle', { r: 6.5, fill: 'var(--pmc-action)', stroke: 'var(--bg-surface)', 'stroke-width': 2.5 });
+    const dotP10 = svgEl('circle', { r: 5, fill: 'var(--block)', stroke: 'var(--bg-surface)', 'stroke-width': 2 });
     crosshair.append(vLine, dotP90, dotP50, dotP10);
     svg.appendChild(crosshair);
 
@@ -3363,7 +3369,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       const h = (pct / yMax) * plotH;
       const x = pad.left + idx * slotW + barGap / 2;
       const y = pad.top + plotH - h;
-      const fill = bin.meetsGoal ? 'var(--allow)' : bin.isProfit ? 'var(--chart-blue)' : 'var(--block)';
+      const fill = bin.meetsGoal ? 'var(--allow)' : bin.isProfit ? 'var(--pmc-action)' : 'var(--block)';
 
       const rect = svgEl('rect', {
         x: x.toFixed(1),
@@ -3643,7 +3649,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
       allocations
         .filter((a) => safeNum(a.weightPct, 0) > 0)
         .forEach((a) => {
-          const color = BUCKET_COLOR_MAP[a.key] || a.color || 'var(--chart-blue)';
+          const color = BUCKET_COLOR_MAP[a.key] || a.color || 'var(--pmc-action)';
           const seg = el('div', 'pmc-alloc-seg');
           seg.style.width = `${clamp(a.weightPct, 0, 100)}%`;
           seg.style.backgroundColor = color;
@@ -4008,7 +4014,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
           return {
             key: a.key,
             label: meta.label || a.label || String(a.key || 'Sleeve'),
-            color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || 'var(--chart-blue)',
+            color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || 'var(--pmc-action)',
             weightPct: roundWeight(a.weightPct),
             actionNote: meta.actionNote || '',
           };
@@ -4157,8 +4163,7 @@ import { createAnalysisToggle } from './analysis-view.js?v=1';
 
     // 3 Plain-English Execution Steps
     const stepsSection = el('details', 'pmc-plan-steps');
-    stepsSection.open = document.documentElement.dataset.uiMode === 'pro' ||
-      Boolean(dom.actionPlanBody.closest('.analysis-open'));
+    stepsSection.open = Boolean(dom.actionPlanBody.closest('.analysis-open'));
     stepsSection.appendChild(el('summary', 'pmc-drawer-section-title', 'Plan checklist'));
     const stepsList = el('ol', 'pmc-drawer-steps');
     steps.forEach((st, idx) => {

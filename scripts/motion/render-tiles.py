@@ -1,9 +1,10 @@
 """Render the homepage artwork from the repo root with Blender 5.
-blender -b -t 6 --factory-startup --python-exit-code 1 -P scripts/motion/render-tiles.py -- /tmp/tiles 960 20
+blender -b -t 6 --factory-startup --python-exit-code 1 -P scripts/motion/render-tiles.py -- /tmp/tiles 960 24
 cwebp -q 94 -m 6 /tmp/tiles/sol.png -o public/art/sol-tile.webp
 cwebp -q 94 -m 6 /tmp/tiles/usdc.png -o public/art/usdc-tile.webp
 
-For the optional film camera sequence, see export-film.py.
+For the optional film camera sequence, see export-film.py. Append
+--cycles-device CPU to either render command to skip Metal on a shared Mac.
 """
 import math
 import sys
@@ -13,6 +14,9 @@ import bpy
 from mathutils import Vector
 
 args = sys.argv[sys.argv.index('--') + 1:]
+cpu_only = args[-2:] == ['--cycles-device', 'CPU']
+if cpu_only:
+    args = args[:-2]
 folder, size, samples = args[:3]
 out = Path(folder).resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -20,7 +24,7 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = 'CYCLES'
 prefs = bpy.context.preferences.addons['cycles'].preferences
-if sys.platform == 'darwin':
+if sys.platform == 'darwin' and not cpu_only:
     prefs.compute_device_type = 'METAL'
     prefs.refresh_devices()
     for device in prefs.devices:
@@ -35,7 +39,7 @@ scene.render.resolution_x = scene.render.resolution_y = int(size)
 scene.render.resolution_percentage = 100
 scene.view_settings.view_transform = 'Khronos PBR Neutral'
 scene.world = bpy.data.worlds.new('Studio')
-scene.world.color = (0.36, 0.39, 0.55)
+scene.world.color = (.36, .37, .38)
 bpy.ops.object.camera_add(location=(0, -8, 8.6))
 cam = scene.camera = bpy.context.object
 cam.data.type = 'ORTHO'
@@ -45,7 +49,7 @@ cam.rotation_euler = (-cam.location).to_track_quat('-Z','Y').to_euler()
 
 def material(name, color, metal=0, rough=.2, glass=0, light=0):
     mat = bpy.data.materials.new(name)
-    if not mat.use_nodes:
+    if mat.node_tree is None:
         mat.use_nodes = True
     p = mat.node_tree.nodes['Principled BSDF']
     for key, value in [('Base Color', (*color,1)), ('Metallic',metal), ('Roughness',rough),
@@ -98,24 +102,25 @@ def strip(pos, length, width, color, power):
     obj.data.energy, obj.data.color = power, color
 
 
-strip((-3.8,5.7,5.3),4,1.4,(.63,.73,1),65)
-strip((-4,-3,5),5,2,(.85,.91,1),340)
-strip((3.5,4,3),5,.8,(.53,.77,1),480)
-strip((-4.5,2.8,1),4,.6,(.8,.48,1),340)
-strip((5,-1,.7),4,.5,(.37,1,1),220)
-strip((0,-4,-1),3,.3,(.47,.33,1),95)
-ice = material('Crystal',(.69,.82,1),.1,.083,.86)
-indigo = material('Iris',(.083,.032,.85),.45,.18,.28,.13)
-chrome = material('Palladium',(.64,.75,.97),.95,.17)
-rim = material('Opal',(.51,.83,1),.15,.17,.28,1.65)
-dark = material('Obsidian',(.006,.008,.022),.58,.21)
-slab('Glass foot',4.35,-.75,.26,ice,.09)
-slab('Violet shadow',4.12,-.59,.095,indigo,.04)
-slab('Light guide',4.14,-.495,.06,rim,.024)
-slab('Prism',4.25,-.30,.30,ice,.065)
-slab('Violet core',4.04,-.08,.13,indigo,.055)
-slab('Glow',4.04,.025,.057,rim,.024)
-slab('Frame',4.03,.24,.32,chrome,.095)
+strip((-3.8,5.7,5.3),4,1.4,(1,.96,.87),65)
+strip((-4,-3,5),5,2,(1,.98,.94),315)
+strip((3.5,4,3),5,.8,(.93,.96,1),390)
+strip((-4.5,2.8,1),4,.6,(1,.83,.58),265)
+strip((5,-1,.7),4,.5,(1,.94,.80),190)
+strip((0,-4,-1),3,.3,(1,.87,.65),70)
+glass = material('Smoked glass',(.19,.20,.22),.23,.16,.62)
+graphite = material('Graphite',(.045,.05,.055),.72,.26)
+chrome = material('Palladium',(.54,.56,.58),.95,.2)
+gold = material('Brushed champagne',(.85,.565,.23),.83,.29,0,.18)
+gold.node_tree.nodes['Principled BSDF'].inputs['Anisotropic'].default_value = .48
+dark = material('Obsidian',(.009,.011,.014),.58,.23)
+slab('Glass foot',4.35,-.75,.26,glass,.09)
+slab('Shadow',4.12,-.59,.095,graphite,.04)
+slab('Lower inlay',4.14,-.495,.06,chrome,.024)
+slab('Prism',4.25,-.30,.30,glass,.065)
+slab('Core',4.04,-.08,.13,graphite,.055)
+slab('Gold inlay',4.04,.025,.057,gold,.024)
+frame = slab('Frame',4.03,.24,.32,chrome,.095)
 top = slab('Cap',3.97,.375,.20,dark,.084)
 bars = []
 for i, colors in enumerate([((.05,.57,1),(.02,1,.56)), ((.24,.15,1),(.02,.87,.75)), ((.57,.036,1),(.08,.41,1))]):
@@ -142,7 +147,7 @@ if len(args) == 3:
 for ob in bars:
     ob.hide_render = True
 top.data.materials[0] = material('Ocean',(.009,.084,.52),.41,.22)
-white = material('Ivory',(.95,1,1),.13,.21,0,.27)
+white = material('Ivory',(1,1,.98),.13,.21,0,.27)
 # Extrude the original white paths, leaving off the background disk.
 existing = set(scene.objects)
 bpy.ops.import_curve.svg(filepath=str(Path('public/logos/usdc.svg').resolve()))
@@ -166,14 +171,15 @@ if len(args) == 3:
 if len(args) > 3:
     for ob in art:
         ob.hide_render = True
-    top.data.materials[0] = material('Ultramarine',(.066,.033,.7),.24,.23,0,.25)
-    pale = material('Lavender',(.45,.58,1),.27,.25,0,.3)
+    top.data.materials[0] = graphite
+    frame.data.materials[0] = gold
+    pale = material('Pale champagne',(.95,.72,.37),.52,.25,0,.27)
     def mark(points, mat):
         prism('Hourglass', [((x-y)/math.sqrt(2),(x+y)/math.sqrt(2)) for x,y in points],
               .515,.082,mat,.012)
     mark([(-1.3,1.05),(0,-.4),(1.3,1.05)],white)
-    mark([(0,-.4),(-.36,0),(-.98,-1.02),(0,-1.02)],pale)
-    mark([(0,-.4),(0,-1.02),(.98,-1.02),(.36,0)],white)
+    mark([(0,-.4),(-.36,0),(-.98,-1.02),(0,-1.02)],gold)
+    mark([(0,-.4),(0,-1.02),(.98,-1.02),(.36,0)],pale)
     from mathutils import Matrix
     scene.render.use_persistent_data = True
     count = int(args[3])
@@ -182,5 +188,7 @@ if len(args) > 3:
         rot = Matrix.Rotation(t*math.pi/4, 3, 'Z') @ Matrix.Rotation((1-t)*.85, 3, 'X')
         cam.rotation_euler = rot.to_euler()
         cam.location = rot @ Vector((0,0,10))
-        cam.data.ortho_scale = 5.8 - t*1.33
+        # The rotating foot extends outside the original 196px frame.
+        # Ten extra pixels per side in film.css keep it intact at the same zoom.
+        cam.data.ortho_scale = (5.8 - t*1.33) * (216 / 196)
         render(f'brand{i:02}')

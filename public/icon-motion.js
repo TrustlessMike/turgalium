@@ -12,7 +12,7 @@ function sheetFor(name) {
   if (!sheets.has(name)) {
     const sheet = new Image();
     sheet.fetchPriority = 'low';
-    sheet.src = `/art/motion/${name}.webp?v=1`;
+    sheet.src = `/art/motion/${name}.webp?v=2`;
     sheets.set(name, sheet.decode().then(() => sheet).catch(() => {
       sheets.delete(name);
       return null;

@@ -465,7 +465,7 @@ export function renderConvergenceSvg(plan, scan) {
           ? `<!-- Stage 4B: Protocol Treasury Fee Vault -->
       <g transform="translate(${col4X}, ${feeY})">
         <rect width="${col4W}" height="52" rx="10" fill="var(--bg-surface)" stroke="var(--border)" />
-        <image href="/logos/turgalium.svg?v=6" x="12" y="16" width="18" height="18" />
+        <image href="/logos/turgalium.svg?v=7" x="12" y="16" width="18" height="18" />
         <text x="36" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="var(--ink-0)">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
         <text x="36" y="40" font-family="JetBrains Mono, monospace" font-size="13" fill="var(--ink-2)">$${escapeXml(feeUsd)} → Treasury</text>
       </g>`
@@ -518,19 +518,15 @@ function buildHeroSvgMarkup() {
     const attrs = `data-hero-chain="${chain.id}"`;
     dynDefs.push(`
       <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${sx}" y1="${sy}" x2="${HERO_CX}" y2="${HERO_CY}">
-        <stop stop-color="${chain.color}"/><stop offset="1" stop-color="#7561ff"/>
-      </linearGradient>
-      <radialGradient id="tg-halo-${chain.id}">
-        <stop stop-color="${chain.color}" stop-opacity=".76"/>
-        <stop offset="1" stop-color="${chain.color}" stop-opacity="0"/>
-      </radialGradient>`);
+        <stop stop-color="#a4a8ac" stop-opacity=".72"/><stop offset="1" stop-color="#e7c179"/>
+      </linearGradient>`);
     conduits.push(`<path d="${d}" stroke="url(#${gradId})" class="tg-hero-conduit-flow" ${attrs}/>`);
     pulses.push(`
       <g class="tg-hero-pulse" ${attrs} opacity="0" pointer-events="none">
         <path d="${d}" class="tg-hero-trail" fill="none" stroke="url(#${gradId})" stroke-width="4" stroke-linecap="round"/>
         <g class="tg-hero-token">
-          <circle r="21" fill="url(#tg-halo-${chain.id})"/>
-          <circle r="5.5" fill="white" stroke="${chain.color}" stroke-width="2"/>
+          <circle r="21" fill="url(#tg-token-halo)"/>
+          <circle r="5.5" fill="#f4f4f2" stroke="#e7c179" stroke-width="2"/>
         </g>
       </g>`);
 
@@ -538,13 +534,13 @@ function buildHeroSvgMarkup() {
     const scale = r / (chain.solid ? 14.8 : 12.8);
     nodes.push(`
       <g class="tg-hero-node" ${attrs} transform="translate(${sx}, ${sy})" tabindex="${index === 0 ? 0 : -1}" role="img" aria-label="${escapeXml(chain.name)} to Solana">
-        <circle pointer-events="none" class="tg-hero-beacon" fill="none" r="${r}" stroke="${chain.color}" stroke-width="2" opacity="0"/>
+        <circle pointer-events="none" class="tg-hero-beacon" fill="none" r="${r}" stroke="#edcb88" stroke-width="2" opacity="0"/>
         <g class="tg-hero-node-body">
-          <circle cy="2" r="${r+5}" fill="none" stroke="${chain.color}" stroke-width="2.5" class="tg-hero-node-ring"/>
-          <circle cy="4" r="${r}" fill="url(#tg-edge)" stroke="#272956"/>
-          <circle cy="2" r="${r}" fill="#111535" stroke="url(#tg-spectrum)" stroke-width="1.4"/>
+          <circle cy="2" r="${r+5}" fill="none" stroke="#edcb88" stroke-width="2.5" class="tg-hero-node-ring"/>
+          <circle cy="4" r="${r}" fill="url(#tg-edge)" stroke="#303337"/>
+          <circle cy="2" r="${r}" fill="#1c1f22" stroke="url(#tg-spectrum)" stroke-width="1.4"/>
           <circle r="${r}" fill="url(#tg-rim)" stroke="url(#tg-rim)" stroke-width="1.2" class="tg-hero-node-disc"/>
-          <circle r="${r-2}" fill="#101332"/>
+          <circle r="${r-2}" fill="#101214"/>
           <circle r="${r-4.4}" fill="${chain.solid ? chain.color : 'url(#tg-porcelain)'}" stroke="url(#tg-rim)" stroke-width="1.15"/>
           <g transform="scale(${scale}) translate(-12 -12)"><use href="#tg-hero-icon-${chain.id}"/></g>
           <circle r="${r-5}" fill="url(#tg-specular)"/>
@@ -556,41 +552,45 @@ function buildHeroSvgMarkup() {
     <svg id="turgaliumHeroSvg" class="tg-hero-svg" viewBox="0 0 640 530" role="group" aria-label="Source networks. Use arrow keys to explore routes." xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="tg-edge">
-          <stop stop-color="#36377e"/><stop offset=".14" stop-color="#91bff4"/>
-          <stop offset=".25" stop-color="#49468f"/><stop offset=".55" stop-color="#2c2868"/>
-          <stop offset=".82" stop-color="#8881f3"/><stop offset=".96" stop-color="#cbdcff"/><stop offset="1" stop-color="#373484"/>
+          <stop stop-color="#303337"/><stop offset=".14" stop-color="#bdc0c3"/>
+          <stop offset=".25" stop-color="#484c50"/><stop offset=".55" stop-color="#151719"/>
+          <stop offset=".82" stop-color="#777b7f"/><stop offset=".96" stop-color="#d5d4d0"/><stop offset="1" stop-color="#303337"/>
         </linearGradient>
         <linearGradient id="tg-rim" x1=".14" y1=".04" x2=".78" y2="1">
-          <stop stop-color="#fafbff"/><stop offset=".2" stop-color="#b4ccff"/>
-          <stop offset=".39" stop-color="#565390"/><stop offset=".57" stop-color="#e2dfff"/>
-          <stop offset=".77" stop-color="#7474ce"/><stop offset="1" stop-color="#94f4ff"/>
+          <stop stop-color="#f4f4f2"/><stop offset=".2" stop-color="#bdc0c3"/>
+          <stop offset=".39" stop-color="#484c50"/><stop offset=".57" stop-color="#dededb"/>
+          <stop offset=".77" stop-color="#777b7f"/><stop offset="1" stop-color="#c6b698"/>
         </linearGradient>
         <linearGradient id="tg-porcelain" x2=".45" y2="1">
-          <stop stop-color="#fff"/><stop offset=".6" stop-color="#fafbff"/><stop offset="1" stop-color="#e6ebff"/>
+          <stop stop-color="#fff"/><stop offset=".6" stop-color="#f4f4f2"/><stop offset="1" stop-color="#dededb"/>
         </linearGradient>
         <linearGradient id="tg-specular" x2=".42" y2="1">
           <stop stop-color="white" stop-opacity=".35"/><stop offset=".43" stop-color="white" stop-opacity="0"/>
         </linearGradient>
+        <radialGradient id="tg-token-halo">
+          <stop stop-color="#edcb88" stop-opacity=".52"/>
+          <stop offset="1" stop-color="#e7c179" stop-opacity="0"/>
+        </radialGradient>
         <radialGradient id="tg-hero-sol-bloom">
-          <stop stop-color="#7164ff" stop-opacity=".53"/>
-          <stop offset=".51" stop-color="#9baeff" stop-opacity=".25"/>
-          <stop offset="1" stop-color="#cbd2ff" stop-opacity="0"/>
+          <stop stop-color="#edcb88" stop-opacity=".16"/>
+          <stop offset=".51" stop-color="#bdc0c3" stop-opacity=".08"/>
+          <stop offset="1" stop-color="#a4a8ac" stop-opacity="0"/>
         </radialGradient>
         <radialGradient id="tg-shadow">
-          <stop stop-color="#37288c" stop-opacity=".54"/>
-          <stop offset="1" stop-color="#5046e6" stop-opacity="0"/>
+          <stop stop-color="#0a0b0d" stop-opacity=".9"/>
+          <stop offset="1" stop-color="#0a0b0d" stop-opacity="0"/>
         </radialGradient>
         <linearGradient id="tg-flare">
-          <stop stop-color="#a8d6ff" stop-opacity="0"/>
-          <stop offset=".6" stop-color="#fff" stop-opacity=".95"/>
-          <stop offset="1" stop-color="#c9afff" stop-opacity="0"/>
+          <stop stop-color="#e7c179" stop-opacity="0"/>
+          <stop offset=".6" stop-color="#f4f4f2" stop-opacity=".95"/>
+          <stop offset="1" stop-color="#edcb88" stop-opacity="0"/>
         </linearGradient>
         <clipPath id="tg-reveal"><rect x="-424" y="-150" width="280" height="300" transform="rotate(22)"/></clipPath>
         <clipPath id="tg-surface">
           <path d="M-19 -82 Q0 -96 19 -82 L102 -20 Q121 0 104 19 L19 99 Q0 115 -19 99 L-104 19 Q-121 0 -102 -20 Z"/>
         </clipPath>
         <linearGradient id="tg-spectrum">
-          <stop stop-color="#875eff"/><stop offset=".5" stop-color="#6779ff"/><stop offset="1" stop-color="#3ddbe2"/>
+          <stop stop-color="#8d754e"/><stop offset=".5" stop-color="#edcb88"/><stop offset="1" stop-color="#a48651"/>
         </linearGradient>
         ${dynDefs.join('')}
         <g id="tg-hero-icon-ethereum">
@@ -648,11 +648,11 @@ function buildHeroSvgMarkup() {
       </defs>
       <g class="tg-hero-content">
         <ellipse cx="320" cy="275" rx="306" ry="238" fill="url(#tg-hero-sol-bloom)"/>
-        <g class="tg-hero-orbit" fill="none" stroke="#c1ccf8" stroke-width="1">
+        <g class="tg-hero-orbit" fill="none" stroke="#bdc0c3" stroke-width="1">
           <ellipse cx="320" cy="265" rx="302" ry="235" stroke-dasharray="2 6"/>
           <ellipse cx="320" cy="265" rx="${HERO_RX}" ry="${HERO_RY}"/>
-          <ellipse cx="320" cy="265" rx="213" ry="166" stroke="#fff" stroke-opacity=".86"/>
-          <ellipse cx="320" cy="265" rx="147" ry="114" stroke="#fff"/>
+          <ellipse cx="320" cy="265" rx="213" ry="166" stroke-opacity=".86"/>
+          <ellipse cx="320" cy="265" rx="147" ry="114"/>
         </g>
         <g class="tg-routes">
           ${conduits.join('')}
@@ -665,8 +665,8 @@ function buildHeroSvgMarkup() {
         <g transform="translate(320 259)" pointer-events="none">
           <ellipse class="tg-shadow" cy="69" rx="127" ry="54" fill="url(#tg-shadow)"/>
           <g id="tg-hero-solana-home">
-            <image class="tg-sol" href="/art/sol-tile.webp" x="-120" y="-120" width="240" height="240"/>
-            <image class="tg-usdc" href="/art/usdc-tile.webp" x="-120" y="-120" width="240" height="240" clip-path="url(#tg-reveal)"/>
+            <image class="tg-sol" href="/art/sol-tile.webp?v=3" x="-120" y="-120" width="240" height="240"/>
+            <image class="tg-usdc" href="/art/usdc-tile.webp?v=3" x="-120" y="-120" width="240" height="240" clip-path="url(#tg-reveal)"/>
             <g clip-path="url(#tg-surface)">
               <rect class="tg-gleam" x="-172" y="-150" width="48" height="300" transform="rotate(22)" fill="url(#tg-flare)"/>
             </g>
@@ -725,7 +725,7 @@ function createHeroLight(canvas) {
         ctx.moveTo(-.02 * w, start * h);
         ctx.bezierCurveTo(.17 * w, crest * h, .22 * w, (join - slope) * h, .42 * w, join * h);
         ctx.bezierCurveTo(.62 * w, (join + slope) * h, .84 * w, bend * h, 1.02 * w, finish * h);
-        ctx.globalAlpha = .045 + .07 * f + (i % 15 === 0 ? .14 : 0);
+        ctx.globalAlpha = .025 + .043 * f + (i % 15 === 0 ? .08 : 0);
         ctx.lineWidth = Math.max(.95, h / 660);
         ctx.stroke();
         if (i % 4 !== 0) continue;
@@ -747,7 +747,7 @@ function createHeroLight(canvas) {
       const y = ((i * i * .56984029) % 1) * h;
       const intensity = .5 + Math.sin(phase + i * 4.73) * .5;
       ctx.globalAlpha = .13 + intensity * (i % 7 === 0 ? .66 : .32);
-      ctx.fillStyle = i % 3 ? '#b9baff' : '#7fe8ff';
+      ctx.fillStyle = i % 3 ? '#a4a8ac' : '#edcb88';
       ctx.beginPath();
       ctx.arc(x, y, (.00065 + (i % 5) * .00034) * h, 0, tau);
       ctx.fill();
@@ -761,10 +761,10 @@ function createHeroLight(canvas) {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     spectrum = ctx.createLinearGradient(0, 0, canvas.width, 0);
-    spectrum.addColorStop(0, '#aa71ff');
-    spectrum.addColorStop(.35, '#5437fa');
-    spectrum.addColorStop(.65, '#486dff');
-    spectrum.addColorStop(1, '#34ffd1');
+    spectrum.addColorStop(0, '#73777b');
+    spectrum.addColorStop(.35, '#484c50');
+    spectrum.addColorStop(.65, '#a48651');
+    spectrum.addColorStop(1, '#edcb88');
     lastFrame = -1;
     draw(turns);
   }

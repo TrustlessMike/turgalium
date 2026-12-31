@@ -8,9 +8,9 @@
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
-import { createUiIcon } from './turgalium-svg.js?v=13';
-import { renderSolHistory, renderSolSummary } from './sol-history.js?v=3';
-import { createAnalysisToggle } from './analysis-view.js?v=1';
+import { createUiIcon } from './turgalium-svg.js?v=14';
+import { renderSolHistory, renderSolSummary } from './sol-history.js?v=4';
+import { createAnalysisToggle } from './analysis-view.js?v=2';
 import {
   getConnectedEvmAddress,
   getConnectedSolanaAddress,
@@ -2635,8 +2635,8 @@ function buildKaminoSparklineSvg(apyPct, uid) {
   const gradId = `kmSpark_${String(uid || 'v').replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const defs = svgNode('defs');
   const lg = svgNode('linearGradient', { id: gradId, x1: '0', y1: '0', x2: '0', y2: '1' });
-  lg.appendChild(svgNode('stop', { offset: '0%', 'stop-color': '#10b981', 'stop-opacity': '0.26' }));
-  lg.appendChild(svgNode('stop', { offset: '100%', 'stop-color': '#10b981', 'stop-opacity': '0.01' }));
+  lg.appendChild(svgNode('stop', { offset: '0%', 'stop-color': 'var(--accent-lime)', 'stop-opacity': '0.26' }));
+  lg.appendChild(svgNode('stop', { offset: '100%', 'stop-color': 'var(--accent-lime)', 'stop-opacity': '0.01' }));
   defs.appendChild(lg);
   svg.appendChild(defs);
 
@@ -2663,7 +2663,7 @@ function buildKaminoSparklineSvg(apyPct, uid) {
     svgNode('path', {
       d: lineD,
       fill: 'none',
-      stroke: 'var(--allow)',
+      stroke: 'var(--accent-lime)',
       'stroke-width': '1.75',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
@@ -2676,18 +2676,19 @@ function buildKaminoSparklineSvg(apyPct, uid) {
         cx: last[0].toFixed(1),
         cy: last[1].toFixed(1),
         r: '2.6',
-        fill: 'var(--allow)',
+        fill: 'var(--accent-lime)',
       })
     );
   }
   return svg;
 }
 
-function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays, slippageCost }) {
-  const w = 700;
+let vaultChartObserver = null;
+
+function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays, slippageCost }, w) {
   const h = 186;
   const padL = 12;
-  const padR = 86;
+  const padR = Math.max(80, 16 + 9 * fmtSimUsd(principal * 1.5).length);
   const padT = 16;
   const padB = 30;
   const plotW = w - padL - padR;
@@ -2727,8 +2728,8 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
 
   const defs = svgNode('defs');
   const lg = svgNode('linearGradient', { id: 'kmGrowthGrad', x1: '0', y1: '0', x2: '0', y2: '1' });
-  lg.appendChild(svgNode('stop', { offset: '0%', 'stop-color': '#10b981', 'stop-opacity': '0.18' }));
-  lg.appendChild(svgNode('stop', { offset: '100%', 'stop-color': '#10b981', 'stop-opacity': '0.01' }));
+  lg.appendChild(svgNode('stop', { offset: '0%', 'stop-color': 'var(--accent-lime)', 'stop-opacity': '0.18' }));
+  lg.appendChild(svgNode('stop', { offset: '100%', 'stop-color': 'var(--accent-lime)', 'stop-opacity': '0.01' }));
   defs.appendChild(lg);
   svg.appendChild(defs);
 
@@ -2750,8 +2751,8 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     const lbl = svgNode('text', {
       x: (padL + plotW + 10).toFixed(1),
       y: (y + 4.5).toFixed(1),
-      fill: 'var(--ink-2)',
-      'font-size': '13',
+      fill: 'var(--ink-0)',
+      'font-size': '14',
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
     });
     lbl.textContent = fmtSimUsd(val);
@@ -2768,13 +2769,15 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
       ? ['Now', '1Y', '2Y', '3Y']
       : ['Now', '3M', '6M', '9M', '1Y'];
   xTicks.forEach((tk, idx) => {
+    // On a narrow phone the two endpoints still identify the full range.
+    if (plotW < 60 * (xTicks.length - 1) && idx > 0 && idx < xTicks.length - 1) return;
     const x = padL + (idx / (xTicks.length - 1)) * plotW;
     const anchor = idx === 0 ? 'start' : idx === xTicks.length - 1 ? 'end' : 'middle';
     const txt = svgNode('text', {
       x: x.toFixed(1),
       y: String(h - 7),
-      fill: 'var(--ink-2)',
-      'font-size': '13',
+      fill: 'var(--ink-0)',
+      'font-size': '14',
       'text-anchor': anchor,
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
     });
@@ -2794,7 +2797,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     svgNode('path', {
       d: makePath(basePts),
       fill: 'none',
-      stroke: '#b2a0ff',
+      stroke: 'var(--ink-0)',
       'stroke-width': '1.5',
       'stroke-dasharray': '2 4',
     })
@@ -2809,12 +2812,12 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
       'stroke-dasharray': '5 4',
     })
   );
-  // Turgalium 0%-Fee (solid emerald)
+  // Turgalium 0%-Fee (solid gold)
   svg.appendChild(
     svgNode('path', {
       d: tgLine,
       fill: 'none',
-      stroke: 'var(--allow)',
+      stroke: 'var(--accent-lime)',
       'stroke-width': '2.25',
       'stroke-linecap': 'round',
     })
@@ -2822,7 +2825,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
 
   // Endpoint markers
   const endX = toX(steps);
-  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(tgPts[steps]).toFixed(1), r: '3.5', fill: 'var(--allow)' }));
+  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(tgPts[steps]).toFixed(1), r: '3.5', fill: 'var(--accent-lime)' }));
   svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(curPts[steps]).toFixed(1), r: '2.8', fill: 'var(--ink-3)' }));
 
   return svg;
@@ -3329,15 +3332,16 @@ function renderVaultProfitSimulatorCard(allVaults, activeAddr) {
   }
   chartHead.appendChild(legend);
   chartSection.appendChild(chartHead);
-  chartSection.appendChild(
-    buildKaminoGrowthChartSvg({
-      principal,
-      apyPct,
-      vaultFeeBps,
-      horizonDays,
-      slippageCost,
-    })
-  );
+  // Draw at the actual container width so the tick labels stay 14px.
+  const params = { principal, apyPct, vaultFeeBps, horizonDays, slippageCost };
+  let width = 0;
+  vaultChartObserver = new ResizeObserver(([entry]) => {
+    const next = Math.floor(entry.contentRect.width);
+    if (!next || next === width) return;
+    width = next;
+    chartSection.replaceChildren(chartHead, buildKaminoGrowthChartSvg(params, width));
+  });
+  vaultChartObserver.observe(chartSection);
   card.appendChild(chartSection);
 
   // Horizontal Visual Comparison Bars
@@ -5333,7 +5337,7 @@ function renderSolYieldTabPanel(standaloneHost = null) {
   wrap.id = 'solYieldTabDesk';
 
   if (standaloneHost) {
-    const header = el('header', 'yield-heading lite-only');
+    const header = el('header', 'yield-heading');
     header.append(el('h1', '', 'SOL Yield'), createAnalysisToggle(standaloneHost, wrap.id));
     wrap.appendChild(header);
   }
@@ -5367,7 +5371,7 @@ function renderSolYieldTabPanel(standaloneHost = null) {
 
   // Portfolio simulator handoff
   const bridgeBar = el('div', 'sol-yield-sim-bridge');
-  const bridgeBtn = el('button', 'btn-pill-dark btn-sm', 'Open Portfolio Simulator');
+  const bridgeBtn = el('button', 'btn-pill-dark btn-sm', 'Open simulator');
   bridgeBtn.appendChild(createUiIcon('forward', 16));
   bridgeBtn.type = 'button';
   bridgeBtn.dataset.jumpView = 'portfolio';
@@ -5395,6 +5399,8 @@ function renderStandaloneSolYieldView() {
 }
 
 function renderSolanaPositionMonitor() {
+  vaultChartObserver?.disconnect();
+  vaultChartObserver = null;
   renderStandaloneSolYieldView();
   const host = document.getElementById('solanaPositionMonitor');
   if (!host) return;

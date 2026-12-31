@@ -1,9 +1,9 @@
-"""Create the translucent tool, wallet and activity illustrations in Blender 5.
+"""Create the graphite, platinum and champagne-gold tool, wallet and activity illustrations in Blender 5.
 
 From the repo root, run
-blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/tools 448 40
+blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/tools 448 72
 For the animated version, append a frame count and an optional icon name:
-blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/motion 224 32 42
+blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/motion 224 48 42
 python3 scripts/motion/pack-motion.py /tmp/motion
 For still images use cwebp -q 92 -alpha_q 98 -m 6 on the PNGs for public/art.
 """
@@ -22,7 +22,7 @@ out.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = 'CYCLES'
-scene.cycles.samples = int(args[2]) if len(args) > 2 else 40
+scene.cycles.samples = int(args[2]) if len(args) > 2 else 72
 scene.cycles.use_denoising = True
 scene.cycles.max_bounces = 8
 scene.render.use_persistent_data = True
@@ -30,8 +30,8 @@ scene.render.film_transparent = True
 scene.render.resolution_x = scene.render.resolution_y = int(args[1]) if len(args) > 1 else 448
 scene.render.resolution_percentage = 100
 scene.view_settings.view_transform = 'Khronos PBR Neutral'
-scene.world = bpy.data.worlds.new('Soft blue studio')
-scene.world.color = (.27, .31, .66)
+scene.world = bpy.data.worlds.new('Neutral studio')
+scene.world.color = (.46, .47, .48)
 bpy.ops.object.camera_add(location=(4.25, -12, 5.4))
 cam = scene.camera = bpy.context.object
 cam.data.type = 'ORTHO'
@@ -50,32 +50,67 @@ def light(x, y, z, w, h, power, rgb):
     lamp.data.color = rgb
 
 
-light(-3, -4.2, 4, 5.2, 1.6, 410, (.88, .94, 1))
-light(1, 2, 3, 5, .8, 320, (.8, .88, 1))
-light(-4, -.4, 1, 1.2, 4, 310, (.7, .46, 1))
-light(4, 1, .8, .65, 3.8, 280, (.29, .96, 1))
-light(0, -1.5, -4, 5, .7, 105, (.26, .33, 1))
+# Long softboxes draw continuous highlights on the polished bevels. A low,
+# off-axis strip rolls across the metal faces when the pieces turn.
+light(-3, -4.2, 4, 5.2, 2.3, 265, (1, .98, .94))
+light(1, 2, 3, 5, 1, 265, (.95, .97, 1))
+light(-4, -.4, 1, 1.2, 4, 210, (.93, .96, 1))
+light(4, 1, .8, .85, 3.8, 240, (1, .95, .86))
+light(-3.6, -5, -2.8, 3.1, 5.8, 104, (1, .99, .97))
+light(0, -1.5, -4, 5, .7, 95, (.94, .97, 1))
 
 
-def crystal(name, color, highlight):
+def metal(name, color, metallic, rough, *, highlight=None, brush=False, glow=0):
     mat = bpy.data.materials.new(name)
     if mat.node_tree is None:
         mat.use_nodes = True
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     shader = nodes['Principled BSDF']
-    for key, value in [('Metallic', .45), ('Roughness', .145), ('Coat Weight', .5),
-                       ('Transmission Weight', .22), ('Emission Strength', .22)]:
-        shader.inputs[key].default_value = value
-    texture = nodes.new('ShaderNodeTexCoord')
-    separate = nodes.new('ShaderNodeSeparateXYZ')
-    links.new(texture.outputs['Generated'], separate.inputs[0])
-    gradient = nodes.new('ShaderNodeValToRGB')
-    for stop, rgb in zip(gradient.color_ramp.elements, [color, highlight]):
-        stop.color = (*rgb, 1)
-    links.new(separate.outputs['Z'], gradient.inputs[0])
-    for key in ['Base Color', 'Emission Color']:
-        links.new(gradient.outputs[0], shader.inputs[key])
+    shader.inputs['Base Color'].default_value = (*color, 1)
+    shader.inputs['Metallic'].default_value = metallic
+    shader.inputs['Roughness'].default_value = rough
+    shader.inputs['Coat Weight'].default_value = .12
+    shader.inputs['Emission Color'].default_value = (*color, 1)
+    shader.inputs['Emission Strength'].default_value = glow
+    if highlight or brush:
+        coords = nodes.new('ShaderNodeTexCoord')
+    if highlight:
+        separate = nodes.new('ShaderNodeSeparateXYZ')
+        links.new(coords.outputs['Generated'], separate.inputs[0])
+        gradient = nodes.new('ShaderNodeValToRGB')
+        for stop, rgb in zip(gradient.color_ramp.elements, [color, highlight]):
+            stop.color = (*rgb, 1)
+        links.new(separate.outputs['Z'], gradient.inputs[0])
+        links.new(gradient.outputs[0], shader.inputs['Base Color'])
+    if brush:
+        # Object-space grain follows each moving piece. Vary only roughness
+        # so the fine strokes disappear gracefully at the smaller sprite size.
+        shader.inputs['Anisotropic'].default_value = .32
+        stretch = nodes.new('ShaderNodeVectorMath')
+        stretch.operation = 'MULTIPLY'
+        stretch.inputs[1].default_value = (1.3, 1.3, 84)
+        grain = nodes.new('ShaderNodeTexNoise')
+        grain.inputs['Scale'].default_value = 1
+        grain.inputs['Detail'].default_value = 1
+        amount = nodes.new('ShaderNodeMapRange')
+        amount.inputs['To Min'].default_value = rough - .045
+        amount.inputs['To Max'].default_value = rough + .045
+        links.new(coords.outputs['Object'], stretch.inputs[0])
+        links.new(stretch.outputs['Vector'], grain.inputs['Vector'])
+        links.new(grain.outputs['Fac'], amount.inputs['Value'])
+        links.new(amount.outputs['Result'], shader.inputs['Roughness'])
     return mat
+
+
+graphite = metal('Graphite', (.052,.057,.063), .72, .35, highlight=(.17,.18,.19))
+gunmetal = metal('Gunmetal', (.11,.12,.13), .78, .325, highlight=(.32,.34,.36))
+deck = metal('Carbon', (.026,.029,.032), .72, .285)
+visor = metal('Black glass', (.006,.007,.009), .38, .145)
+platinum = metal('Satin platinum', (.56,.58,.6), .83, .32, highlight=(.81,.82,.83))
+rim = metal('Polished platinum', (.61,.62,.63), .9, .24)
+gold = metal('Brushed champagne', (.8,.49,.18), .86, .30, highlight=(1,.785,.44), brush=True, glow=.095)
+inlay = metal('Champagne inlay', (.97,.66,.29), .76, .215, glow=.47)
+ivory = metal('Ivory light guides', (1,.92,.75), .24, .25, glow=.65)
 
 
 def extrude(name, shape, depth, mat, bevel, center=(0, 0, 0)):
@@ -127,14 +162,6 @@ def render(name, pose):
             bpy.data.objects.remove(item, do_unlink=True)
 
 
-blue = crystal('Ultraviolet', (.055,.018,.72), (.38,.55,1))
-sky = crystal('Sky', (.055,.12,.86), (.32,.91,1))
-lagoon = crystal('Lagoon', (.008,.17,.46), (.1,1,.76))
-mint = crystal('Mint', (.008,.30,.34), (.44,1,.85))
-purple = crystal('Lilac', (.29,.04,.95), (.96,.59,1))
-iris = crystal('Iris', (.20,.02,.71), (.57,.28,1))
-
-# The miniatures repeat the two luminous seams and dark deck of the film tile.
 def finish(ob, mat, bevel=0):
     ob.data.materials.append(mat)
     for poly in ob.data.polygons:
@@ -193,37 +220,14 @@ def polyline(name, points, radius, mat):
     return ob
 
 
-def metal(name, rgb, metallic=.55, rough=.17, emission=.1, transmission=0):
-    m = bpy.data.materials.new(name)
-    if m.node_tree is None:
-        m.use_nodes = True
-    shader = m.node_tree.nodes['Principled BSDF']
-    for field,value in [('Base Color',(*rgb,1)), ('Metallic',metallic), ('Roughness',rough),
-                        ('Coat Weight',.4), ('Transmission Weight',transmission),
-                        ('Emission Color',(*rgb,1)), ('Emission Strength',emission)]:
-        shader.inputs[field].default_value = value
-    return m
-
-
-steel = metal('Titanium', (.38,.47,.78), .91)
-deck = metal('Midnight', (.009,.014,.065), .66, .22, .03)
-visor = metal('Sapphire visor', (.005,.009,.037), .43, .16, .01)
-ice = metal('Cut glass', (.49,.67,1), .18, .10, 0, .71)
-pearl = metal('Porcelain', (.77,.85,1), .32)
-lilac = metal('Indigo seam', (.37,.22,1), .23, .18, 1.1)
-cyan = metal('Aquatic seam', (.12,.93,1), .19, .14, 1.35)
-aqua = metal('Mint seam', (.05,1,.73), .12, .15, .83)
-violet = metal('Wisteria', (.75,.29,1), .16, .17, 1.1)
-
-
-def base(accent):
-    for z, half, depth, mat in [(-1.60,1.69,.17,ice), (-1.47,1.63,.08,iris),
-                                 (-1.394,1.64,.074,accent), (-1.28,1.68,.15,steel),
-                                 (-1.173,1.62,.065,accent), (-1.06,1.64,.17,deck)]:
+def base():
+    for z, half, depth, mat in [(-1.60,1.69,.17,gunmetal), (-1.47,1.63,.08,deck),
+                                 (-1.394,1.64,.074,rim), (-1.28,1.68,.15,graphite),
+                                 (-1.173,1.62,.065,inlay), (-1.06,1.64,.17,deck)]:
         # Rounded squares with a common diagonal, viewed from slightly above.
-        part = round_panel('Glass tile', (0,0,z), half,half,.57,depth,mat,min(depth*.31,.055))
+        part = round_panel('Machined tile', (0,0,z), half,half,.57,depth,mat,min(depth*.31,.055))
         part.rotation_euler = (math.pi/2,0,-.47)
-    cylinder('Inset', (0,0,-.975),1.34,.026,steel,.01)
+    cylinder('Inset', (0,0,-.975),1.34,.026,rim,.01)
     cylinder('Receiver', (0,0,-.959),1.295,.02,deck,.008)
 
 
@@ -241,16 +245,16 @@ def sparkle(x,y,z,r,mat):
 
 # Two banks of faceted, swept-back fins. The tails and diagonal relief echo
 # the cut through the middle of the hourglass mark.
-base(cyan)
+base()
 fins = []
 arrow = [(-1.62,-.31),(.37,-.31),(.37,-.85),(1.76,0),(.37,.85),(.37,.31),(-1.28,.31)]
-for sign, mat in [(1,sky), (-1,blue)]:
+for sign, mat in [(1,gold), (-1,platinum)]:
     item = extrude('Blade',[(x*sign,z*sign) for x,z in arrow], .52, mat, .088,
                    (0,sign*.06, .66+sign*.70))
     item.rotation_euler.y = -.26
     fin = [(-2.08,-.31),(-1.80,-.31),(-1.46,.31),(-1.74,.31)]
     cut = extrude('Tail', [(x*sign,z*sign) for x,z in fin], .48,
-                  cyan if sign>0 else lilac, .043, item.location)
+                  platinum if sign>0 else gold, .043, item.location)
     cut.rotation_euler.y = -.26
     fins.append((sign, item, cut))
 
@@ -273,15 +277,15 @@ def sweep(t):
 render('sweep', sweep)
 
 # A rising path suspended over the three columns of the simulator.
-base(aqua)
+base()
 bars = []
-for i, mat in enumerate([sky, lagoon, mint]):
+for i, mat in enumerate([gunmetal, platinum, gold]):
     h = .56 + i*.347
     bar = round_panel('Index', ((i-1)*.99,(i-1)*.35,h-.85),.38,h,.105,.75,mat,.078)
     bars.append((bar, h))
 points = [(-1.65,-.60,.87),(-.55,-.55,1.88),(.03,-.47,1.54),(1.40,-.38,2.57)]
-path = polyline('Projection',points,.068,aqua).data.splines[0].points
-joints = [gem(p, .15 if i!=3 else .20, cyan if i!=3 else aqua) for i,p in enumerate(points)]
+path = polyline('Projection',points,.068,inlay).data.splines[0].points
+joints = [gem(p, .15 if i!=3 else .20, ivory if i!=3 else inlay) for i,p in enumerate(points)]
 
 
 def portfolio(t):
@@ -303,20 +307,20 @@ def portfolio(t):
 
 render('portfolio', portfolio)
 
-# The assistant has a smoked glass face, ceramic case and a pair of light guides.
-base(violet)
+# The assistant has a smoked glass face, platinum case and a pair of light guides.
+base()
 head = rig('Gimbal', (0,0,.69))
 parts = set(scene.objects)
 eyes = []
-round_panel('Shell', (0,.06,.69),1.54,1.15,.87,1.54,purple,.27)
-round_panel('Seam', (0,-.565,.73),1.445,1.05,.81,.45,pearl,.12)
+round_panel('Shell', (0,.06,.69),1.54,1.15,.87,1.54,platinum,.27)
+round_panel('Seam', (0,-.565,.73),1.445,1.05,.81,.45,gold,.12)
 round_panel('Face', (0,-.79,.74),1.374,.974,.76,.49,visor,.19)
 for sign in (-1,1):
-    round_panel('Headphone', (sign*1.53,.015,.63),.234,.50,.207,.83,iris,.13)
-    round_panel('Light strip', (sign*1.644,-.34,.65),.054,.283,.048,.18,violet,.038)
-    eyes.append(round_panel('Eye', (sign*.509,-1.055,.81),.139,.355,.136,.136,cyan,.045))
+    round_panel('Headphone', (sign*1.53,.015,.63),.234,.50,.207,.83,graphite,.13)
+    round_panel('Light strip', (sign*1.644,-.34,.65),.054,.283,.048,.18,inlay,.038)
+    eyes.append(round_panel('Eye', (sign*.509,-1.055,.81),.139,.355,.136,.136,inlay,.045))
 attach(head, *(set(scene.objects) - parts))
-stars = [sparkle(1.61,-.16,2.10,.553,purple), sparkle(.92,-.17,2.50,.214,cyan)]
+stars = [sparkle(1.61,-.16,2.10,.553,gold), sparkle(.92,-.17,2.50,.214,ivory)]
 
 
 def assistant(t):
@@ -338,15 +342,15 @@ def assistant(t):
 render('assistant', assistant)
 
 # A real pocket with a raised fastener and the Turgalium inlay.
-round_panel('Back', (-.1,.48,-.40),1.85,1.35,.25,.44,blue,.095)
-back_card = round_panel('Card', (-.18,.22,.60),1.51,1.02,.20,.13,mint,.055,-.29)
-front_card = round_panel('Card', (-.14,-.01,.37),1.56,1.02,.18,.15,sky,.055,-.123)
-round_panel('Binding', (-.1,-.28,-.41),1.85,1.35,.25,.37,ice,.085)
-round_panel('Pocket', (-.1,-.41,-.41),1.83,1.33,.24,.37,iris,.11)
+round_panel('Back', (-.1,.48,-.40),1.85,1.35,.25,.44,graphite,.095)
+back_card = round_panel('Card', (-.18,.22,.60),1.51,1.02,.20,.13,gold,.055,-.29)
+front_card = round_panel('Card', (-.14,-.01,.37),1.56,1.02,.18,.15,platinum,.055,-.123)
+round_panel('Binding', (-.1,-.28,-.41),1.85,1.35,.25,.37,rim,.085)
+round_panel('Pocket', (-.1,-.41,-.41),1.83,1.33,.24,.37,graphite,.11)
 round_panel('Fastener', (1.32,-.69,-.39),.766,.422,.24,.43,deck,.105)
-snap = cylinder('Snap', (1.07,-.935,-.39),.21,.09,cyan,.034,True)
-extrude('Top facet',[(-1.38,.19),(-.8,-.48),(-.22,.19)],.060,pearl,.015,(0,-.631,0))
-extrude('Lower facet',[(-1.22,-.94),(-.38,-.94),(-.8,-.32)],.058,sky,.016,(0,-.622,0))
+snap = cylinder('Snap', (1.07,-.935,-.39),.21,.09,inlay,.034,True)
+extrude('Top facet',[(-1.38,.19),(-.8,-.48),(-.22,.19)],.060,platinum,.015,(0,-.631,0))
+extrude('Lower facet',[(-1.22,-.94),(-.38,-.94),(-.8,-.32)],.058,gold,.016,(0,-.622,0))
 
 
 def wallet(t):
@@ -367,18 +371,18 @@ render('wallet', wallet)
 receipt = [(-1.55,-1.17),(-1.55,1.65),(1.04,1.65),(1.04,-1.17)]
 for i in range(1,9):
     receipt.append((1.04-i*.2878,-1.17 if i%2==0 else -1.49))
-extrude('Paper', list(reversed(receipt)),.32,blue,.065)
-round_panel('Roll',(-.245,.016,1.655),1.55,.245,.215,.55,iris,.097)
+extrude('Paper', list(reversed(receipt)),.32,graphite,.065)
+round_panel('Roll',(-.245,.016,1.655),1.55,.245,.215,.55,platinum,.097)
 entries = []
 for i,w in enumerate([.88,.61,.41]):
-    line = round_panel('Entry',(-1.15+w,-.19,1.035-i*.47),w,.087,.083,.107,pearl,.032)
+    line = round_panel('Entry',(-1.15+w,-.19,1.035-i*.47),w,.087,.083,.107,platinum,.032)
     entries.append((line,w))
-cylinder('Clock edge',(.974,-.32,-.624),1.086,.48,steel,.083,True)
-cylinder('Crystal',(.974,-.58,-.624),1.015,.13,mint,.05,True)
+cylinder('Clock edge',(.974,-.32,-.624),1.086,.48,rim,.083,True)
+cylinder('Crystal',(.974,-.58,-.624),1.015,.13,gold,.05,True)
 cylinder('Dial',(.974,-.655,-.624),.91,.11,deck,.045,True)
-hands = polyline('Hands',[(.974,-.75,-.054),(.974,-.75,-.624),(1.424,-.75,-.83)],.072,cyan)
+hands = polyline('Hands',[(.974,-.75,-.054),(.974,-.75,-.624),(1.424,-.75,-.83)],.072,inlay)
 minute = hands.data.splines[0].points[0]
-gem((.974,-.75,-.624),.112,pearl)
+gem((.974,-.75,-.624),.112,ivory)
 
 
 def activity(t):

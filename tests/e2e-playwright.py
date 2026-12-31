@@ -1184,6 +1184,77 @@ def verify_condensed_backend_endpoints(veteran_fixture):
     }
 
 
+def verify_sweep_handoff(browser, scan_builder):
+    """[MOCK / SYNTHETIC] Exercise local review navigation without wallet providers."""
+    ctx = browser.new_context(viewport={"width": 390, "height": 844}, service_workers="block")
+    page = ctx.new_page()
+    page.set_default_timeout(8000)
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.route("**/api/jobs*", lambda route: route.fulfill(json={"jobs": []}))
+    page.route("**/api/solana/overview", make_sol_overview_route())
+    page.route("**/api/solana/positions*", make_sol_positions_route())
+    page.route("**/api/solana/opportunities*", make_sol_opportunities_route())
+    page.route("**/api/solana/intelligence*", make_sol_intelligence_route())
+    page.route("**/api/solana/balance*", lambda r: r.fulfill(json={"hasUsdcAta": True}))
+    pending = []
+    page.route("**/api/workspace/hydrate", lambda route: pending.append(route))
+    with page.expect_request("**/api/workspace/hydrate"):
+        page.goto(f"{BASE}/?view=scanner&wallet={VET_ADDR}&dest={SOL_PUBKEY}&agent=Claude")
+    page.wait_for_selector("#appScanBtn:disabled")
+    page.click(".app-tab[data-view=ai]")
+    assert page.input_value("#aiAssistant") == "Claude"
+    assert page.input_value("#aiWalletInput") == VET_ADDR
+    assert page.input_value("#aiSolDestInput") == SOL_PUBKEY
+    assert len(pending) == 1
+    make_hydrate_route(scan_builder)(pending.pop())
+    page.wait_for_function("() => document.querySelector('#assetListBody .asset-chk') !== null")
+    assert page.is_visible("#view-ai")
+    page.click(".app-tab[data-view=scanner]")
+    page.click("#dismissAgentHandoffBtn")
+    assert "wallet=" not in page.url and "dest=" not in page.url
+    if not page.is_visible("#manualDestConfirmChk"):
+        page.click("#toggleDestEditBtn")
+    page.check("#manualDestConfirmChk")
+    amount = page.inner_text("#kpiNetUsdc")
+    assert amount.startswith("$") and amount != "$0.00"
+    page.click(".app-tab[data-view=activity]")
+    page.click("#openReceiptModalBtn")
+    assert page.inner_text("#receiptModalTitle") == "Plan preview"
+    page.click("#receiptTextVersion summary")
+    summary = page.inner_text("#receiptSummaryPreview")
+    assert amount in summary and "Swept" not in summary and SOL_PUBKEY[:6] not in summary, summary
+    maybe_shot(page, "plan_preview_390.png", full_page=False)
+    page.check("#receiptIncludeAddrToggle")
+    summary = page.inner_text("#receiptSummaryPreview")
+    assert SOL_PUBKEY[:6] + "…" + SOL_PUBKEY[-4:] in summary and SOL_PUBKEY not in summary
+    with page.expect_download() as download:
+        page.click("#receiptDownloadPngBtn")
+    assert "plan-preview" in download.value.suggested_filename
+    with open(download.value.path(), "rb") as png:
+        header = png.read(24)
+        assert header[1:4] == b"PNG" and int.from_bytes(header[16:20], "big") == 1200
+        assert int.from_bytes(header[20:24], "big") == 630
+    if SHOT_DIR:
+        download.value.save_as(os.path.join(SHOT_DIR, "synthetic-plan-preview.png"))
+    page.keyboard.press("Escape")
+    page.click("#openReceiptModalBtn")
+    assert not page.is_checked("#receiptIncludeAddrToggle")
+    page.keyboard.press("Escape")
+    page.click(".app-tab[data-view=scanner]")
+    page.fill("#appEvmInput", VITALIK)
+    assert page.is_hidden("#assetListBody")
+    page.click(".app-tab[data-view=ai]")
+    assert page.input_value("#aiWalletInput") == VITALIK
+    page.fill("#aiWalletInput", "")
+    page.click(".app-tab[data-view=scanner]")
+    page.click(".app-tab[data-view=ai]")
+    assert not page.input_value("#aiWalletInput")
+    assert not errors, errors
+    ctx.close()
+    return {"viewPreserved": True, "receiptMatchesPlan": True, "addressOptIn": True, "aiSync": True}
+
+
 def main():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     srv_log = tempfile.TemporaryFile()
@@ -1352,6 +1423,7 @@ def main():
                 scan_copy = build_deterministic_scan(body)
                 route.fulfill(status=200, content_type="application/json", body=json.dumps(scan_copy))
 
+            results["sweep_handoff"] = verify_sweep_handoff(browser, build_deterministic_scan)
             route_hydrate_deterministic = make_hydrate_route(build_deterministic_scan)
             route_sol_overview = make_sol_overview_route()
             route_sol_positions = make_sol_positions_route()
@@ -1543,9 +1615,14 @@ def main():
             portfolio_art.hover()
             assert pgD.locator("html[data-motion-paused]").count() == 1
             assert pgD.locator("tg-art canvas").count() == 0
+            assert pgD.locator("#siteLinks").is_hidden()
+            pgD.click("#siteMenuBtn")
+            assert pgD.locator("#siteLinks").is_visible()
             assert pgD.locator(".site-links .tg-ui-icon").evaluate_all(
                 "icons => icons.length > 0 && icons.every(icon => icon.getBBox().width > 0)"
             ), "External SVG drawings should resolve"
+            pgD.keyboard.press("Escape")
+            assert pgD.locator("#siteLinks").is_hidden()
             node = pgD.locator(".tg-hero-node").first
             frozen = node.get_attribute("transform")
             assert pgD.locator('#heroLight').is_visible()
@@ -1591,7 +1668,7 @@ def main():
             assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
             evmWallets = pgD.locator(".wallet-option-name").all_inner_texts()
             assert "MetaMask" in evmWallets and "Rabby Wallet" in evmWallets, evmWallets
-            assert "Coinbase Smart Wallet" in evmWallets and "WalletConnect (Mobile QR)" in evmWallets, evmWallets
+            assert "Coinbase Smart Wallet" in evmWallets and "WalletConnect" in evmWallets, evmWallets
             inline_onerror_cnt = pgD.locator("#walletModalBackdrop [onerror]").count()
             assert inline_onerror_cnt == 0, f"Found {inline_onerror_cnt} inline onerror attributes!"
             pgD.wait_for_timeout(150)
@@ -1647,7 +1724,9 @@ def main():
                 contractTabVisible: isVis(".app-tab[data-view='contract']"),
                 unifyBtnVisible: isVis('#toggleUnifyBarBtn'),
                 defiTechVisible: isVis('.defi-tech-details'),
-                hasEipInLiteCard: /EIP-5792|Permit2|7702|Bridge Route|Protocol Fee/i.test(cardText),
+                hasEipInLiteCard: /EIP-5792|Permit2|7702|Bridge Route/i.test(cardText),
+                feeNote: document.getElementById('sweepCtaNote').innerText,
+                ctaText: getComputedStyle(document.getElementById('runLiveQueueBtn')).color,
                 overflowLite: document.documentElement.scrollWidth - window.innerWidth,
                 bodyBg,
                 ctaBg,
@@ -1671,12 +1750,40 @@ def main():
             ]), f"Pro-only controls leaked in Lite mode: {lite_check}"
             assert not lite_check["hasEipInLiteCard"], f"Technical EIP/route copy leaked in Lite card: {lite_check}"
             assert lite_check["overflowLite"] <= 0, lite_check
-            assert lite_check["bodyBg"] == "rgb(6, 8, 27)", f"Expected Turgalium canvas #06081B body bg, got {lite_check['bodyBg']}"
-            assert lite_check["ctaBg"] == "rgb(88, 76, 225)", f"Expected Turgalium indigo #584CE1 CTA bg, got {lite_check['ctaBg']}"
+            assert lite_check["bodyBg"] == "rgb(10, 11, 13)", lite_check
+            assert lite_check["ctaBg"] == "rgb(231, 193, 121)", lite_check
+            assert lite_check["ctaText"] == "rgb(20, 17, 11)", lite_check
+            assert lite_check["feeNote"] == "0% protocol fee", lite_check
             assert lite_check["ctaTopLite"] <= 760, f"Desktop Lite CTA pushed below fold: y={lite_check['ctaTopLite']}"
             assert not lite_check["hasRawEmoji"], f"Raw emoji or Unicode status symbol found in Lite UI!"
             assert len(lite_check["brandLogos"]) == 2 and all("/logos/turgalium.svg" in s for s in lite_check["brandLogos"]), lite_check
             maybe_shot(pgD, "goal_desktop_lite_1440.png", full_page=True)
+
+            # Ready deposits are listed once. Both optional panels can be
+            # opened independently without changing the selected assets.
+            assert pgD.locator("#defiUnwindPanel").is_hidden()
+            assert pgD.locator("#routeDetails").is_hidden()
+            assert pgD.locator("#tabLegCount").is_hidden()
+            assert pgD.locator("#chainFilterBar").is_hidden()
+            assert pgD.locator("#scanChain option").count() == 7
+            assert pgD.locator("#scanType option").count() == 4
+            selected = pgD.locator(".asset-chk:checked").count()
+            pgD.select_option("#scanChain", "base")
+            assert pgD.locator(".asset-row").count() > 0
+            assert all("Base" in meta for meta in pgD.locator(".asset-row-meta").all_inner_texts())
+            pgD.select_option("#scanChain", "all")
+            pgD.select_option("#scanType", "defi")
+            assert pgD.locator(".asset-row").count() == 5
+            pgD.select_option("#scanType", "all")
+            pgD.click("#defiDetailsBtn")
+            assert pgD.locator("#defiUnwindPanel").is_visible()
+            pgD.click("#defiDetailsBtn")
+            pgD.click("#routeDetailsBtn")
+            assert pgD.locator("#stepHooksStrip").is_visible()
+            pgD.click("#routeDetailsBtn")
+            assert pgD.locator(".asset-chk:checked").count() == selected
+            assert pgD.locator(".asset-row-tag .roi-worth").count() == 0
+            assert pgD.locator("#kpiNetSub").is_hidden()
 
             # Switch to Pro mode and verify all Pro controls + EIP / program data appear + CTA stays above fold
             pgD.click(".ui-mode-btn[data-ui-mode='pro']")
@@ -1758,6 +1865,8 @@ def main():
             # Mandate creation must ALSO be blocked when unconfirmed!
             pgD.click(".app-tab[data-view='agents']")
             pgD.wait_for_timeout(150)
+            assert pgD.locator("#createMandateForm").is_hidden()
+            pgD.click("#agentRule > summary")
             pgD.click("#createMandateForm button[type='submit']")
             pgD.wait_for_timeout(180)
             assert mandates_posted["n"] == 0, "Expected mandate creation to be blocked without confirmed Solana destination!"
@@ -1867,6 +1976,7 @@ def main():
                 if view == "ai":
                     pgD.wait_for_selector("#view-ai.active", timeout=5000)
                 elif view == "agents":
+                    pgD.click("#agentClaude > summary")
                     pgD.wait_for_function("() => (document.querySelector('#claudeMcpConfigHost')?.innerText || '').includes('turgalium')", timeout=5000)
                     # Queue a real permission request via POST /api/agents/approvals (replaces removed demo button)
                     queued_ok = pgD.evaluate("""async () => {
@@ -2118,15 +2228,23 @@ def main():
             pgS_null.goto(BASE, wait_until="domcontentloaded")
             pgS_null.wait_for_selector("#navLaunchBtn", timeout=5000)
             pgS_null.click("#navLaunchBtn")
+            assert pgS_null.locator(".scan-prompt").is_visible()
+            assert pgS_null.locator("#sourceFamily").input_value() == "evm"
+            assert pgS_null.locator("#sweepSettings").is_hidden()
+            assert pgS_null.locator("#runLiveQueueBtn").is_hidden()
+            pgS_null.click("#scanOptionsBtn")
+            assert pgS_null.locator("#sweepSettings").is_visible()
             for asset, amount, logo in [("SOL", "0.00 SOL", "solana"), ("USDC", "$0.00", "usdc")]:
                 option = pgS_null.locator(f'[data-out-asset="{asset}"]')
                 option.click()
                 assert option.get_attribute("aria-pressed") == "true"
+                assert pgS_null.locator("#scanOutputLabel").inner_text() == asset
                 assert pgS_null.inner_text("#kpiNetUsdc") == amount
                 assert pgS_null.get_attribute("#payoutAssetLogo", "src") == f"/logos/{logo}.svg"
+            pgS_null.click("#scanOptionsBtn")
+            assert pgS_null.locator("#sweepSettings").is_hidden()
             # Selection controls appear with results. Exercise the same pre-scan
             # null guard even if a click was already queued when a scan cleared.
-            assert pgS_null.locator(".scan-prompt").is_visible()
             assert pgS_null.locator(".asset-list-head").is_hidden()
             pgS_null.locator("#selectProfitableBtn").dispatch_event("click")
             pgS_null.wait_for_timeout(150)
@@ -2183,7 +2301,9 @@ def main():
             # Connect EVM + Solana, then run Base 3-step batch where step 1 receipt returns evmFailed: true.
             # Step 2 and Step 3 MUST NOT be prompted!
             pgS.unroute("**/api/jobs", route_xss_jobs)
-            pgS.click("#connectSolBtn")
+            assert pgS.locator("#connectSolBtn").is_hidden()
+            pgS.click("#connectEvmBtn")
+            pgS.click("#walletTabSol")
             pgS.wait_for_selector("[data-pick-sol]")
             pgS.click("[data-pick-sol]")
             pgS.wait_for_selector("#walletModalBackdrop", state="hidden")
@@ -2450,7 +2570,7 @@ def main():
             pgL.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgL.route("**/api/solana/balance*", route_sol_balance)
             pgL.goto(BASE, wait_until="networkidle")
-            pgL.click("#siteConnectBtn")
+            pgL.click("#heroConnectBtn")
             pgL.wait_for_selector("[data-pick-evm]")
             pgL.click("[data-pick-evm]")
             pgL.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
@@ -2658,7 +2778,7 @@ def main():
             pgX.route("**/api/solana/intelligence*", route_sol_intelligence)
             pgX.route("**/api/solana/balance*", route_sol_balance)
             pgX.goto(BASE, wait_until="networkidle")
-            pgX.click("#siteConnectBtn")
+            pgX.click("#heroConnectBtn")
             pgX.wait_for_selector("[data-pick-evm]")
             pgX.click("[data-pick-evm]")
             pgX.wait_for_selector("#defiUnwindPanel:not(.hidden)", timeout=15000)
@@ -2729,7 +2849,7 @@ def main():
             pgT.goto(BASE, wait_until="networkidle")
             pgT.wait_for_timeout(300)
 
-            pgT.click("#siteConnectBtn")
+            pgT.click("#heroConnectBtn")
             pgT.wait_for_selector("[data-pick-evm]")
             pgT.click("[data-pick-evm]")
             pgT.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
@@ -2828,7 +2948,9 @@ def main():
             # Return to Console & trigger a long validation toast (by clicking Sweep with empty Solana dest)
             pgM.click("#navLaunchBtn")
             pgM.wait_for_selector("#appShell:not(.hidden)")
-            pgM.wait_for_selector("#defiUnwindPanel:not(.hidden)", timeout=10000)
+            pgM.wait_for_selector("#defiDetailsBtn", timeout=10000)
+            assert pgM.locator("#defiUnwindPanel").is_hidden()
+            assert pgM.locator("#routeDetails").is_hidden()
 
             pgM.click("#runLiveQueueBtn")
             pgM.wait_for_selector(".toast-msg", timeout=3000)
@@ -3163,9 +3285,11 @@ def main():
 
             # 6E. Plugin Tokens Issue (#issueMcpTokenBtn & #issueGptTokenBtn) + Revoke ([data-revoke-token])
             pgE.click(".app-tab[data-view='agents']")
+            pgE.click("#agentTokens > summary")
             pgE.wait_for_selector("#issueMcpTokenBtn", timeout=5000)
             pgE.wait_for_selector("#issueGptTokenBtn", timeout=5000)
 
+            pgE.click("#agentClaude > summary")
             pgE.click("#issueMcpTokenBtn")
             pgE.wait_for_selector("[data-revoke-token][data-token-client='claude_mcp']", timeout=8000)
             pgE.wait_for_function(
@@ -3173,6 +3297,7 @@ def main():
                 timeout=5000,
             )
 
+            pgE.click("#agentGpt > summary")
             pgE.click("#issueGptTokenBtn")
             pgE.wait_for_selector("[data-revoke-token][data-token-client='chatgpt_action']", timeout=8000)
             pgE.wait_for_function(
@@ -3640,6 +3765,9 @@ def main():
             pgP.wait_for_selector("#walletModalBackdrop:not(.hidden)")
             pgP.click("[data-pick-evm]")
             pgP.wait_for_selector("#appShell:not(.hidden)", timeout=15000)
+            pgP.wait_for_selector("#preservationStripCard", state="attached", timeout=15000)
+            assert pgP.locator("#preservationStripCard").is_hidden()
+            pgP.click("#routeDetailsBtn")
             pgP.wait_for_selector("#preservationStripCard", timeout=15000)
 
             # 7A. Verify Preservation Strip surfaces 0% Open-Source Protocol Fee + Route Auction Winner
@@ -3727,6 +3855,7 @@ def main():
             # 7E. Verify Gas-Window Watchdog in Pro -> Agents view
             pgP.click(".ui-mode-btn[data-ui-mode='pro']")
             pgP.click(".app-tab[data-view='agents']")
+            pgP.click("#agentGas > summary")
             pgP.wait_for_selector("#createGasWatchForm", timeout=8000)
             pgP.fill("#gasWatchMaxGweiInput", "12")
             pgP.click("#createGasWatchForm button[type='submit']")
@@ -4072,6 +4201,9 @@ def main():
             pgW9.wait_for_selector("#appShell:not(.hidden)", timeout=10000)
             pgW9.fill("#appEvmInput", VITALIK)
             pgW9.click("#appScanBtn")
+            pgW9.wait_for_selector("#preservationStripCard", state="attached", timeout=15000)
+            assert pgW9.locator("#preservationStripCard").is_hidden()
+            pgW9.click("#routeDetailsBtn")
             pgW9.wait_for_selector("#preservationStripCard", timeout=15000)
             pgW9.wait_for_timeout(200)
 
@@ -4102,7 +4234,10 @@ def main():
             assert w9_lite["approvalOptCount"] == 20 and w9_lite["gasWatchOptCount"] == 20, w9_lite
             assert w9_lite["hasHyperEvm"] and w9_lite["hasGnosis"], w9_lite
 
-            # 8B. Verify blocked $0.00 Uniswap V3 LP NFT has single coherent blocked badge & compact liquidity
+            # 8B. Blocked positions stay visible without opening a disclosure.
+            assert pgW9.locator("#defiUnwindPanel").is_visible()
+            assert pgW9.locator("#defiDetailsBtn").is_hidden()
+            # Verify blocked $0.00 Uniswap V3 LP NFT has single coherent blocked badge & compact liquidity
             lp_check = pgW9.evaluate("""() => {
               const row = document.querySelector("[data-defi-asset-id='eth-uni-v3-zero-lp']");
               if (!row) return null;
@@ -4147,6 +4282,9 @@ def main():
             # Switch to Agents & AI tab while adminSessionRequired=true -> ZERO 401s, clean locked UI, working Copy JSON
             pgW9.click(".app-tab[data-view='agents']")
             pgW9.wait_for_timeout(250)
+            pgW9.click("#agentRule > summary")
+            pgW9.click("#agentTokens > summary")
+            pgW9.click("#agentGas > summary")
             agents_locked = pgW9.evaluate("""() => ({
               bannerVisible: !document.getElementById('agentsAdminLockedBanner')?.classList.contains('hidden'),
               claudeText: document.getElementById('claudeMcpConfigHost')?.textContent || '',
@@ -4163,6 +4301,7 @@ def main():
             assert len(agents_locked["mandatesText"].strip()) > 10 and len(agents_locked["tokensText"].strip()) > 10, agents_locked
             assert "Admin session required" in agents_locked["gasWatchText"], agents_locked
 
+            pgW9.click("#agentClaude > summary")
             pgW9.click("#copyClaudeMcpBtn")
             pgW9.click("#issueMcpTokenBtn")
             pgW9.click("#createGasWatchForm button[type='submit']")
@@ -4195,7 +4334,7 @@ def main():
             # 8F. Ecosystem switch (EVM -> Cosmos) clears Preservation Strip AND Lite Est. Fees
             pgW9.click(".ui-mode-btn[data-ui-mode='lite']")
             pgW9.wait_for_timeout(120)
-            pgW9.click("#familyBar [data-family='cosmos']")
+            pgW9.select_option("#sourceFamily", "cosmos")
             pgW9.wait_for_timeout(200)
             iso_check = pgW9.evaluate("""() => ({
               stripHidden: Boolean(document.getElementById('preservationStripHost')?.classList.contains('hidden')),

@@ -5,35 +5,35 @@
    - NEVER intercepts or caches /api/*, /mcp, or non-GET requests
    ===================================================================== */
 
-const SHELL_CACHE = 'turgalium-shell-v25';
-const STATIC_CACHE = 'turgalium-static-v21';
+const SHELL_CACHE = 'turgalium-shell-v26';
+const STATIC_CACHE = 'turgalium-static-v22';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, STATIC_CACHE]);
 
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/logos/turgalium.svg?v=6',
-  '/icons/icon-192.png?v=3',
+  '/logos/turgalium.svg?v=7',
+  '/icons/icon-192.png?v=4',
   '/icons/controls.svg?v=2',
   '/icon-motion.css?v=1',
-  '/icon-motion.js?v=1',
-  '/summary.css?v=2',
-  '/analysis-view.js?v=1',
+  '/icon-motion.js?v=2',
+  '/summary.css?v=3',
+  '/analysis-view.js?v=2',
   '/fonts/plus-jakarta-sans-latin.woff2?v=1',
   '/fonts/dm-sans-latin.woff2?v=1',
-  '/art/sol-tile.webp',
-  '/art/usdc-tile.webp',
-  '/art/sweep.webp?v=2',
-  '/art/portfolio.webp?v=2',
-  '/art/assistant.webp?v=2',
-  '/art/wallet.webp?v=2',
-  '/art/activity.webp',
-  '/art/filaments.svg',
-  '/art/route.svg',
-  '/portfolio-monte-carlo.css?v=9',
-  '/portfolio-monte-carlo-ui.js?v=8',
+  '/art/sol-tile.webp?v=3',
+  '/art/usdc-tile.webp?v=3',
+  '/art/sweep.webp?v=3',
+  '/art/portfolio.webp?v=3',
+  '/art/assistant.webp?v=3',
+  '/art/wallet.webp?v=3',
+  '/art/activity.webp?v=3',
+  '/art/filaments.svg?v=3',
+  '/art/route.svg?v=3',
+  '/portfolio-monte-carlo.css?v=10',
+  '/portfolio-monte-carlo-ui.js?v=9',
   '/portfolio-history.js?v=2',
-  '/sol-history.js?v=3',
+  '/sol-history.js?v=4',
 ];
 
 self.addEventListener('install', (event) => {

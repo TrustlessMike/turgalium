@@ -13,7 +13,7 @@ async (frames) => {
     '<div class="sweep"><span>One</span><span class="gradient">sweep.</span></div>',
     '<img class="tile sol" src="/art/sol-tile.webp"><img class="tile usdc" src="/art/usdc-tile.webp">',
     '<div class="result"><div>Receive <span class="gradient">SOL or USDC.</span></div><small>On Solana.</small></div>',
-    '<div class="outro"><div class="brand"><canvas width="464" height="464"></canvas><span>Turgalium</span></div>',
+    '<div class="outro"><div class="brand"><canvas></canvas><span>Turgalium</span></div>',
     '<small>Bring every chain home to Solana.</small></div>',
   ].join('');
   document.body.append(studio);
@@ -28,12 +28,14 @@ async (frames) => {
   await document.fonts.ready;
 
   const brand = studio.querySelector('.brand canvas').getContext('2d');
+  const side = camera[0].naturalWidth;
+  brand.canvas.width = brand.canvas.height = side;
   const ctx = studio.querySelector('#flow').getContext('2d');
   const spectrum = ctx.createLinearGradient(0,0,1920,0);
-  spectrum.addColorStop(0,'#b38cff');
-  spectrum.addColorStop(.38,'#6c56ff');
-  spectrum.addColorStop(.65,'#479aff');
-  spectrum.addColorStop(1,'#27f1cf');
+  spectrum.addColorStop(0,'#a4a8ac');
+  spectrum.addColorStop(.38,'#686c70');
+  spectrum.addColorStop(.65,'#ba9962');
+  spectrum.addColorStop(1,'#edcb88');
   const mix = { light: .76 };
   // Phase-shifted filaments turn together as the camera reframes the orbits.
   function drawLight(t) {
@@ -49,14 +51,14 @@ async (frames) => {
           + (f-.5)*210 + (bank ? -1 : 1)*120;
         ctx.beginPath();
         for (let x=-12; x<1940; x+=12) ctx.lineTo(x,wave(x));
-        ctx.globalAlpha = (.055 + .155*f) * mix.light;
+        ctx.globalAlpha = (.04 + .115*f) * mix.light;
         ctx.lineWidth = i%12 === 0 ? 2.4 : 1.1;
         ctx.stroke();
         const x = ((t*(75+i%6*28) + i*917 + bank*510) % 1960)-20;
         ctx.beginPath();
         ctx.arc(x,wave(x),i%4 === 0 ? 2.9 : 1.45,0,Math.PI*2);
         ctx.globalAlpha = mix.light*.81;
-        ctx.fillStyle = i%3 === 0 ? '#fff' : spectrum;
+        ctx.fillStyle = i%3 === 0 ? '#f4f4f2' : spectrum;
         ctx.fill();
       }
     }
@@ -99,8 +101,8 @@ async (frames) => {
     film.time(t);
     drawLight(t);
     const index = Math.max(0,Math.min(camera.length-1,Math.round((t-10.2)*30)));
-    brand.clearRect(0,0,464,464);
-    brand.drawImage(camera[index],0,0,464,464);
+    brand.clearRect(0,0,side,side);
+    brand.drawImage(camera[index],0,0);
     gsap.ticker.sleep();
   };
 }
