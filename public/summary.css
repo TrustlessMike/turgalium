@@ -149,8 +149,9 @@ html[data-ui-mode="lite"] {
   .analysis-view:not(.analysis-open) .pmc-drawer-slice-amounts { align-items: flex-end; }
   .analysis-view:not(.analysis-open) .pmc-drawer-slice-name { text-wrap: balance; }
   .analysis-view:not(.analysis-open) .pmc-drawer-slice-note { text-wrap: pretty; }
-  .analysis-view:not(.analysis-open) .pmc-stage.pmc-stale :is(#pmcHeroHost, .pmc-result-art),
-  .analysis-view:not(.analysis-open) #pmcHeroHost:empty + .pmc-result-art { visibility: hidden; }
+  .analysis-view:not(.analysis-open) .pmc-stage.pmc-stale :is(#pmcHeroHost, .pmc-result-art) { visibility: hidden; }
+  /* A hidden box still intersects the viewport and starts the one-shot animation. */
+  .analysis-view:not(.analysis-open) #pmcHeroHost:empty + .pmc-result-art { display: none; }
   .pmc-pending {
     position: absolute;
     inset: 0;

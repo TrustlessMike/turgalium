@@ -1132,17 +1132,20 @@ async def _run_r85_async(base_url: str) -> Dict[str, Any]:
             initial_loading = await page.evaluate(
                 """() => ({
                   loadingCardVisible: !document.getElementById('pmcLoadingCard')?.classList.contains('pmc-hidden'),
+                  artHasLayout: Boolean(document.querySelector('.pmc-result-art')?.getClientRects().length),
                   statusLoading: document.getElementById('pmcStatusPill')?.classList.contains('is-loading') || false,
                   statusText: document.getElementById('pmcStatusPill')?.textContent?.trim() || '',
                   rerunDisabled: Boolean(document.getElementById('pmcRerunBtn')?.disabled),
                 })"""
             )
             assert initial_loading["loadingCardVisible"], f"Initial loading card not visible: {initial_loading}"
+            assert not initial_loading["artHasLayout"], "The result animation can run before the result arrives"
             assert initial_loading["statusLoading"] and "Simulating" in initial_loading["statusText"], initial_loading
             assert initial_loading["rerunDisabled"], f"Re-Run button not disabled while loading: {initial_loading}"
 
             # Wait for settle
             await page.wait_for_selector("#pmcHeroCard", timeout=8000)
+            await page.wait_for_selector(".pmc-result-art", timeout=8000)
             await page.wait_for_function(
                 "() => !document.getElementById('pmcStatusPill')?.classList.contains('is-loading')",
                 timeout=8000,
