@@ -552,7 +552,7 @@ select option {
   color: var(--ink-3);
 }
 
-/* The home scene uses the same ultramarine, ice and mint as the intro film. */
+/* The home scene shares the film's graphite background and gold highlights. */
 .site-shell {
   min-height: 100dvh;
   display: flex;
@@ -912,8 +912,10 @@ select option {
   box-shadow: 0 20px 120px #070808dc, 0 0 95px #e7c1791f;
   border-radius: var(--radius-card);
 }
-.intro-dialog::backdrop { background: #050505cc; backdrop-filter: blur(10px); }
+.intro-dialog::backdrop { background: #050505; }
 body:has(.intro-dialog[open]) { overflow: hidden; }
+/* Skip painting the orbit during playback and keep the page's scroll position. */
+body:has(.intro-dialog[open]) .site-shell { visibility: hidden; }
 .intro-dialog header { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px 10px 22px; }
 .intro-dialog h2 { font: 700 17px/1.4 var(--font-display); margin: 0; }
 .intro-dialog button {
@@ -931,12 +933,22 @@ body:has(.intro-dialog[open]) { overflow: hidden; }
 .intro-dialog p { margin: 0; padding: 16px 22px; font-size: 15px; color: var(--ink-2); }
 #introError a { color: var(--accent-teal); text-decoration: underline; }
 
+@media (max-width: 520px) and (min-height: 521px) {
+  /* Leave space below the film for native controls to clear the subtitles. */
+  .intro-dialog video:not(:fullscreen) {
+    aspect-ratio: 3 / 2;
+    object-fit: contain;
+    object-position: top;
+  }
+}
+
 @media (max-height: 520px) {
   .intro-dialog { width: min(94vw, (100dvh - 72px) * 16 / 9); }
   .intro-dialog header { padding: 4px 8px 4px 16px; }
   /* Keep the description available to assistive technology in landscape. */
   #introText {
     position: absolute;
+    top: 0;
     width: 1px;
     height: 1px;
     padding: 0;
