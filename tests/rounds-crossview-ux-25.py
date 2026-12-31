@@ -2260,22 +2260,47 @@ def round_69(browser: Browser, base_url: str) -> Dict[str, Any]:
         page.goto(f"{base_url}/?view=portfolio", wait_until="domcontentloaded", timeout=20000)
         wait_portfolio_settled(page)
 
-        # Start from document top and press Tab 45 times across topbar + Portfolio presets/controls/buttons
+        # Only the selected workspace tab is a Tab stop. Test entry via Tab,
+        # each ArrowRight move (including wrap), then continue through the form.
         page.evaluate("() => { document.body.focus(); }")
         visited_seq: List[str] = []
         missing_ring: List[Dict[str, Any]] = []
         seen_missing = set()
 
-        for step in range(45):
-            page.keyboard.press("Tab")
+        tab_views: List[str] = []
+
+        def record_focus() -> None:
             info = page.evaluate(CHECK_ACTIVE_FOCUS_JS)
             if not info.get("focused"):
-                continue
+                return
             key = f"{info['selector']}|{info['text']}"
             visited_seq.append(key)
             if not info["hasVisibleRing"] and key not in seen_missing:
                 seen_missing.add(key)
                 missing_ring.append(info)
+
+        for _ in range(45):
+            page.keyboard.press("Tab")
+            record_focus()
+            if not tab_views and page.locator("#appTabPortfolio:focus").count():
+                for expected in ("sol-yield", "activity", "ai", "scanner", "portfolio"):
+                    page.keyboard.press("ArrowRight")
+                    record_focus()
+                    actual = page.evaluate("""() => {
+                      const tab = document.querySelector('.app-tab:focus[aria-selected="true"]');
+                      if (!tab || !document.getElementById('view-' + tab.dataset.view)?.classList.contains('active')) return '';
+                      return tab.dataset.view;
+                    }""")
+                    tab_views.append(actual)
+                    if actual != expected:
+                        failures.append(f"ArrowRight expected focus and active panel for {expected}, got {actual!r}")
+                wait_portfolio_settled(page)
+
+        if not tab_views:
+            failures.append("Tab never reached the active workspace tab")
+        for control in ("#connectEvmBtn", ".analysis-toggle", "#pmcPrincipalInput", "#pmcMonthlyInput", "#pmcPeriod", "#pmcHeroActionPlanBtn"):
+            if not any(control in name.split("|")[0] for name in visited_seq):
+                failures.append(f"Could not reach {control} by keyboard")
 
         # Verify no keyboard trap (last 10 tabs must visit > 2 distinct elements)
         unique_total = len(set(visited_seq))
@@ -2290,6 +2315,7 @@ def round_69(browser: Browser, base_url: str) -> Dict[str, Any]:
 
         metrics = {
             "tabSteps": 45,
+            "arrowViews": tab_views,
             "uniqueFocusedElements": unique_total,
             "tailUnique": tail_unique,
             "trapped": trapped,
@@ -2298,7 +2324,7 @@ def round_69(browser: Browser, base_url: str) -> Dict[str, Any]:
             "missingRingSamples": missing_ring[:8],
         }
         if unique_total < 15:
-            failures.append(f"Keyboard Tab reached too few focusable elements ({unique_total} in 45 tabs)")
+            failures.append(f"Keyboard reached too few focusable elements ({unique_total} using Tab and arrow keys)")
         if trapped:
             failures.append(f"Keyboard focus trap detected in last 10 tabs: {visited_seq[-10:]}")
         if not metrics["shiftTabMoved"]:
