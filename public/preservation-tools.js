@@ -8,7 +8,7 @@
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
-import { createUiIcon } from './turgalium-svg.js?v=12';
+import { createUiIcon } from './turgalium-svg.js?v=13';
 import { renderSolHistory } from './sol-history.js?v=2';
 import {
   getConnectedEvmAddress,
@@ -3639,7 +3639,7 @@ function renderSolLoopCondensedPanel() {
     el(
       'div',
       'sol-loop-sub',
-      'One-year simulations use quoted or fallback rates and modeled swap costs. Leverage settings affect only these simulations.'
+      'One year with quoted or fallback rates and estimated swap costs. Leverage applies only to simulations.'
     )
   );
   head.appendChild(titleWrap);
@@ -5349,30 +5349,13 @@ function renderSolYieldTabPanel() {
   }
 
   // Portfolio simulator handoff
-  const bridgeBar = el('div', 'card sol-yield-sim-bridge');
-  bridgeBar.style.display = 'flex';
-  bridgeBar.style.alignItems = 'center';
-  bridgeBar.style.justifyContent = 'space-between';
-  bridgeBar.style.gap = '16px';
-  bridgeBar.style.flexWrap = 'wrap';
-  bridgeBar.style.padding = '18px 22px';
-  const bridgeCopy = el('div', 'sol-yield-sim-bridge-copy');
-  bridgeCopy.style.display = 'flex';
-  bridgeCopy.style.flexDirection = 'column';
-  bridgeCopy.style.gap = '4px';
-  bridgeCopy.appendChild(el('strong', '', 'Test your full portfolio across market conditions'));
-  bridgeCopy.appendChild(
-    el(
-      'span',
-      '',
-      'Compare simulated outcomes for USD vaults, SOL staking, JLP and custom mixes.'
-    )
-  );
+  const bridgeBar = el('div', 'sol-yield-sim-bridge');
   const bridgeBtn = el('button', 'btn-pill-dark btn-sm', 'Open Portfolio Simulator');
+  bridgeBtn.appendChild(createUiIcon('forward', 16));
   bridgeBtn.type = 'button';
   bridgeBtn.dataset.jumpView = 'portfolio';
   bridgeBtn.dataset.jumpSource = 'sol-yield';
-  bridgeBar.append(bridgeCopy, bridgeBtn);
+  bridgeBar.appendChild(bridgeBtn);
   wrap.appendChild(bridgeBar);
 
   const solLoopsCard = renderSolLoopCondensedPanel();

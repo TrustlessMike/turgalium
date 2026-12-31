@@ -102,40 +102,18 @@
   color: var(--pmc-ink-0);
 }
 
-.pmc-subtitle {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.55;
-  color: var(--pmc-ink-2);
-}
-
 .pmc-status-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 13px;
-  border-radius: 999px;
-  background: var(--pmc-surface);
-  border: 1px solid var(--pmc-border);
+  color: var(--pmc-ink-2);
   font-size: 14px;
-  font-weight: 600;
-  color: var(--pmc-ink-1);
+  line-height: 1.45;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
-.pmc-status-pill.is-loading {
-  background: var(--pmc-ice-soft);
-  border-color: var(--pmc-ice-border);
-  color: var(--pmc-teal);
-}
-
-.pmc-status-pill.is-error {
-  background: var(--pmc-coral-bg);
-  border-color: var(--pmc-coral-border);
-  color: var(--pmc-coral);
-}
+.pmc-status-pill.is-loading { color: var(--pmc-teal); }
+.pmc-status-pill.is-error { color: var(--pmc-coral); }
 
 .pmc-status-dot {
   width: 9px;
@@ -184,6 +162,7 @@
 }
 
 .pmc-preset-btn {
+  container-type: inline-size;
   appearance: none;
   text-align: left;
   display: flex;
@@ -245,6 +224,9 @@
   line-height: 1.4;
   color: var(--pmc-ink-2);
   font-variant-numeric: tabular-nums;
+}
+@container (max-width: 144px) {
+  .pmc-preset-value { display: none; }
 }
 
 /* =====================================================================
@@ -946,26 +928,11 @@
   font-weight: 600;
 }
 
-/* Why This Wins + Watch Out */
-.pmc-hero-guidance {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
-}
-
 .pmc-why-block {
+  margin: 14px 0;
   display: flex;
   flex-direction: column;
   gap: 7px;
-}
-
-.pmc-subhead {
-  margin: 0;
-  font-family: var(--pmc-font-display);
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--pmc-ink-0);
 }
 
 .pmc-why-list {
@@ -1482,6 +1449,10 @@
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
+}
+
+.pmc-portfolio-grid:not(.is-detailed) .pmc-comparison-detail {
+  display: none;
 }
 
 .pmc-portfolio-card {
@@ -2128,13 +2099,14 @@
   }
 
   .pmc-preset-btn {
-    padding: 10px 11px;
+    padding: 10px clamp(7px, 10vw - 25px, 11px);
     border-radius: 14px;
     gap: 2px;
   }
 
   .pmc-preset-title {
     font-size: 15px;
+    letter-spacing: -.025em;
   }
 
   .pmc-preset-desc {
@@ -2165,10 +2137,6 @@
     gap: 16px;
   }
 
-  .pmc-hero-guidance {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .pmc-chart-readout {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2188,11 +2156,6 @@
 }
 
 @media (max-width: 420px) {
-  .pmc-status-pill {
-    max-width: 100%;
-    white-space: normal;
-  }
-
   .pmc-chart-head {
     flex-direction: column;
     align-items: stretch;
@@ -2367,7 +2330,8 @@
   color: var(--pmc-teal);
 }
 
-.pmc-copy-link-btn {
+.pmc-copy-link-btn,
+.pmc-compare-toggle {
   appearance: none;
   display: inline-flex;
   align-items: center;
@@ -2388,12 +2352,14 @@
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.pmc-copy-link-btn:hover {
+.pmc-copy-link-btn:hover,
+.pmc-compare-toggle:hover {
   background: var(--pmc-hover);
   border-color: var(--pmc-ink-0);
 }
 
-.pmc-copy-link-btn:focus-visible {
+.pmc-copy-link-btn:focus-visible,
+.pmc-compare-toggle:focus-visible {
   outline: 2px solid var(--pmc-teal);
   outline-offset: 2px;
   box-shadow: 0 0 0 3px rgba(147, 155, 255, 0.3);

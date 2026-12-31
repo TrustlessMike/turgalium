@@ -1539,6 +1539,13 @@ def main():
             assert pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
             pgD.get_by_role("button", name="Pause animation").click()
             assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
+            portfolio_art = pgD.locator('.hero-cta-row [data-open-app="portfolio"]')
+            portfolio_art.hover()
+            assert pgD.locator("html[data-motion-paused]").count() == 1
+            assert pgD.locator("tg-art canvas").count() == 0
+            assert pgD.locator(".site-links .tg-ui-icon").evaluate_all(
+                "icons => icons.length > 0 && icons.every(icon => icon.getBBox().width > 0)"
+            ), "External SVG drawings should resolve"
             node = pgD.locator(".tg-hero-node").first
             frozen = node.get_attribute("transform")
             assert pgD.locator('#heroLight').is_visible()
@@ -1562,8 +1569,15 @@ def main():
             assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()"), "Closing the film should respect manual pause"
             pgD.get_by_role("button", name="Play animation").click()
             pgD.wait_for_function("frozen => document.querySelector('.tg-hero-node').getAttribute('transform') !== frozen", arg=frozen)
+            portfolio_art.hover()
+            portfolio_art.locator('canvas').wait_for(state='visible')
+            assert portfolio_art.locator('canvas').evaluate("""c =>
+              c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some(v => v !== 0)
+            """), "The replay must paint a visible frame"
             pgD.emulate_media(reduced_motion="reduce")
             pgD.wait_for_selector(".hero-motion-toggle", state="hidden")
+            pgD.wait_for_selector("tg-art canvas", state="detached")
+            assert portfolio_art.locator('img').evaluate("el => getComputedStyle(el).opacity === '1'")
             assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
             pgD.emulate_media(reduced_motion="no-preference")
             pgD.wait_for_function("() => window.__turgaliumHeroScene.isRunning()")

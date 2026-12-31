@@ -1,0 +1,43 @@
+/* Shared timing, independent pivots in the 24-unit SVG drawings. The variables
+   pass through <use> so the static and animated versions use the same paths. */
+@property --tg-pulse {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+@property --tg-follow {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+@property --tg-turn {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+@keyframes tg-gesture {
+  0% { --tg-pulse: 0; --tg-follow: 0; --tg-turn: 0; }
+  15% { --tg-follow: 0; }
+  37% { --tg-pulse: 1; }
+  55% { --tg-follow: 1; }
+  85% { --tg-pulse: 0; }
+  100% { --tg-pulse: 0; --tg-follow: 0; --tg-turn: 1; }
+}
+
+@keyframes tg-flip {
+  from { transform: rotate(0); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion-paused]) .brand-mark:is(:hover, :focus-visible) .brand-logo-img {
+    animation: tg-flip 640ms cubic-bezier(.35,.04,.29,1);
+  }
+  html:not([data-motion-paused]) :is(
+    button, a, summary, .step-glyph, .section-heading, .ai-review-note
+  ):is(:hover, :focus-visible, :active) .tg-ui-icon,
+  html:not([data-motion-paused]) :is(.hero-inspect-form, .source-input-wrap):focus-within .tg-ui-icon-scan,
+  html:not([data-motion-paused]) :is(.app-tab.active, .pmc-preset-btn.is-active, .hero-kicker) .tg-ui-icon {
+    animation: tg-gesture 640ms cubic-bezier(.35,.04,.29,1);
+  }
+}

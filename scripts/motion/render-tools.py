@@ -2,7 +2,10 @@
 
 From the repo root, run
 blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/tools 448 40
-Then use cwebp -q 92 -alpha_q 98 -m 6 on the PNGs for public/art.
+For the animated version, append a frame count and an optional icon name:
+blender -b --factory-startup --python-exit-code 1 -P scripts/motion/render-tools.py -- /tmp/motion 224 32 42
+python3 scripts/motion/pack-motion.py /tmp/motion
+For still images use cwebp -q 92 -alpha_q 98 -m 6 on the PNGs for public/art.
 """
 
 import math
@@ -12,6 +15,8 @@ from pathlib import Path
 import bpy
 
 args = sys.argv[sys.argv.index('--') + 1:]
+frames = int(args[3]) if len(args) > 3 else 1
+only = args[4] if len(args) > 4 else None
 out = Path(args[0]).resolve()
 out.mkdir(parents=True, exist_ok=True)
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -88,11 +93,37 @@ def extrude(name, shape, depth, mat, bevel, center=(0, 0, 0)):
     return finish(ob, mat, bevel)
 
 
-def render(name):
-    scene.render.filepath = str(out/(name+'.png'))
-    bpy.ops.render.render(write_still=True)
+def pulse(t, start, peak, end):
+    """Ease into a pose and back to rest, with independently timed strokes."""
+    x = (t-start)/(peak-start) if t < peak else (end-t)/(end-peak)
+    x = max(0, min(x, 1))
+    return x*x*(3-2*x)
+
+
+def rig(name, origin):
+    parent = bpy.data.objects.new(name, None)
+    scene.collection.objects.link(parent)
+    parent.location = origin
+    return parent
+
+
+def attach(parent, *pieces):
+    for piece in pieces:
+        piece.parent = parent
+        piece.location -= parent.location
+
+
+def render(name, pose):
+    if only in (None, name):
+        if frames > 1:
+            (out/name).mkdir(exist_ok=True)
+        for i in range(frames):
+            pose(i / max(1, frames-1))
+            target = out/name/f'{i:03d}.png' if frames > 1 else out/(name+'.png')
+            scene.render.filepath = str(target)
+            bpy.ops.render.render(write_still=True)
     for item in list(scene.objects):
-        if item.type in {'MESH','CURVE'}:
+        if item.type in {'MESH', 'CURVE', 'EMPTY'}:
             bpy.data.objects.remove(item, do_unlink=True)
 
 
@@ -211,6 +242,7 @@ def sparkle(x,y,z,r,mat):
 # Two banks of faceted, swept-back fins. The tails and diagonal relief echo
 # the cut through the middle of the hourglass mark.
 base(cyan)
+fins = []
 arrow = [(-1.62,-.31),(.37,-.31),(.37,-.85),(1.76,0),(.37,.85),(.37,.31),(-1.28,.31)]
 for sign, mat in [(1,sky), (-1,blue)]:
     item = extrude('Blade',[(x*sign,z*sign) for x,z in arrow], .52, mat, .088,
@@ -220,43 +252,116 @@ for sign, mat in [(1,sky), (-1,blue)]:
     cut = extrude('Tail', [(x*sign,z*sign) for x,z in fin], .48,
                   cyan if sign>0 else lilac, .043, item.location)
     cut.rotation_euler.y = -.26
-render('sweep')
+    fins.append((sign, item, cut))
+
+
+def sweep(t):
+    for sign, blade, tail in fins:
+        start = .075 if sign < 0 else 0
+        pull = pulse(t, start, .20+start, .4+start)
+        drive = pulse(t, .20+start, .43+start, .81+start)
+        settle = pulse(t, .61+start, .76+start, .925+start)
+        for piece in (blade, tail):
+            piece.location.x = sign * (.49*drive - .26*pull - .06*settle)
+            piece.location.y = sign*.06 - .23*drive
+            piece.location.z = .66 + sign*.70 + (.14+sign*.11)*drive + .06*pull
+            piece.rotation_euler.z = .22*drive - .17*pull
+            piece.rotation_euler.y = -.26 + .16*drive + .12*pull
+        tail.location.x -= sign * .12 * pulse(t, .24+start, .37+start, .60+start)
+
+
+render('sweep', sweep)
 
 # A rising path suspended over the three columns of the simulator.
 base(aqua)
+bars = []
 for i, mat in enumerate([sky, lagoon, mint]):
     h = .56 + i*.347
-    round_panel('Index', ((i-1)*.99,(i-1)*.35,h-.85),.38,h,.105,.75,mat,.078)
+    bar = round_panel('Index', ((i-1)*.99,(i-1)*.35,h-.85),.38,h,.105,.75,mat,.078)
+    bars.append((bar, h))
 points = [(-1.65,-.60,.87),(-.55,-.55,1.88),(.03,-.47,1.54),(1.40,-.38,2.57)]
-polyline('Projection',points,.068,aqua)
-for i, point in enumerate(points):
-    gem(point, .15 if i!=3 else .20, cyan if i!=3 else aqua)
-render('portfolio')
+path = polyline('Projection',points,.068,aqua).data.splines[0].points
+joints = [gem(p, .15 if i!=3 else .20, cyan if i!=3 else aqua) for i,p in enumerate(points)]
+
+
+def portfolio(t):
+    # Pin every column to the deck. Keep the moving line joined at every node.
+    for i, (bar, h) in enumerate(bars):
+        at = t - i*.082
+        height = 1 - .67*pulse(at,0,.22,.53) + .115*pulse(at,.40,.53,.78)
+        bar.scale.z = height
+        bar.location.z = h*height - .85
+    for i, joint in enumerate(joints):
+        at = t - i*.065
+        x, y, z = points[i]
+        z -= (.37+abs(z)*.215) * pulse(at,.02,.22,.55)
+        z += .11*pulse(at,.42,.59,.77)
+        joint.location.z = z
+        path[i].co = (x,y,z,1)
+        joint.scale = (1 + .36*pulse(at,.45,.58,.78),) * 3
+
+
+render('portfolio', portfolio)
 
 # The assistant has a smoked glass face, ceramic case and a pair of light guides.
 base(violet)
+head = rig('Gimbal', (0,0,.69))
+parts = set(scene.objects)
+eyes = []
 round_panel('Shell', (0,.06,.69),1.54,1.15,.87,1.54,purple,.27)
 round_panel('Seam', (0,-.565,.73),1.445,1.05,.81,.45,pearl,.12)
 round_panel('Face', (0,-.79,.74),1.374,.974,.76,.49,visor,.19)
 for sign in (-1,1):
     round_panel('Headphone', (sign*1.53,.015,.63),.234,.50,.207,.83,iris,.13)
     round_panel('Light strip', (sign*1.644,-.34,.65),.054,.283,.048,.18,violet,.038)
-    round_panel('Eye', (sign*.509,-1.055,.81),.139,.355,.136,.136,cyan,.045)
-sparkle(1.61,-.16,2.10,.553,purple)
-sparkle(.92,-.17,2.50,.214,cyan)
-render('assistant')
+    eyes.append(round_panel('Eye', (sign*.509,-1.055,.81),.139,.355,.136,.136,cyan,.045))
+attach(head, *(set(scene.objects) - parts))
+stars = [sparkle(1.61,-.16,2.10,.553,purple), sparkle(.92,-.17,2.50,.214,cyan)]
+
+
+def assistant(t):
+    turn = pulse(t, .06,.46,.96)
+    nod = pulse(t, .10,.26,.54)
+    head.rotation_euler = (.18*nod-.07*turn, -.13*turn, .55*turn)
+    head.location.z = .69 + .11*turn - .15*nod
+    for eye in eyes:
+        eye.scale.z = 1 - .93 * pulse(t, .15,.215,.30) - .89*pulse(t, .65,.71,.80)
+    for i, star in enumerate(stars):
+        at = t - i*.10
+        twinkle = pulse(at, .19,.42,.78)
+        star.location.x = (.92 if i else 1.61) + .33*turn
+        star.location.z = (2.50 if i else 2.10) + (.06 if i else .13)*turn
+        star.rotation_euler.y = twinkle * (1.52 if i else -1.38)
+        star.scale = (1 - .64*pulse(at,.06,.22,.44) + .15*twinkle,) * 3
+
+
+render('assistant', assistant)
 
 # A real pocket with a raised fastener and the Turgalium inlay.
 round_panel('Back', (-.1,.48,-.40),1.85,1.35,.25,.44,blue,.095)
-round_panel('Card', (-.18,.22,.60),1.51,1.02,.20,.13,mint,.055,-.29)
-round_panel('Card', (-.14,-.01,.37),1.56,1.02,.18,.15,sky,.055,-.123)
+back_card = round_panel('Card', (-.18,.22,.60),1.51,1.02,.20,.13,mint,.055,-.29)
+front_card = round_panel('Card', (-.14,-.01,.37),1.56,1.02,.18,.15,sky,.055,-.123)
 round_panel('Binding', (-.1,-.28,-.41),1.85,1.35,.25,.37,ice,.085)
 round_panel('Pocket', (-.1,-.41,-.41),1.83,1.33,.24,.37,iris,.11)
 round_panel('Fastener', (1.32,-.69,-.39),.766,.422,.24,.43,deck,.105)
-cylinder('Snap', (1.07,-.935,-.39),.21,.09,cyan,.034,True)
+snap = cylinder('Snap', (1.07,-.935,-.39),.21,.09,cyan,.034,True)
 extrude('Top facet',[(-1.38,.19),(-.8,-.48),(-.22,.19)],.060,pearl,.015,(0,-.631,0))
 extrude('Lower facet',[(-1.22,-.94),(-.38,-.94),(-.8,-.32)],.058,sky,.016,(0,-.622,0))
-render('wallet')
+
+
+def wallet(t):
+    back = pulse(t, .03,.38,.86)
+    front = pulse(t, .16,.52,.91)
+    back_card.location.z = .60 + .48*back
+    back_card.location.x = -.18 - .14*back
+    back_card.rotation_euler.y = -.29 + .51*back
+    front_card.location.z = .37 + .54*front
+    front_card.location.x = -.14 + .11*front
+    front_card.rotation_euler.y = -.123 - .22*front
+    snap.scale = (1 + .28*pulse(t,.61,.80,1),) * 3
+
+
+render('wallet', wallet)
 
 # An unsigned receipt and a clock, never a success symbol before a transfer.
 receipt = [(-1.55,-1.17),(-1.55,1.65),(1.04,1.65),(1.04,-1.17)]
@@ -264,11 +369,24 @@ for i in range(1,9):
     receipt.append((1.04-i*.2878,-1.17 if i%2==0 else -1.49))
 extrude('Paper', list(reversed(receipt)),.32,blue,.065)
 round_panel('Roll',(-.245,.016,1.655),1.55,.245,.215,.55,iris,.097)
+entries = []
 for i,w in enumerate([.88,.61,.41]):
-    round_panel('Entry',(-1.15+w,-.19,1.035-i*.47),w,.087,.083,.107,pearl,.032)
+    line = round_panel('Entry',(-1.15+w,-.19,1.035-i*.47),w,.087,.083,.107,pearl,.032)
+    entries.append((line,w))
 cylinder('Clock edge',(.974,-.32,-.624),1.086,.48,steel,.083,True)
 cylinder('Crystal',(.974,-.58,-.624),1.015,.13,mint,.05,True)
 cylinder('Dial',(.974,-.655,-.624),.91,.11,deck,.045,True)
-polyline('Hands',[(.974,-.75,-.054),(.974,-.75,-.624),(1.424,-.75,-.83)],.072,cyan)
+hands = polyline('Hands',[(.974,-.75,-.054),(.974,-.75,-.624),(1.424,-.75,-.83)],.072,cyan)
+minute = hands.data.splines[0].points[0]
 gem((.974,-.75,-.624),.112,pearl)
-render('activity')
+
+
+def activity(t):
+    angle = 2*math.pi*(t*t*(3-2*t)) + .18*pulse(t,.68,.87,1)
+    minute.co = (.974 + .57*math.sin(angle), -.75, -.624 + .57*math.cos(angle), 1)
+    for i, (line,w) in enumerate(entries):
+        line.scale.x = 1 - .84*pulse(t-i*.10,.04,.26,.68)
+        line.location.x = -1.15 + w*line.scale.x
+
+
+render('activity', activity)

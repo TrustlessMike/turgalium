@@ -42,6 +42,30 @@ test('the UI limits icon names to known symbols and bounds their size', () => {
   assert.match(renderUiIcon('scan', '12px'), /width="14" height="14"/);
 });
 
+test('the SVG sheet keeps its XML comments valid and every symbol has a motion track', () => {
+  // A double hyphen in a single comment breaks all external <use> references.
+  for (const [, comment] of sprite.matchAll(/<!--([\s\S]*?)-->/g)) {
+    assert.doesNotMatch(comment, /--|-$/);
+  }
+  const tracks = [...sprite.matchAll(/<symbol id="([\w-]+)"[^>]*>([\s\S]*?)<\/symbol>/g)];
+  assert.equal(tracks.length, symbols.length);
+  for (const [, name, body] of tracks) {
+    assert.match(body, /var\(--tg-(?:pulse|follow|turn),0\)/, name);
+  }
+});
+
+test('each scene has 42 transparent WebP frames on the player grid', () => {
+  for (const name of ['sweep', 'portfolio', 'assistant', 'wallet', 'activity']) {
+    const sheet = readFileSync(new URL(`../public/art/motion/${name}.webp`, import.meta.url));
+    assert.equal(sheet.toString('ascii', 8, 16), 'WEBPVP8X', name);
+    assert.ok(sheet[20] & 0x10, `${name} should have an alpha channel`);
+    const width = sheet.readUIntLE(24, 3) + 1;
+    const height = sheet.readUIntLE(27, 3) + 1;
+    assert.equal(width / 6, height / 7, name);
+    assert.equal(width % 6, 0, name);
+  }
+});
+
 test('installable app icons contain the advertised pixel sizes', () => {
   const { icons } = JSON.parse(asset('manifest.webmanifest'));
   assert.ok(icons.some((icon: { purpose: string }) => icon.purpose === 'maskable'));

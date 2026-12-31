@@ -10,7 +10,7 @@
  * Security: All dynamic strings are rendered strictly via textContent / createElement /
  * createElementNS — zero innerHTML interpolation with API data.
  */
-import { createUiIcon } from './turgalium-svg.js?v=12';
+import { createUiIcon } from './turgalium-svg.js?v=13';
 
 (() => {
 
@@ -33,7 +33,6 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       id: 'protect_cash',
       glyph: 'vault',
       title: 'Protect Cash',
-      desc: '$25k over 1 year, +10% goal',
       patch: {
         principalUsd: 25000,
         monthlyContributionUsd: 250,
@@ -48,7 +47,6 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       id: 'balanced_growth',
       glyph: 'balance',
       title: 'Balanced Growth',
-      desc: '$25k over 1 year, +25% goal',
       patch: {
         principalUsd: 25000,
         monthlyContributionUsd: 500,
@@ -63,7 +61,6 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       id: 'build_wealth',
       glyph: 'growth',
       title: 'Build Wealth',
-      desc: '$50k over 3 years, +60% goal',
       patch: {
         principalUsd: 50000,
         monthlyContributionUsd: 1000,
@@ -77,8 +74,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     {
       id: 'stress_test',
       glyph: 'stress',
-      title: 'Stress Test Crash',
-      desc: '$25k in a flash crash, +10% goal',
+      title: 'Stress Test',
       patch: {
         principalUsd: 25000,
         monthlyContributionUsd: 500,
@@ -649,13 +645,6 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
 
     const titleBlock = el('div', 'pmc-title-block');
     const h1 = el('h1', 'pmc-h1', 'Portfolio Simulator');
-    const subtitle = el(
-      'p',
-      'pmc-subtitle',
-      'See how often each mix reaches your goal across simulated Solana markets.'
-    );
-    titleBlock.append(h1, subtitle);
-
     const headerActions = el('div', 'pmc-header-actions');
 
     const liveRatesToggle = el('button', 'pmc-live-toggle');
@@ -667,7 +656,8 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     liveTrack.setAttribute('aria-hidden', 'true');
     const liveThumb = el('span', 'pmc-live-thumb');
     liveTrack.appendChild(liveThumb);
-    const liveLabel = el('span', 'pmc-live-label', 'Live On-Chain Rates');
+    liveRatesToggle.setAttribute('aria-label', 'Live rates from on-chain vaults');
+    const liveLabel = el('span', 'pmc-live-label', 'Live rates');
     liveRatesToggle.append(liveTrack, liveLabel);
     liveRatesToggle.addEventListener('click', () => {
       state.useLiveRates = !state.useLiveRates;
@@ -685,7 +675,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     const copyLinkBtn = el('button', 'pmc-copy-link-btn');
     copyLinkBtn.type = 'button';
     copyLinkBtn.id = 'pmcCopyLinkBtn';
-    const copyLinkLabel = el('span', 'pmc-copy-link-label', 'Copy Plan Link');
+    const copyLinkLabel = el('span', 'pmc-copy-link-label', 'Copy link');
     copyLinkBtn.append(createUiIcon('link', 16), copyLinkLabel);
     copyLinkBtn.addEventListener('click', () => {
       const shareUrl = buildShareUrl();
@@ -696,7 +686,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
         copyLinkLabel.textContent = copied ? 'Link Copied!' : 'Copy Failed';
         copyLinkTimer = setTimeout(() => {
           copyLinkBtn.classList.remove('is-copied', 'is-copy-failed');
-          copyLinkLabel.textContent = 'Copy Plan Link';
+          copyLinkLabel.textContent = 'Copy link';
         }, 2400);
       });
     });
@@ -709,7 +699,8 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     const statusText = el('span', null, 'Ready to simulate');
     statusPill.append(statusDot, statusText);
 
-    headerActions.append(liveRatesToggle, rateSourceBadge, copyLinkBtn, statusPill);
+    titleBlock.append(h1, statusPill);
+    headerActions.append(liveRatesToggle, copyLinkBtn, rateSourceBadge);
     headerTop.append(titleBlock, headerActions);
 
     const presetsWrap = el('div', 'pmc-presets-wrap');
@@ -723,7 +714,12 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       btn.type = 'button';
       btn.dataset.preset = preset.id;
       const t = el('span', 'pmc-preset-title', preset.title);
-      const d = el('span', 'pmc-preset-desc', preset.desc);
+      const { principalUsd, targetReturnPct, horizonDays } = preset.patch;
+      const horizon = HORIZONS.find(h => h.days === horizonDays);
+      const d = el('span', 'pmc-preset-desc', `${targetReturnPct}% goal · ${horizon.label.toLowerCase()}`);
+      d.prepend(el('span', 'pmc-preset-value', `$${principalUsd / 1000}k · `));
+      btn.setAttribute('aria-label',
+        `${preset.title}, ${fmtUsd(principalUsd)}, ${targetReturnPct}% goal in ${horizon.full}`);
       btn.append(createUiIcon(preset.glyph, 22), t, d);
       btn.addEventListener('click', () => {
         applyPreset(preset.id);
@@ -905,18 +901,23 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     const portfoliosSection = el('section', 'pmc-section');
     portfoliosSection.id = 'pmcPortfoliosSection';
     const portfoliosHead = el('div', 'pmc-section-head');
-    const portfoliosHeadCopy = el('div');
-    portfoliosHeadCopy.append(
-      el('h2', 'pmc-section-title', 'Compare All 6 Portfolios'),
-      el(
-        'p',
-        'pmc-section-sub',
-        'Select any portfolio to load its projected range and outcome distribution in the charts above.'
-      )
-    );
-    portfoliosHead.appendChild(portfoliosHeadCopy);
     const portfolioGrid = el('div', 'pmc-portfolio-grid');
     portfolioGrid.id = 'pmcPortfolioGrid';
+    const compareToggle = el('button', 'pmc-compare-toggle');
+    compareToggle.type = 'button';
+    compareToggle.setAttribute('aria-controls', portfolioGrid.id);
+    const compareLabel = el('span');
+    compareToggle.append(createUiIcon('sliders', 16), compareLabel);
+    const setComparisonDetails = expanded => {
+      portfolioGrid.classList.toggle('is-detailed', expanded);
+      compareToggle.setAttribute('aria-expanded', String(expanded));
+      compareLabel.textContent = expanded ? 'Hide details' : 'Show details';
+    };
+    setComparisonDetails(false);
+    compareToggle.addEventListener('click', () => {
+      setComparisonDetails(!portfolioGrid.classList.contains('is-detailed'));
+    });
+    portfoliosHead.append(el('h2', 'pmc-section-title', 'Compare portfolios'), compareToggle);
     const customBuilder = buildCustomMixBuilder();
     portfoliosSection.append(portfoliosHead, portfolioGrid, customBuilder);
 
@@ -1890,8 +1891,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       dom.statusText.textContent = 'Simulation unavailable';
     } else if (state.data) {
       const runs = safeNum(state.data.pathsPerPortfolio, state.paths).toLocaleString();
-      const ms = Math.max(1, Math.round(safeNum(state.data.computeMs, 0)));
-      dom.statusText.textContent = `${runs} paths simulated in ${ms} ms`;
+      dom.statusText.textContent = `${runs} paths simulated`;
     }
 
     if (dom.errorBanner) {
@@ -2478,11 +2478,12 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     const badgeRow = el('div', 'pmc-badge-row');
     const basis = noHits ? 'No paths met both targets' : joint ? 'Selected by the optimizer' : 'Highest profile score';
     badgeRow.appendChild(el('span', `pmc-pill pmc-pill-${noHits ? 'amber' : 'emerald'}`, basis));
+    const regimes = el('div', 'pmc-badge-row');
     if (!noHits && rec.bestRegime) {
-      badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-teal', `Strongest in ${rec.bestRegime}`));
+      regimes.appendChild(el('span', 'pmc-pill pmc-pill-teal', `Strongest in ${rec.bestRegime}`));
     }
     if (!noHits && rec.toughestRegime) {
-      badgeRow.appendChild(el('span', 'pmc-pill pmc-pill-neutral', `Toughest in ${rec.toughestRegime}`));
+      regimes.appendChild(el('span', 'pmc-pill pmc-pill-neutral', `Toughest in ${rec.toughestRegime}`));
     }
 
     const name = el('h2', 'pmc-hero-name', rec.portfolioName || recPortfolio?.name || 'Recommended Mix');
@@ -2494,7 +2495,8 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
         `Simulated against a balance goal of ${fmtUsd(inputs.targetValueUsd)}.`
     );
 
-    heading.append(badgeRow, name, headline);
+    heading.append(badgeRow, name);
+    if (noHits) heading.append(headline);
     top.appendChild(heading);
 
     // Gauge + 4 Plain-English Key Metrics
@@ -2510,16 +2512,16 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       buildKpiBlock(
         'Typical Outcome',
         fmtUsd(rec.medianEndUsd ?? m.medianEndUsd),
-        `${fmtSignedUsd(typicalProfit)} · ${fmtSignedPct(typicalReturn)} return on total deposited`,
+        `${fmtSignedUsd(typicalProfit)} · ${fmtSignedPct(typicalReturn)} on deposits`,
         typicalProfit >= 0 ? 'is-positive' : 'is-negative',
         'pmcHeroTypicalEnd'
       )
     );
 
-    // KPI 2: Bad-Market Floor (Bottom 10%)
+    // KPI 2: 10th percentile
     kpiGrid.appendChild(
       buildKpiBlock(
-        'Bad-Market Floor (Bottom 10%)',
+        'Downside (10th percentile)',
         fmtUsd(rec.conservativeEndUsd ?? m.p10EndUsd),
         '9 in 10 simulated runs end higher',
         '',
@@ -2527,10 +2529,10 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       )
     );
 
-    // KPI 3: Strong-Market Upside (Top 10%)
+    // KPI 3: 90th percentile
     kpiGrid.appendChild(
       buildKpiBlock(
-        'Strong-Market Upside (Top 10%)',
+        'Upside (90th percentile)',
         fmtUsd(rec.optimisticEndUsd ?? m.p90EndUsd),
         `Profitable in ${fmtPct(rec.profitProbPct ?? m.profitProbPct, 0)} of runs`,
         'is-positive',
@@ -2545,7 +2547,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       buildKpiBlock(
         'Average maximum drop',
         fmtPct(-expDrop, 1),
-        `Stays inside your -${inputs.maxDrawdownTolerancePct ?? state.maxDrawdownTolerancePct}% comfort limit ${fmtPct(safeOdds, 0)} of runs`,
+        `${fmtPct(safeOdds, 0)} of runs within your -${inputs.maxDrawdownTolerancePct ?? state.maxDrawdownTolerancePct}% limit`,
         '',
         'pmcHeroDrop'
       )
@@ -2553,11 +2555,10 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
 
     metricsWrap.appendChild(kpiGrid);
 
-    // Why This Wins + Watch Out
-    const guidance = el('div', 'pmc-hero-guidance');
-
+    // Keep risk visible. Put the reasoning alongside the underlying metrics.
     const whyBlock = el('div', 'pmc-why-block');
-    whyBlock.appendChild(el('h3', 'pmc-subhead', 'Simulation results'));
+    if (!noHits) whyBlock.append(headline);
+    if (regimes.childElementCount) whyBlock.append(regimes);
     const whyList = el('ul', 'pmc-why-list');
     const reasons = Array.isArray(rec.whyItWins) && rec.whyItWins.length > 0
       ? rec.whyItWins.slice(0, 3)
@@ -2589,14 +2590,12 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       )
     );
 
-    guidance.append(whyBlock, watchBox);
-
     // Hero Action Footer (1-Click Action Plan + Secondary Auto-Optimize CTA)
     const heroActions = el('div', 'pmc-hero-actions');
     const heroPlanBtn = el('button', 'pmc-action-plan-btn');
     heroPlanBtn.type = 'button';
     heroPlanBtn.id = 'pmcHeroActionPlanBtn';
-    heroPlanBtn.append(createUiIcon('plan', 16), el('span', null, 'See Dollar Action Plan'));
+    heroPlanBtn.append(createUiIcon('plan', 16), el('span', null, 'View dollar plan'));
     heroPlanBtn.addEventListener('click', () => {
       openActionPlan(recPortfolio, { triggerEl: heroPlanBtn });
     });
@@ -2605,7 +2604,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
     heroOptBtn.type = 'button';
     heroOptBtn.id = 'pmcHeroOptimizeBtn';
     heroOptBtn.disabled = state.isLoading;
-    heroOptBtn.append(createUiIcon('sparkles', 17), el('span', null, 'Auto-Optimize My Mix'));
+    heroOptBtn.append(createUiIcon('sparkles', 17), el('span', null, 'Optimize mix'));
     heroOptBtn.addEventListener('click', () => {
       runOptimizeMix({ scrollToResult: false });
     });
@@ -2639,9 +2638,9 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       item.append(el('span', 'pmc-math-k', k), el('span', 'pmc-math-v', v));
       mathGrid.appendChild(item);
     });
-    details.append(summary, mathGrid);
+    details.append(summary, whyBlock, mathGrid);
 
-    card.append(top, metricsWrap, guidance, heroActions, details);
+    card.append(top, metricsWrap, watchBox, heroActions, details);
     host.appendChild(card);
   }
 
@@ -3535,7 +3534,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       }
 
       const name = el('h3', 'pmc-card-name', p.name);
-      const tagline = el('p', 'pmc-card-tagline', p.tagline || '');
+      const tagline = el('p', 'pmc-card-tagline pmc-comparison-detail', p.tagline || '');
       head.append(badges, name, tagline);
 
       // Core stats
@@ -3554,13 +3553,13 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
         el('span', 'pmc-stat-big', fmtUsdCompact(m.medianEndUsd))
       );
 
-      const floorStat = el('div', 'pmc-stat-item');
+      const floorStat = el('div', 'pmc-stat-item pmc-comparison-detail');
       floorStat.append(
-        el('span', 'pmc-stat-label', 'Bad-Market Floor'),
+        el('span', 'pmc-stat-label', '10th percentile'),
         el('span', 'pmc-stat-mid', fmtUsdCompact(m.p10EndUsd))
       );
 
-      const dropStat = el('div', 'pmc-stat-item');
+      const dropStat = el('div', 'pmc-stat-item pmc-comparison-detail');
       dropStat.append(
         el('span', 'pmc-stat-label', 'Average maximum drop'),
         el('span', 'pmc-stat-mid', fmtPct(-Math.abs(safeNum(m.expectedMaxDrawdownPct, 0)), 1))
@@ -3594,7 +3593,7 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       // Plain-English Pros/Cons
       const notes = el('div', 'pmc-card-notes');
       if (p.plainEnglish?.bestFor) {
-        const l1 = el('div', 'pmc-card-note-line');
+        const l1 = el('div', 'pmc-card-note-line pmc-comparison-detail');
         l1.append(el('strong', null, 'Best for: '), document.createTextNode(p.plainEnglish.bestFor));
         notes.appendChild(l1);
       }
@@ -3608,10 +3607,10 @@ import { createUiIcon } from './turgalium-svg.js?v=12';
       if (isSelected) {
         footer.appendChild(el('span', 'pmc-pill pmc-pill-teal', 'Showing in charts'));
       } else {
-        footer.appendChild(el('span', 'pmc-card-inspect-text', 'Inspect in charts above'));
+        footer.appendChild(el('span', 'pmc-card-inspect-text', 'Show in charts'));
       }
 
-      const planBtn = el('button', 'pmc-card-action-btn', 'See Dollar Action Plan');
+      const planBtn = el('button', 'pmc-card-action-btn', 'View dollar plan');
       planBtn.type = 'button';
       planBtn.dataset.actionPlanId = p.id;
       planBtn.addEventListener('click', (evt) => {

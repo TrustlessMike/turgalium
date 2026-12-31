@@ -1704,6 +1704,19 @@ def run_r44(page: Page, tel: BrowserTelemetry, ctx: Dict[str, Any]) -> Tuple[Lis
         failures.append(f"Expected 6 portfolio comparison cards, got {len(cards_meta)}")
         return evidence, failures
 
+    toggle = page.locator('.pmc-compare-toggle')
+    for step, expanded in enumerate((False, True, False)):
+        if step:
+            toggle.press("Enter")
+        if toggle.get_attribute("aria-expanded") != str(expanded).lower():
+            failures.append(f"Comparison disclosure state should be {expanded}")
+        cards = page.locator('.pmc-portfolio-card')
+        visible_stats = cards.locator('.pmc-stat-item:visible').count()
+        if visible_stats != len(cards_meta) * (4 if expanded else 2):
+            failures.append(f"Unexpected number of visible metrics with expanded={expanded}: {visible_stats}")
+        if cards.locator('.pmc-card-note-line:visible', has_text="Watch out").count() != len(cards_meta):
+            failures.append(f"Every comparison must show risk notes with expanded={expanded}")
+
     for meta in cards_meta:
         pid = meta["id"]
         name = meta["name"]

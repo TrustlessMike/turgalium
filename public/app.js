@@ -1,4 +1,4 @@
-import { createUiIcon, renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=12';
+import { createUiIcon, renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=13';
 import {
   claimCctpOnSolana,
   connectCoinbaseSmartWallet,
@@ -792,7 +792,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=22')
+  preservationToolsPromise = import('./preservation-tools.js?v=23')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -1362,11 +1362,11 @@ function renderScanPrompt() {
     <div class="scan-prompt">
       <div class="scan-route" aria-hidden="true">
         <img class="scan-endpoint" alt="" src="${getFamilyLogoPath(activeFamily)}" width="40" height="40"/>
-        <img class="scan-art" src="/art/wallet.webp?v=2" width="110" height="110" alt=""/>
+        <tg-art class="motion-art scan-figure" data-art="wallet"><img class="scan-art" src="/art/wallet.webp?v=2" width="110" height="110" alt=""/></tg-art>
         <img class="scan-endpoint scan-output" alt="" src="${outputLogo()}" width="40" height="40"/>
       </div>
       <h2>Find your assets</h2>
-      <p>Connect a wallet or paste an address above to see your tokens and DeFi positions.</p>
+      <p>Connect a wallet or paste an address above.</p>
       <button type="button" class="btn-outline-sm" data-connect-source>${uiIcon('wallet', 18)}Connect ${escapeHtml(family)} wallet</button>
     </div>`;
 }
@@ -4339,7 +4339,7 @@ function renderBackgroundAgentUI() {
       if (statusMeta) statusMeta.textContent = `${backgroundJobs.length} job(s) · ${trNodes.length} chain leg(s)`;
     } else {
       if (emptyTransferRow && !body.contains(emptyTransferRow)) body.replaceChildren(emptyTransferRow);
-      if (statusMeta) statusMeta.textContent = 'No active jobs yet';
+      if (statusMeta) statusMeta.textContent = 'No active jobs';
     }
   }
 }
@@ -9698,7 +9698,7 @@ function openReceiptModal(source = null) {
   if (sub) {
     sub.textContent = activeReceiptData.isPreview
       ? 'Preview of your active sweep plan — wallet addresses hidden by default.'
-      : 'Privacy-safe porcelain card — wallet addresses hidden by default.';
+      : 'Wallet addresses are hidden by default.';
   }
   renderActiveReceiptCard();
   backdrop.classList.remove('hidden');

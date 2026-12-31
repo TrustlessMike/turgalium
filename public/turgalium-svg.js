@@ -42,7 +42,7 @@ function iconSpec(name, size) {
   if (!GLYPHS.has(key)) return null;
   const n = Number(size);
   const px = Number.isFinite(n) ? Math.min(48, Math.max(10, Math.round(n))) : 14;
-  return { px, className: `tg-ui-icon tg-ui-icon-${key}`, href: `/icons/controls.svg?v=1#${key}` };
+  return { px, className: `tg-ui-icon tg-ui-icon-${key}`, href: `/icons/controls.svg?v=2#${key}` };
 }
 
 export function renderTurgaliumUiIcon(name, size = 14) {
@@ -990,6 +990,8 @@ export function mountTurgaliumHeroSvg(container) {
   updateControl();
   bind(toggle, 'click', () => {
     manualPause = !manualPause;
+    document.documentElement.toggleAttribute('data-motion-paused', manualPause);
+    if (manualPause) document.dispatchEvent(new Event('turgalium:motion-pause'));
     updateControl();
     syncAnimationState();
   });
