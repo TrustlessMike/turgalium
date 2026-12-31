@@ -198,6 +198,23 @@
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
 
+.pmc-preset-btn .tg-ui-icon {
+  color: #b7bbf1;
+  --facet: #84e2ec;
+  margin-bottom: 5px;
+}
+.pmc-preset-btn[data-preset="stress_test"] .tg-ui-icon { --facet: #f4a5cf; }
+.pmc-preset-btn.is-active .tg-ui-icon { color: #fff; }
+@media (min-width: 1160px) {
+  .pmc-preset-btn {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    column-gap: 12px;
+  }
+  .pmc-preset-btn .tg-ui-icon { grid-row: 1 / 3; margin: 0; }
+}
+
 .pmc-preset-btn:hover {
   border-color: var(--pmc-border-strong);
   background: var(--pmc-hover);

@@ -28,55 +28,43 @@ function shortSol(addr) {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
-/**
- * Strict static allowlist of Lucide-style 24x24 UI stroke SVG icons.
- * Rendered inline so they inherit CSS `currentColor` cleanly across dark obsidian & badges.
- */
-const UI_ICON_PATHS = Object.freeze({
-  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
-  'refresh-cw':
-    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
-  'shield-check':
-    '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
-  'shield-alert':
-    '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
-  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
-  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
-  'alert-triangle':
-    '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
-  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-  'x-circle': '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
-  check: '<path d="M20 6 9 17l-5-5"/>',
-  'check-circle': '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
-  'activity-dot': '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>',
-  circle: '<circle cx="12" cy="12" r="9"/>',
-  'arrow-down': '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
-  wallet:
-    '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
-  sparkles:
-    '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
-  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
-  sliders:
-    '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
-  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
-  'external-link':
-    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
-  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
-  flame:
-    '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
-  layers:
-    '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
-});
+/** Use only named, same-origin glyphs. API values never become SVG paths or URLs. */
+const GLYPHS = new Set([
+  'sweep', 'portfolio', 'yield', 'assistant', 'activity', 'agents', 'contract',
+  'wallet', 'scan', 'search', 'forward', 'launch', 'arrow-down', 'watch', 'play', 'pause', 'menu', 'x', 'layers',
+  'route', 'plan', 'balance', 'growth', 'stress', 'vault', 'key', 'lock', 'shield-check', 'shield-alert',
+  'sparkles', 'share', 'download', 'copy', 'link', 'external-link', 'refresh-cw', 'sliders', 'cpu', 'zap', 'flame',
+  'check', 'clock', 'ban', 'circle', 'activity-dot', 'check-circle', 'x-circle', 'alert-triangle', 'chevron-down',
+]);
 
-export function renderTurgaliumUiIcon(name, size = 14) {
+function iconSpec(name, size) {
   const key = String(name || '').trim().toLowerCase();
-  if (!Object.prototype.hasOwnProperty.call(UI_ICON_PATHS, key)) {
-    return '';
-  }
+  if (!GLYPHS.has(key)) return null;
   const n = Number(size);
   const px = Number.isFinite(n) ? Math.min(48, Math.max(10, Math.round(n))) : 14;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="tg-ui-icon tg-ui-icon-${key}">${UI_ICON_PATHS[key]}</svg>`;
+  return { px, className: `tg-ui-icon tg-ui-icon-${key}`, href: `/icons/controls.svg?v=1#${key}` };
+}
+
+export function renderTurgaliumUiIcon(name, size = 14) {
+  const icon = iconSpec(name, size);
+  if (!icon) return '';
+  return `<svg class="${icon.className}" width="${icon.px}" height="${icon.px}" aria-hidden="true"><use href="${icon.href}"/></svg>`;
+}
+
+/** DOM-only equivalent for the portfolio, yield and permission controls. */
+export function createUiIcon(name, size = 16) {
+  const icon = iconSpec(name, size);
+  if (!icon) return document.createDocumentFragment();
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', icon.className);
+  svg.setAttribute('width', String(icon.px));
+  svg.setAttribute('height', String(icon.px));
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', icon.href);
+  svg.appendChild(use);
+  return svg;
 }
 
 export const renderUiIcon = renderTurgaliumUiIcon;
@@ -477,7 +465,7 @@ export function renderConvergenceSvg(plan, scan) {
           ? `<!-- Stage 4B: Protocol Treasury Fee Vault -->
       <g transform="translate(${col4X}, ${feeY})">
         <rect width="${col4W}" height="52" rx="10" fill="var(--bg-surface)" stroke="var(--border)" />
-        <image href="/logos/turgalium.svg" x="12" y="16" width="18" height="18" />
+        <image href="/logos/turgalium.svg?v=6" x="12" y="16" width="18" height="18" />
         <text x="36" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="var(--ink-0)">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
         <text x="36" y="40" font-family="JetBrains Mono, monospace" font-size="13" fill="var(--ink-2)">$${escapeXml(feeUsd)} → Treasury</text>
       </g>`
@@ -553,10 +541,11 @@ function buildHeroSvgMarkup() {
         <circle pointer-events="none" class="tg-hero-beacon" fill="none" r="${r}" stroke="${chain.color}" stroke-width="2" opacity="0"/>
         <g class="tg-hero-node-body">
           <circle cy="2" r="${r+5}" fill="none" stroke="${chain.color}" stroke-width="2.5" class="tg-hero-node-ring"/>
-          <circle cy="4" r="${r}" fill="url(#tg-edge)"/>
-          <circle r="${r}" fill="url(#tg-porcelain)" stroke="#fff" stroke-width="1.4" class="tg-hero-node-disc"/>
-          <circle r="${r-4}" fill="none" stroke="#c4cdef" stroke-width=".7"/>
-          ${chain.solid ? `<circle r="${r-6}" fill="${chain.color}"/>` : ''}
+          <circle cy="4" r="${r}" fill="url(#tg-edge)" stroke="#272956"/>
+          <circle cy="2" r="${r}" fill="#111535" stroke="url(#tg-spectrum)" stroke-width="1.4"/>
+          <circle r="${r}" fill="url(#tg-rim)" stroke="url(#tg-rim)" stroke-width="1.2" class="tg-hero-node-disc"/>
+          <circle r="${r-2}" fill="#101332"/>
+          <circle r="${r-4.4}" fill="${chain.solid ? chain.color : 'url(#tg-porcelain)'}" stroke="url(#tg-rim)" stroke-width="1.15"/>
           <g transform="scale(${scale}) translate(-12 -12)"><use href="#tg-hero-icon-${chain.id}"/></g>
           <circle r="${r-5}" fill="url(#tg-specular)"/>
         </g>
@@ -567,9 +556,14 @@ function buildHeroSvgMarkup() {
     <svg id="turgaliumHeroSvg" class="tg-hero-svg" viewBox="0 0 640 530" role="group" aria-label="Source networks. Use arrow keys to explore routes." xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="tg-edge">
-          <stop stop-color="#92a3df"/><stop offset=".18" stop-color="#e9f5ff"/>
-          <stop offset=".45" stop-color="#afb4ef"/><stop offset=".72" stop-color="#d8dfff"/>
-          <stop offset="1" stop-color="#949ece"/>
+          <stop stop-color="#36377e"/><stop offset=".14" stop-color="#91bff4"/>
+          <stop offset=".25" stop-color="#49468f"/><stop offset=".55" stop-color="#2c2868"/>
+          <stop offset=".82" stop-color="#8881f3"/><stop offset=".96" stop-color="#cbdcff"/><stop offset="1" stop-color="#373484"/>
+        </linearGradient>
+        <linearGradient id="tg-rim" x1=".14" y1=".04" x2=".78" y2="1">
+          <stop stop-color="#fafbff"/><stop offset=".2" stop-color="#b4ccff"/>
+          <stop offset=".39" stop-color="#565390"/><stop offset=".57" stop-color="#e2dfff"/>
+          <stop offset=".77" stop-color="#7474ce"/><stop offset="1" stop-color="#94f4ff"/>
         </linearGradient>
         <linearGradient id="tg-porcelain" x2=".45" y2="1">
           <stop stop-color="#fff"/><stop offset=".6" stop-color="#fafbff"/><stop offset="1" stop-color="#e6ebff"/>
@@ -789,7 +783,7 @@ function createHeroLight(canvas) {
 }
 
 /** Keep the marks upright while rotating their paths in elliptical space. */
-function buildHeroMotion(gsap, svg, light) {
+function buildHeroMotion(gsap, svg, light, cycleRing) {
   const timeline = gsap.timeline({ id: 'turgalium-orbit', paused: true, repeat: -1 });
   const routes = svg.querySelector('.tg-routes');
   const aspect = HERO_RY / HERO_RX;
@@ -802,6 +796,7 @@ function buildHeroMotion(gsap, svg, light) {
     turns: 1, duration: HERO_CYCLE, ease: 'none',
     onUpdate() {
       light?.draw(orbit.turns);
+      cycleRing.setAttribute('stroke-dashoffset', String(100 * (1 - orbit.turns)));
       const phase = orbit.turns * Math.PI * 2;
       const degrees = 10 * (1 - Math.cos(phase)) + 5 * Math.sin(phase);
       const cos = Math.cos(degrees * Math.PI / 180);
@@ -891,6 +886,13 @@ export function mountTurgaliumHeroSvg(container) {
   toggle.tabIndex = 0;
   toggle.hidden = true;
   toggle.className = 'hero-motion-toggle';
+  // One lap is the actual SOL → USDC → SOL sequence. Pausing, seeking or
+  // inspecting a route keeps the dial locked to that same GSAP timeline.
+  toggle.innerHTML = `<svg class="hero-cycle" viewBox="0 0 44 44" aria-hidden="true">
+    <circle cx="22" cy="22" r="20" pathLength="100" fill="none" stroke="currentColor"
+      stroke-width="2" stroke-dasharray="100" stroke-dashoffset="100" stroke-linecap="round"/>
+  </svg>`;
+  const cycleRing = toggle.querySelector('circle');
   container.append(toggle);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   let manualPause = false;
@@ -925,7 +927,7 @@ export function mountTurgaliumHeroSvg(container) {
       const mod = await import('./vendor/gsap.js?v=1');
       if (destroyed || motion || !mod?.gsap) return;
       engine = mod.gsap;
-      motion = buildHeroMotion(engine, svg, light);
+      motion = buildHeroMotion(engine, svg, light, cycleRing);
       motion.timeScale(boosted ? 1.35 : 1);
       svg.setAttribute('data-hero-engine', 'gsap');
     } catch {
@@ -937,10 +939,10 @@ export function mountTurgaliumHeroSvg(container) {
 
   function updateControl() {
     const label = manualPause ? 'Play animation' : 'Pause animation';
-    const icon = manualPause ? 'M7 4L20 12L7 20Z' : 'M6 4H10V20H6ZM14 4H18V20H14Z';
     toggle.setAttribute('aria-label', label);
     toggle.title = label;
-    toggle.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="' + icon + '"/></svg>';
+    toggle.querySelector('.tg-ui-icon')?.remove();
+    toggle.append(createUiIcon(manualPause ? 'play' : 'pause', 18));
   }
 
   function showRoute(chain) {

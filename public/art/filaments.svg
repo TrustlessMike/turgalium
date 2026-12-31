@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" fill="none">
+  <!-- The film's light paths are tinted in CSS for each instrument. -->
+  <defs>
+    <linearGradient id="fade">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".4" stop-color="#fff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <path id="beam" d="M1 178C95 118 206 192 322 21"/>
+  </defs>
+  <g stroke="url(#fade)" stroke-width=".85">
+    <use href="#beam"/>
+    <use href="#beam" transform="translate(14 3)"/>
+    <use href="#beam" transform="translate(26 7)"/>
+    <use href="#beam" transform="translate(42 11)"/>
+    <use href="#beam" transform="translate(59 15)"/>
+    <use href="#beam" transform="translate(76 19)"/>
+    <path d="M81 176C161 135 91 10 327 40" stroke-dasharray="2 5"/>
+    <path d="M25 165C146 160 71 0 331 24"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="122" cy="123" r="2.1"/>
+    <circle cx="154" cy="60" r="1.6"/>
+    <circle cx="280" cy="111" r="2"/>
+    <path d="M263 33h2v6h-2zM261 35h6v2h-6z"/>
+  </g>
+</svg>

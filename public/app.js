@@ -1,4 +1,4 @@
-import { renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=11';
+import { createUiIcon, renderConvergenceSvg, mountTurgaliumHeroSvg, renderTurgaliumUiIcon } from './turgalium-svg.js?v=12';
 import {
   claimCctpOnSolana,
   connectCoinbaseSmartWallet,
@@ -56,6 +56,7 @@ import {
 } from './step-hooks.js?v=1';
 
 const workspacePrewarmer = createSpeculativePrewarmer();
+const emptyTransferRow = document.querySelector('#liveExecLogBody .activity-empty');
 let activeStepHookStatus = null; // { activeStep: 'sign' | 'confirm' | null, detail: string }
 let prewarmTimer = null;
 
@@ -791,7 +792,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=21')
+  preservationToolsPromise = import('./preservation-tools.js?v=22')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -1345,6 +1346,12 @@ function getActiveSourceWallet() {
   return getConnectedFamilyWallet(activeFamily);
 }
 
+function setTabCount(badge, count) {
+  if (!badge) return;
+  badge.textContent = String(count);
+  badge.hidden = count === 0;
+}
+
 function renderScanPrompt() {
   const meta = familyMetas[activeFamily];
   const family = meta?.shortLabel || activeFamily.toUpperCase();
@@ -1353,11 +1360,19 @@ function renderScanPrompt() {
   source.textContent = count > 1 ? `${count} ${family} networks` : `${family} wallet scan`;
   document.getElementById('assetListBody').innerHTML = `
     <div class="scan-prompt">
-      <img class="scan-art" src="/art/wallet.webp" width="90" height="90" alt=""/>
+      <div class="scan-route" aria-hidden="true">
+        <img class="scan-endpoint" alt="" src="${getFamilyLogoPath(activeFamily)}" width="40" height="40"/>
+        <img class="scan-art" src="/art/wallet.webp?v=2" width="110" height="110" alt=""/>
+        <img class="scan-endpoint scan-output" alt="" src="${outputLogo()}" width="40" height="40"/>
+      </div>
       <h2>Find your assets</h2>
       <p>Connect a wallet or paste an address above to see your tokens and DeFi positions.</p>
-      <button type="button" class="btn-outline-sm" data-connect-source>Connect ${escapeHtml(family)} wallet</button>
+      <button type="button" class="btn-outline-sm" data-connect-source>${uiIcon('wallet', 18)}Connect ${escapeHtml(family)} wallet</button>
     </div>`;
+}
+
+function outputLogo() {
+  return outputAsset === 'SOL' ? '/logos/solana.svg' : '/logos/usdc.svg';
 }
 
 function syncOutputSelection() {
@@ -1368,7 +1383,9 @@ function syncOutputSelection() {
   });
   if (!currentScan) {
     const sol = outputAsset === 'SOL';
-    document.getElementById('payoutAssetLogo').src = sol ? '/logos/solana.svg' : '/logos/usdc.svg';
+    document.getElementById('payoutAssetLogo').src = outputLogo();
+    const preview = document.querySelector('.scan-output');
+    if (preview) preview.src = outputLogo();
     document.getElementById('kpiNetUsdc').textContent = sol ? '0.00 SOL' : '$0.00';
   }
 }
@@ -1381,11 +1398,11 @@ function renderEmptyScanState() {
     badge.classList.remove('is-live');
   }
   const tabLegEl = document.getElementById('tabLegCount');
-  if (tabLegEl) tabLegEl.textContent = '0';
+  setTabCount(tabLegEl, 0);
   const tabBurnEl = document.getElementById('tabBurnCount');
   if (tabBurnEl) {
     const activeJobsCount = backgroundJobs.filter((j) => j.status === 'active').length;
-    tabBurnEl.textContent = String(activeJobsCount);
+    setTabCount(tabBurnEl, activeJobsCount);
   }
   const defiPanel = document.getElementById('defiUnwindPanel');
   if (defiPanel) defiPanel.classList.add('hidden');
@@ -1580,7 +1597,7 @@ function updateWalletButtons() {
       const darkCls = needsDarkLogoBacking(logo) ? ' logo-dark-backing' : '';
       siteBtn.innerHTML = `<img src="${escapeHtml(logo)}" alt="" class="btn-logo${darkCls}" /><span class="site-connect-label">${escapeHtml(`SOL · ${shortAddr(solAddr)}`)}</span>`;
     } else {
-      siteBtn.textContent = 'Connect Wallet';
+      siteBtn.replaceChildren(createUiIcon('wallet', 18), 'Connect Wallet');
     }
     siteBtn.classList.toggle('connected', Boolean(srcAddr || solAddr));
     siteBtn.classList.toggle('btn-with-logo', Boolean(srcAddr || solAddr));
@@ -2059,11 +2076,11 @@ function renderAll() {
 
   // Topbar counters
   const tabLegEl = document.getElementById('tabLegCount');
-  if (tabLegEl) tabLegEl.textContent = String(currentPlan.legs.length);
+  setTabCount(tabLegEl, currentPlan.legs.length);
   const tabBurnEl = document.getElementById('tabBurnCount');
   const activeJobsCount = backgroundJobs.filter((j) => j.status === 'active').length;
   if (tabBurnEl) {
-    tabBurnEl.textContent = String(
+    setTabCount(tabBurnEl,
       isProMode() ? activeJobsCount || currentPlan.burnManifest.length : activeJobsCount
     );
   }
@@ -2079,7 +2096,7 @@ function renderAll() {
 
   // Right Sticky Sweep Card: Payout Hero
   const payoutLogo = document.getElementById('payoutAssetLogo');
-  if (payoutLogo) payoutLogo.src = outputAsset === 'SOL' ? '/logos/solana.svg' : '/logos/usdc.svg';
+  if (payoutLogo) payoutLogo.src = outputLogo();
 
   const fin = getEffectivePlanFinancials();
   const netEl = document.getElementById('kpiNetUsdc');
@@ -4320,8 +4337,9 @@ function renderBackgroundAgentUI() {
     if (trNodes.length) {
       body.replaceChildren(...trNodes);
       if (statusMeta) statusMeta.textContent = `${backgroundJobs.length} job(s) · ${trNodes.length} chain leg(s)`;
-    } else if (statusMeta) {
-      statusMeta.textContent = 'No active jobs yet';
+    } else {
+      if (emptyTransferRow && !body.contains(emptyTransferRow)) body.replaceChildren(emptyTransferRow);
+      if (statusMeta) statusMeta.textContent = 'No active jobs yet';
     }
   }
 }
@@ -8353,7 +8371,7 @@ function renderAgentsLockedState() {
 
   const tabCountEl = document.getElementById('tabApprovalCount');
   if (tabCountEl) {
-    tabCountEl.textContent = '0';
+    setTabCount(tabCountEl, 0);
     tabCountEl.classList.add('muted');
   }
   const metaEl = document.getElementById('approvalsCountMeta');
@@ -8450,7 +8468,7 @@ function renderAgentsAndPlugins() {
   const pendingCount = agentApprovals.filter((a) => a.status === 'pending_approval').length;
   const tabCountEl = document.getElementById('tabApprovalCount');
   if (tabCountEl) {
-    tabCountEl.textContent = String(pendingCount);
+    setTabCount(tabCountEl, pendingCount);
     tabCountEl.classList.toggle('muted', pendingCount === 0);
   }
   const metaEl = document.getElementById('approvalsCountMeta');

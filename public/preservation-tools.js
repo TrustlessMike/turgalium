@@ -8,6 +8,7 @@
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
+import { createUiIcon } from './turgalium-svg.js?v=12';
 import { renderSolHistory } from './sol-history.js?v=2';
 import {
   getConnectedEvmAddress,
@@ -1355,148 +1356,6 @@ function renderApprovalRevokerCard() {
 // 4. SOLANA SPL DUST SWEEPER (1-CLICK SWEEP TO USDC/SOL + ATOMIC ATA RENT)
 // =========================================================================
 
-function createLucideSvgNode(iconName, size = 16) {
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
-
-  if (iconName === 'sparkles') {
-    const p1 = document.createElementNS(SVG_NS, 'path');
-    p1.setAttribute(
-      'd',
-      'M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'
-    );
-    const p2 = document.createElementNS(SVG_NS, 'path');
-    p2.setAttribute('d', 'M20 3v4');
-    const p3 = document.createElementNS(SVG_NS, 'path');
-    p3.setAttribute('d', 'M22 5h-4');
-    svg.append(p1, p2, p3);
-  } else if (iconName === 'check') {
-    const poly = document.createElementNS(SVG_NS, 'polyline');
-    poly.setAttribute('points', '20 6 9 17 4 12');
-    svg.appendChild(poly);
-  } else if (iconName === 'refresh-cw') {
-    const paths = [
-      'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8',
-      'M21 3v5h-5',
-      'M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16',
-      'M8 16H3v5',
-    ];
-    for (const d of paths) {
-      const p = document.createElementNS(SVG_NS, 'path');
-      p.setAttribute('d', d);
-      svg.appendChild(p);
-    }
-  } else if (iconName === 'alert-triangle') {
-    const paths = [
-      'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3',
-      'M12 9v4',
-      'M12 17h.01',
-    ];
-    for (const d of paths) {
-      const p = document.createElementNS(SVG_NS, 'path');
-      p.setAttribute('d', d);
-      svg.appendChild(p);
-    }
-  } else if (iconName === 'external-link') {
-    const paths = ['M15 3h6v6', 'M10 14 21 3', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'];
-    for (const d of paths) {
-      const p = document.createElementNS(SVG_NS, 'path');
-      p.setAttribute('d', d);
-      svg.appendChild(p);
-    }
-  } else if (iconName === 'chevron-down') {
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', 'm6 9 6 6 6-6');
-    svg.appendChild(p);
-  } else if (iconName === 'shield-check') {
-    const p1 = document.createElementNS(SVG_NS, 'path');
-    p1.setAttribute(
-      'd',
-      'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z'
-    );
-    const p2 = document.createElementNS(SVG_NS, 'path');
-    p2.setAttribute('d', 'm9 12 2 2 4-4');
-    svg.append(p1, p2);
-  } else if (iconName === 'cpu') {
-    const r1 = document.createElementNS(SVG_NS, 'rect');
-    r1.setAttribute('x', '4');
-    r1.setAttribute('y', '4');
-    r1.setAttribute('width', '16');
-    r1.setAttribute('height', '16');
-    r1.setAttribute('rx', '2');
-    const r2 = document.createElementNS(SVG_NS, 'rect');
-    r2.setAttribute('x', '9');
-    r2.setAttribute('y', '9');
-    r2.setAttribute('width', '6');
-    r2.setAttribute('height', '6');
-    svg.append(r1, r2);
-    const pins = [
-      'M15 2v2',
-      'M15 20v2',
-      'M2 15h2',
-      'M2 9h2',
-      'M20 15h2',
-      'M20 9h2',
-      'M9 2v2',
-      'M9 20v2',
-    ];
-    for (const d of pins) {
-      const p = document.createElementNS(SVG_NS, 'path');
-      p.setAttribute('d', d);
-      svg.appendChild(p);
-    }
-  } else if (iconName === 'zap') {
-    const poly = document.createElementNS(SVG_NS, 'polygon');
-    poly.setAttribute('points', '13 2 3 14 12 14 11 22 21 10 12 10 13 2');
-    svg.appendChild(poly);
-  } else if (iconName === 'sliders') {
-    const paths = [
-      'M4 21v-7',
-      'M4 10V3',
-      'M12 21v-9',
-      'M12 8V3',
-      'M20 21v-5',
-      'M20 12V3',
-      'M1 14h6',
-      'M9 8h6',
-      'M17 16h6',
-    ];
-    for (const d of paths) {
-      const p = document.createElementNS(SVG_NS, 'path');
-      p.setAttribute('d', d);
-      svg.appendChild(p);
-    }
-  } else if (iconName === 'copy') {
-    const rect = document.createElementNS(SVG_NS, 'rect');
-    rect.setAttribute('x', '9');
-    rect.setAttribute('y', '9');
-    rect.setAttribute('width', '13');
-    rect.setAttribute('height', '13');
-    rect.setAttribute('rx', '2');
-    const path = document.createElementNS(SVG_NS, 'path');
-    path.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
-    svg.append(rect, path);
-  } else if (iconName === 'activity') {
-    const p = document.createElementNS(SVG_NS, 'polyline');
-    p.setAttribute('points', '22 12 18 12 15 21 9 3 6 12 2 12');
-    svg.appendChild(p);
-  } else {
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('d', 'M12 2L2 7l10 5 10-5-10-5z');
-    svg.appendChild(p);
-  }
-  return svg;
-}
-
 function ensureSplDustCard() {
   const grid = document.getElementById('preservationToolsGrid');
   if (!grid || document.getElementById('splDustCard')) return;
@@ -1516,7 +1375,7 @@ function ensureSplDustCard() {
   const titleWrap = document.createElement('div');
   const titleRow = el('div', 'ptool-card-title-row');
   const iconWrap = el('span', 'ptool-card-icon');
-  iconWrap.appendChild(createLucideSvgNode('sparkles', 16));
+  iconWrap.appendChild(createUiIcon('sparkles', 16));
   titleRow.appendChild(iconWrap);
   titleRow.appendChild(el('h3', '', 'Convert Small Solana Tokens'));
   titleWrap.appendChild(titleRow);
@@ -1974,7 +1833,7 @@ function renderSplDustCard() {
     const rowBtn = el('button', `btn-row-exec ptool-row-btn${isSwept ? ' is-done' : ''}`);
     rowBtn.type = 'button';
     if (isSwept) {
-      rowBtn.appendChild(createLucideSvgNode('check', 12));
+      rowBtn.appendChild(createUiIcon('check', 12));
       rowBtn.appendChild(el('span', '', 'Swept'));
     } else {
       rowBtn.textContent = isBusy ? 'Signing…' : 'Sweep';
@@ -4936,7 +4795,7 @@ function renderSolanaVaultsPanel(activeAddr) {
           extLink.href = safeUrl;
           extLink.target = '_blank';
           extLink.rel = 'noopener noreferrer';
-          extLink.appendChild(createLucideSvgNode('external-link', 12));
+          extLink.appendChild(createUiIcon('external-link', 12));
           rightPane.appendChild(extLink);
         }
       }
@@ -5617,7 +5476,7 @@ function renderSolanaPositionMonitor() {
   refreshBtn.setAttribute('aria-label', 'Refresh live Solana positions');
   refreshBtn.title = 'Refresh live Solana positions';
   refreshBtn.disabled = state.monitorLoading || state.monitorRefreshing;
-  refreshBtn.appendChild(createLucideSvgNode('refresh-cw', 13));
+  refreshBtn.appendChild(createUiIcon('refresh-cw', 13));
   refreshBtn.appendChild(el('span', 'sol-mon-icon-label', 'Refresh'));
   refreshBtn.addEventListener('click', () => {
     const now = Date.now();
@@ -5852,7 +5711,7 @@ function renderSolanaPositionMonitor() {
 
   if (state.monitorError && !data) {
     const errBar = el('div', 'sol-mon-degraded is-error');
-    errBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    errBar.appendChild(createUiIcon('alert-triangle', 14));
     errBar.appendChild(el('span', '', state.monitorError));
     const retryBtn = el('button', 'btn-row-exec', 'Retry');
     retryBtn.type = 'button';
@@ -5881,7 +5740,7 @@ function renderSolanaPositionMonitor() {
   if (isDegraded) {
     const degBar = el('div', 'sol-mon-degraded');
     degBar.id = 'solMonitorDegradedBanner';
-    degBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    degBar.appendChild(createUiIcon('alert-triangle', 14));
     const degMsg = data.rpcUnavailable
       ? 'Solana RPC temporarily unavailable — live balances could not be confirmed.'
       : `Partial live data: ${degraded.join(', ')} unavailable. Affected APY or price fields display — instead of estimates.`;
@@ -5999,7 +5858,7 @@ function renderSolanaPositionMonitor() {
     const rentBar = el('div', 'sol-mon-rent-bar');
     rentBar.id = 'solMonitorRentBar';
     const rentLeft = el('div', 'sol-mon-rent-copy');
-    rentLeft.appendChild(createLucideSvgNode('sparkles', 14));
+    rentLeft.appendChild(createUiIcon('sparkles', 14));
     const rentUsdPart =
       summary.reclaimableRentUsd !== null && summary.reclaimableRentUsd > 0
         ? ` (${fmtUsd(summary.reclaimableRentUsd)})`
@@ -6032,7 +5891,7 @@ function renderSolanaPositionMonitor() {
     (Number(incoming?.pendingCount) || 0) + (Number(incoming?.attestedCount) || 0);
   if (activeIncomingCount > 0) {
     const incBar = el('div', 'sol-mon-incoming-bar');
-    incBar.appendChild(createLucideSvgNode('shield-check', 13));
+    incBar.appendChild(createUiIcon('shield-check', 13));
     const usdTxt =
       Number(incoming?.totalPendingUsd) > 0 ? ` (~${fmtUsd(incoming.totalPendingUsd)})` : '';
     incBar.appendChild(
@@ -6192,7 +6051,7 @@ function renderSolanaPositionMonitor() {
           link.rel = 'noopener noreferrer';
           link.dataset.solMonAction = 'view_protocol';
           link.appendChild(el('span', '', String(action.label || 'Open')));
-          link.appendChild(createLucideSvgNode('external-link', 11));
+          link.appendChild(createUiIcon('external-link', 11));
           rightCol.appendChild(link);
         }
       } else if (
@@ -6312,7 +6171,7 @@ function renderSolanaIntelPanel(activeAddr) {
 
   if (state.intelError && !state.intelData) {
     const errBar = el('div', 'sol-mon-degraded is-error');
-    errBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    errBar.appendChild(createUiIcon('alert-triangle', 14));
     errBar.appendChild(el('span', 'sol-mon-degraded-text', state.intelError));
     const retry = el('button', 'btn-row-exec', 'Retry');
     retry.type = 'button';
@@ -6342,7 +6201,7 @@ function renderSolanaIntelPanel(activeAddr) {
   if (intelDegraded.length > 0) {
     const degBar = el('div', 'sol-mon-degraded');
     degBar.id = 'solIntelDegradedBanner';
-    degBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    degBar.appendChild(createUiIcon('alert-triangle', 14));
     degBar.appendChild(
       el(
         'span',
@@ -6430,7 +6289,7 @@ function renderSolanaIntelPanel(activeAddr) {
     `sol-intel-chip ${isRustWasm ? 'is-rust' : 'is-neutral'} mono`
   );
   engineBadge.id = 'solIntelEngineBadge';
-  engineBadge.appendChild(createLucideSvgNode('cpu', 12));
+  engineBadge.appendChild(createUiIcon('cpu', 12));
   engineBadge.appendChild(el('span', '', isRustWasm ? 'Rust WASM' : 'TS Fallback'));
   if (eng.wasmBytes) {
     engineBadge.title = `Engine: ${eng.runtime} (${Math.round(Number(eng.wasmBytes) / 1024)} KB WASM) · 0% protocol fee`;
@@ -6459,7 +6318,7 @@ function renderSolanaIntelPanel(activeAddr) {
   hashBtn.type = 'button';
   hashBtn.id = 'solIntelPolicyHashBtn';
   hashBtn.title = fullHash ? `Copy SHA-256 Policy Hash: ${fullHash}` : 'Policy hash unavailable';
-  hashBtn.appendChild(createLucideSvgNode('copy', 11));
+  hashBtn.appendChild(createUiIcon('copy', 11));
   hashBtn.appendChild(el('span', '', shortPolicyHash(fullHash)));
   hashBtn.disabled = !fullHash;
   hashBtn.addEventListener('click', () => {
@@ -6474,7 +6333,7 @@ function renderSolanaIntelPanel(activeAddr) {
   const scLabel = scDeployed ? 'On-Chain Live · Verified' : 'On-Chain Ready · Verified';
   const scPill = el('span', `sol-intel-chip ${scDeployed ? 'is-emerald' : 'is-ice'} mono`);
   scPill.id = 'solIntelContractStatus';
-  scPill.appendChild(createLucideSvgNode('shield-check', 12));
+  scPill.appendChild(createUiIcon('shield-check', 12));
   scPill.appendChild(el('span', '', scLabel));
   const solProg = sc?.solana?.programId ? `Solana PDA (${shortAddr(sc.solana.programId)})` : 'Solana Program';
   const evmName = sc?.evm?.contractName || 'TurgaliumStrategyOracle';
@@ -6509,7 +6368,7 @@ function renderSolanaIntelPanel(activeAddr) {
   calBtn.type = 'button';
   calBtn.id = 'solIntelCalibrateBtn';
   calBtn.disabled = state.intelCalibrating;
-  calBtn.appendChild(createLucideSvgNode('sliders', 12));
+  calBtn.appendChild(createUiIcon('sliders', 12));
   calBtn.appendChild(el('span', '', state.intelCalibrating ? 'Calibrating…' : 'Calibrate'));
   calBtn.title = 'Run bounded Rust self-improvement calibration step on live observations';
   calBtn.addEventListener('click', () => {
@@ -6544,7 +6403,7 @@ function renderSolanaIntelPanel(activeAddr) {
     );
     calAlert.id = 'solIntelCalibrationBanner';
     calAlert.appendChild(
-      createLucideSvgNode(cb.kind === 'error' ? 'alert-triangle' : 'check', 13)
+      createUiIcon(cb.kind === 'error' ? 'alert-triangle' : 'check', 13)
     );
     calAlert.appendChild(el('span', '', cb.message));
     headerStrip.appendChild(calAlert);
@@ -6694,7 +6553,7 @@ function renderSolanaIntelPanel(activeAddr) {
       card.dataset.intelAlertKind = String(item.kind || 'opportunity');
       const left = el('div', 'sol-opp-insight-body');
       const titleRow = el('div', 'sol-intel-alert-title-row');
-      titleRow.appendChild(createLucideSvgNode(isWarn ? 'alert-triangle' : 'sparkles', 13));
+      titleRow.appendChild(createUiIcon(isWarn ? 'alert-triangle' : 'sparkles', 13));
       titleRow.appendChild(el('strong', 'sol-opp-insight-title', String(item.title || 'Wallet Action')));
       left.appendChild(titleRow);
       left.appendChild(el('span', 'sol-opp-insight-detail', String(item.detail || '')));
@@ -6708,7 +6567,7 @@ function renderSolanaIntelPanel(activeAddr) {
         const deployBtn = el('button', 'btn-pill-dark btn-sm sol-intel-alert-btn');
         deployBtn.type = 'button';
         deployBtn.disabled = Boolean(state.intelExecutingId);
-        deployBtn.appendChild(createLucideSvgNode('zap', 11));
+        deployBtn.appendChild(createUiIcon('zap', 11));
         deployBtn.appendChild(el('span', '', isBusy ? 'Signing…' : '1-Click Deploy'));
         deployBtn.addEventListener('click', () => {
           handleIntelStrategyExecute(matchedExec);
@@ -6722,7 +6581,7 @@ function renderSolanaIntelPanel(activeAddr) {
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
           link.appendChild(el('span', '', isWarn ? 'Manage' : 'Open Protocol'));
-          link.appendChild(createLucideSvgNode('external-link', 11));
+          link.appendChild(createUiIcon('external-link', 11));
           card.appendChild(link);
         }
       }
@@ -6739,7 +6598,7 @@ function renderSolanaIntelPanel(activeAddr) {
     const banner = el('div', `sol-intel-inline-alert ${bCls}`);
     banner.id = 'solIntelExecBanner';
     banner.appendChild(
-      createLucideSvgNode(
+      createUiIcon(
         eb.kind === 'error' ? 'alert-triangle' : eb.kind === 'success' ? 'check' : 'shield-check',
         14
       )
@@ -6858,7 +6717,7 @@ function renderSolanaIntelPanel(activeAddr) {
 
       if (strat.smartContractGuard?.ready) {
         const guardBadge = el('span', 'sol-intel-guard-pill mono');
-        guardBadge.appendChild(createLucideSvgNode('shield-check', 11));
+        guardBadge.appendChild(createUiIcon('shield-check', 11));
         guardBadge.appendChild(el('span', '', 'Guard Ready · 0% Fee'));
         const pdaShort = strat.smartContractGuard.strategyRecordPda
           ? shortAddr(strat.smartContractGuard.strategyRecordPda)
@@ -6931,7 +6790,7 @@ function renderSolanaIntelPanel(activeAddr) {
         execBtn.type = 'button';
         execBtn.dataset.intelExecId = String(strat.strategyId);
         execBtn.disabled = Boolean(state.intelExecutingId);
-        execBtn.appendChild(createLucideSvgNode('zap', 12));
+        execBtn.appendChild(createUiIcon('zap', 12));
         execBtn.appendChild(el('span', '', isBusy ? 'Confirm in Wallet…' : '1-Click Execute'));
         execBtn.addEventListener('click', () => {
           handleIntelStrategyExecute(strat);
@@ -6946,7 +6805,7 @@ function renderSolanaIntelPanel(activeAddr) {
           extLink.rel = 'noopener noreferrer';
           extLink.dataset.intelExternalLink = 'true';
           extLink.appendChild(el('span', '', 'Open Protocol'));
-          extLink.appendChild(createLucideSvgNode('external-link', 11));
+          extLink.appendChild(createUiIcon('external-link', 11));
           actionCol.appendChild(extLink);
         } else {
           actionCol.appendChild(el('span', 'sol-mon-cat-badge', 'External Venue'));
@@ -6984,7 +6843,7 @@ function renderSolanaOpportunitiesPanel(activeAddr) {
 
   if (state.oppError && !state.oppData) {
     const errBar = el('div', 'sol-mon-degraded is-error');
-    errBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    errBar.appendChild(createUiIcon('alert-triangle', 14));
     errBar.appendChild(el('span', '', state.oppError));
     const retry = el('button', 'btn-row-exec', 'Retry');
     retry.type = 'button';
@@ -7006,7 +6865,7 @@ function renderSolanaOpportunitiesPanel(activeAddr) {
   const oppDegraded = Array.isArray(opp.degradedSources) ? opp.degradedSources : [];
   if (oppDegraded.length > 0) {
     const degBar = el('div', 'sol-mon-degraded');
-    degBar.appendChild(createLucideSvgNode('alert-triangle', 14));
+    degBar.appendChild(createUiIcon('alert-triangle', 14));
     degBar.appendChild(
       el(
         'span',
@@ -7090,7 +6949,7 @@ function renderSolanaOpportunitiesPanel(activeAddr) {
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
           link.appendChild(el('span', '', item.kind === 'risk_alert' ? 'Manage' : 'Open'));
-          link.appendChild(createLucideSvgNode('external-link', 11));
+          link.appendChild(createUiIcon('external-link', 11));
           card.appendChild(link);
         }
       }
@@ -7174,7 +7033,7 @@ function renderSolanaOpportunitiesPanel(activeAddr) {
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
           link.appendChild(el('span', '', 'Open'));
-          link.appendChild(createLucideSvgNode('external-link', 11));
+          link.appendChild(createUiIcon('external-link', 11));
           rightCol.appendChild(link);
         }
         row.appendChild(rightCol);
@@ -7265,7 +7124,7 @@ function renderSolanaOpportunitiesPanel(activeAddr) {
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.appendChild(el('span', '', 'Open'));
-            link.appendChild(createLucideSvgNode('external-link', 11));
+            link.appendChild(createUiIcon('external-link', 11));
             rightCol.appendChild(link);
           }
         }

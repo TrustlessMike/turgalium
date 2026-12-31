@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 118" fill="none">
+  <defs>
+    <linearGradient id="trace" gradientUnits="userSpaceOnUse" x1="32" x2="308">
+      <stop stop-color="#75a5ff"/>
+      <stop offset=".46" stop-color="#a47bff"/>
+      <stop offset=".9" stop-color="#49e8e1"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#trace)">
+    <ellipse cx="170" cy="59" rx="84" ry="35" transform="rotate(-14 170 59)" opacity=".42"/>
+    <ellipse cx="170" cy="59" rx="84" ry="35" transform="rotate(14 170 59)" opacity=".35"/>
+    <path opacity=".4" stroke-dasharray="2 4" d="M32 59c6-35 45-39 87-38h100c42-1 81 3 87 38M32 59c6 35 45 39 87 38h100c42 1 81-3 87-38"/>
+    <path opacity=".92" stroke-width="1.6" d="M34 59h272"/>
+    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.1" d="m89 54 5 5-5 5m156-10 5 5-5 5"/>
+  </g>
+  <circle cx="118" cy="21" r="2.7" fill="#91a5ff"/>
+  <circle cx="222" cy="97" r="2.7" fill="#7cf5f3"/>
+</svg>

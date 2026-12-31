@@ -10,8 +10,9 @@
  * Security: All dynamic strings are rendered strictly via textContent / createElement /
  * createElementNS — zero innerHTML interpolation with API data.
  */
+import { createUiIcon } from './turgalium-svg.js?v=12';
+
 (() => {
-  'use strict';
 
   const MAX_MONTHLY_ADDITION = 10_000;
   const API_ENDPOINT = '/api/solana/portfolio-monte-carlo';
@@ -30,6 +31,7 @@
   const PRESETS = [
     {
       id: 'protect_cash',
+      glyph: 'vault',
       title: 'Protect Cash',
       desc: '$25k over 1 year, +10% goal',
       patch: {
@@ -44,6 +46,7 @@
     },
     {
       id: 'balanced_growth',
+      glyph: 'balance',
       title: 'Balanced Growth',
       desc: '$25k over 1 year, +25% goal',
       patch: {
@@ -58,6 +61,7 @@
     },
     {
       id: 'build_wealth',
+      glyph: 'growth',
       title: 'Build Wealth',
       desc: '$50k over 3 years, +60% goal',
       patch: {
@@ -72,6 +76,7 @@
     },
     {
       id: 'stress_test',
+      glyph: 'stress',
       title: 'Stress Test Crash',
       desc: '$25k in a flash crash, +10% goal',
       patch: {
@@ -624,133 +629,6 @@
     return `${base}?${params.toString().replace(/%2C/gi, ',')}`;
   }
 
-  function createSparkleSvg() {
-    const svg = svgEl('svg', {
-      width: 17,
-      height: 17,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.1,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(
-      svgEl('path', {
-        d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z',
-      })
-    );
-    svg.appendChild(svgEl('path', { d: 'M19 3v4' }));
-    svg.appendChild(svgEl('path', { d: 'M17 5h4' }));
-    return svg;
-  }
-
-  function createLinkSvg() {
-    const svg = svgEl('svg', {
-      width: 16,
-      height: 16,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.1,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('path', { d: 'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71' }));
-    svg.appendChild(svgEl('path', { d: 'M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71' }));
-    return svg;
-  }
-
-  function createPlanSvg() {
-    const svg = svgEl('svg', {
-      width: 16,
-      height: 16,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.1,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('rect', { x: 4, y: 3, width: 16, height: 18, rx: 2 }));
-    svg.appendChild(svgEl('path', { d: 'M8 8h8' }));
-    svg.appendChild(svgEl('path', { d: 'M8 12h8' }));
-    svg.appendChild(svgEl('path', { d: 'M8 16h5' }));
-    return svg;
-  }
-
-  function createCopySvg() {
-    const svg = svgEl('svg', {
-      width: 16,
-      height: 16,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.1,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('rect', { x: 9, y: 9, width: 13, height: 13, rx: 2 }));
-    svg.appendChild(svgEl('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }));
-    return svg;
-  }
-
-  function createCloseSvg() {
-    const svg = svgEl('svg', {
-      width: 16,
-      height: 16,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.4,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('path', { d: 'M18 6 6 18' }));
-    svg.appendChild(svgEl('path', { d: 'm6 6 12 12' }));
-    return svg;
-  }
-
-  function createCheckSvg() {
-    const svg = svgEl('svg', {
-      width: 14,
-      height: 14,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.8,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('polyline', { points: '20 6 9 17 4 12' }));
-    return svg;
-  }
-
-  function createRefreshSvg() {
-    const svg = svgEl('svg', {
-      width: 18,
-      height: 18,
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': 2.2,
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-      'aria-hidden': 'true',
-    });
-    svg.appendChild(svgEl('path', { d: 'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }));
-    svg.appendChild(svgEl('path', { d: 'M3 3v5h5' }));
-    svg.appendChild(svgEl('path', { d: 'M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16' }));
-    svg.appendChild(svgEl('path', { d: 'M16 16h5v5' }));
-    return svg;
-  }
-
   // =====================================================================
   // MOUNT PERSISTENT SHELL (SLIDERS STAY MOUNTED FOR SMOOTH INTERACTION)
   // =====================================================================
@@ -808,7 +686,7 @@
     copyLinkBtn.type = 'button';
     copyLinkBtn.id = 'pmcCopyLinkBtn';
     const copyLinkLabel = el('span', 'pmc-copy-link-label', 'Copy Plan Link');
-    copyLinkBtn.append(createLinkSvg(), copyLinkLabel);
+    copyLinkBtn.append(createUiIcon('link', 16), copyLinkLabel);
     copyLinkBtn.addEventListener('click', () => {
       const shareUrl = buildShareUrl();
       copyTextToClipboard(shareUrl).then((copied) => {
@@ -846,7 +724,7 @@
       btn.dataset.preset = preset.id;
       const t = el('span', 'pmc-preset-title', preset.title);
       const d = el('span', 'pmc-preset-desc', preset.desc);
-      btn.append(t, d);
+      btn.append(createUiIcon(preset.glyph, 22), t, d);
       btn.addEventListener('click', () => {
         applyPreset(preset.id);
       });
@@ -1461,7 +1339,7 @@
     const rerunBtn = el('button', 'pmc-rerun-btn');
     rerunBtn.type = 'button';
     rerunBtn.id = 'pmcRerunBtn';
-    rerunBtn.append(createRefreshSvg(), el('span', null, 'Re-Run Monte Carlo'));
+    rerunBtn.append(createUiIcon('refresh-cw', 18), el('span', null, 'Re-Run Monte Carlo'));
     rerunBtn.addEventListener('click', () => {
       state.seed = Math.floor(Math.random() * 899999) + 100000;
       clearOptimizationResult();
@@ -1720,7 +1598,7 @@
     optimizeBtn.type = 'button';
     optimizeBtn.id = 'pmcOptimizeMixBtn';
     const optimizeBtnLabel = el('span', null, 'Auto-Optimize Mix');
-    optimizeBtn.append(createSparkleSvg(), optimizeBtnLabel);
+    optimizeBtn.append(createUiIcon('sparkles', 17), optimizeBtnLabel);
     optimizeBtn.addEventListener('click', () => {
       runOptimizeMix({ scrollToResult: true });
     });
@@ -2691,7 +2569,7 @@
       const li = el('li', 'pmc-why-item');
       if (!noHits) {
         const chk = el('span', 'pmc-why-check');
-        chk.appendChild(createCheckSvg());
+        chk.appendChild(createUiIcon('check', 14));
         li.appendChild(chk);
       }
       li.appendChild(el('span', null, reason));
@@ -2718,7 +2596,7 @@
     const heroPlanBtn = el('button', 'pmc-action-plan-btn');
     heroPlanBtn.type = 'button';
     heroPlanBtn.id = 'pmcHeroActionPlanBtn';
-    heroPlanBtn.append(createPlanSvg(), el('span', null, 'See Dollar Action Plan'));
+    heroPlanBtn.append(createUiIcon('plan', 16), el('span', null, 'See Dollar Action Plan'));
     heroPlanBtn.addEventListener('click', () => {
       openActionPlan(recPortfolio, { triggerEl: heroPlanBtn });
     });
@@ -2727,7 +2605,7 @@
     heroOptBtn.type = 'button';
     heroOptBtn.id = 'pmcHeroOptimizeBtn';
     heroOptBtn.disabled = state.isLoading;
-    heroOptBtn.append(createSparkleSvg(), el('span', null, 'Auto-Optimize My Mix'));
+    heroOptBtn.append(createUiIcon('sparkles', 17), el('span', null, 'Auto-Optimize My Mix'));
     heroOptBtn.addEventListener('click', () => {
       runOptimizeMix({ scrollToResult: false });
     });
@@ -3940,7 +3818,7 @@
     closeBtn.type = 'button';
     closeBtn.id = 'pmcActionPlanCloseBtn';
     closeBtn.setAttribute('aria-label', 'Close action plan');
-    closeBtn.append(createCloseSvg(), el('span', null, 'Close'));
+    closeBtn.append(createUiIcon('x', 16), el('span', null, 'Close'));
     closeBtn.addEventListener('click', () => {
       closeActionPlan({ restoreFocus: true });
     });
@@ -3956,7 +3834,7 @@
     copyBtn.type = 'button';
     copyBtn.id = 'pmcCopyActionPlanBtn';
     const copyBtnLabel = el('span', null, 'Copy Action Plan');
-    copyBtn.append(createCopySvg(), copyBtnLabel);
+    copyBtn.append(createUiIcon('copy', 16), copyBtnLabel);
     copyBtn.addEventListener('click', () => {
       const targetPort =
         state.data?.portfolios?.find((p) => p.id === state.actionPlanPortfolioId) ||
