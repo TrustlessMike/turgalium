@@ -95,11 +95,11 @@
   ];
 
   const REGIMES = [
-    { id: 'all_weather', label: 'All-Weather Blend', short: 'All-Weather', color: '#0369a1', wide: true },
-    { id: 'bull', label: 'Bull Market', short: 'Bull Market', color: '#059669' },
-    { id: 'sideways', label: 'Calm Sideways', short: 'Calm Sideways', color: '#64748b' },
-    { id: 'bear', label: 'Bear Market', short: 'Bear Market', color: '#b45309' },
-    { id: 'stress', label: 'Flash Crash Stress', short: 'Flash Crash', color: '#dc2626', stress: true },
+    { id: 'all_weather', label: 'All-Weather Blend', short: 'All-Weather', color: 'var(--chart-blue)', wide: true },
+    { id: 'bull', label: 'Bull Market', short: 'Bull Market', color: 'var(--allow)' },
+    { id: 'sideways', label: 'Calm Sideways', short: 'Calm Sideways', color: 'var(--ink-3)' },
+    { id: 'bear', label: 'Bear Market', short: 'Bear Market', color: 'var(--hold)' },
+    { id: 'stress', label: 'Flash Crash Stress', short: 'Flash Crash', color: 'var(--block)', stress: true },
   ];
 
   const DEPTHS = [
@@ -113,25 +113,25 @@
       key: 'stable_yield',
       label: 'USD Yield Vaults',
       desc: 'Dollar-pegged lending vaults for steady income and minimal drops',
-      color: '#0F9D8A',
+      color: '#42d9bd',
     },
     {
       key: 'sol_staking',
       label: 'SOL Staking (LSTs)',
       desc: 'Liquid-staked SOL earning native staking rewards with upside',
-      color: '#6366F1',
+      color: '#a790ff',
     },
     {
       key: 'jlp_fees',
       label: 'JLP Fee Harvester',
       desc: 'Perpetual exchange liquidity pool collecting live trader fees',
-      color: '#2563EB',
+      color: '#5da6ff',
     },
     {
       key: 'sol_loop',
       label: 'SOL/JLP Growth Loops',
       desc: 'Capped-leverage yield loops for stronger upside and sharper swings',
-      color: '#D97706',
+      color: '#f4ad54',
     },
   ];
 
@@ -159,22 +159,22 @@
   const SLEEVE_META = {
     stable_yield: {
       label: 'USD Yield Vaults',
-      color: '#0F9D8A',
+      color: '#42d9bd',
       actionNote: 'Park in dollar-pegged Solana lending vaults for steady income and downside cushion.',
     },
     sol_staking: {
       label: 'SOL Staking (LSTs)',
-      color: '#6366F1',
+      color: '#a790ff',
       actionNote: 'Hold liquid-staked SOL (JitoSOL, jupSOL, or INF) to earn staking yield plus SOL upside.',
     },
     jlp_fees: {
       label: 'JLP Fee Harvester',
-      color: '#2563EB',
+      color: '#5da6ff',
       actionNote: 'Allocate to Jupiter Perps liquidity (JLP) to capture live trader fees without leverage.',
     },
     sol_loop: {
       label: 'SOL/JLP Growth Loops',
-      color: '#D97706',
+      color: '#f4ad54',
       actionNote: 'Use capped-leverage growth loops for higher upside and monitor health factor during dips.',
     },
   };
@@ -1519,11 +1519,11 @@
 
     const legend = el('div', 'pmc-legend');
     const items = [
-      { type: 'line', color: '#0369a1', label: 'Typical path (median)' },
-      { type: 'swatch', color: 'rgba(3, 105, 161, 0.25)', label: 'Middle half (25% to 75%)' },
-      { type: 'swatch', color: 'rgba(3, 105, 161, 0.12)', label: 'Wide range (10% to 90%)' },
-      { type: 'dash', color: '#059669', label: 'Your goal' },
-      { type: 'dash', color: '#71717a', label: 'Total put in' },
+      { type: 'line', color: 'var(--chart-blue)', label: 'Typical path (median)' },
+      { type: 'swatch', color: 'rgba(117, 179, 255, 0.25)', label: 'Middle half (25% to 75%)' },
+      { type: 'swatch', color: 'rgba(117, 179, 255, 0.12)', label: 'Wide range (10% to 90%)' },
+      { type: 'dash', color: 'var(--allow)', label: 'Your goal' },
+      { type: 'dash', color: 'var(--ink-3)', label: 'Total put in' },
     ];
     items.forEach((it) => {
       const wrap = el('span', 'pmc-legend-item');
@@ -1534,7 +1534,7 @@
       } else if (it.type === 'swatch') {
         const s = el('span', 'pmc-legend-swatch');
         s.style.backgroundColor = it.color;
-        s.style.border = '1px solid rgba(3, 105, 161, 0.35)';
+        s.style.border = '1px solid rgba(117, 179, 255, 0.35)';
         wrap.appendChild(s);
       } else {
         const d = el('span', 'pmc-legend-dash');
@@ -1596,9 +1596,9 @@
 
     const legend = el('div', 'pmc-legend');
     [
-      { color: '#059669', label: 'Hit your goal' },
-      { color: '#0284c7', label: 'Profitable (above money put in)' },
-      { color: '#dc2626', label: 'Below total money put in' },
+      { color: 'var(--allow)', label: 'Hit your goal' },
+      { color: 'var(--chart-blue)', label: 'Profitable (above money put in)' },
+      { color: 'var(--block)', label: 'Below total money put in' },
     ].forEach((it) => {
       const item = el('span', 'pmc-legend-item');
       const sw = el('span', 'pmc-legend-swatch');
@@ -2777,7 +2777,7 @@
     const r = 55;
     const circ = 2 * Math.PI * r;
     const offset = circ * (1 - clamp(oddsPct, 0, 100) / 100);
-    const arcColor = oddsPct >= 65 ? '#059669' : oddsPct >= 40 ? '#0369a1' : '#b45309';
+    const arcColor = oddsPct >= 65 ? 'var(--allow)' : oddsPct >= 40 ? 'var(--chart-blue)' : 'var(--hold)';
 
     const svg = svgEl('svg', {
       class: 'pmc-gauge-svg',
@@ -2792,7 +2792,7 @@
         cy,
         r,
         fill: 'none',
-        stroke: '#e4e6eb',
+        stroke: 'var(--border)',
         'stroke-width': 11,
       })
     );
@@ -2820,7 +2820,7 @@
         y: cy - 7,
         'text-anchor': 'middle',
         'dominant-baseline': 'central',
-        fill: '#0a0a0a',
+        fill: 'var(--ink-0)',
         'font-family': "'Plus Jakarta Sans', 'Inter', sans-serif",
         'font-size': joint ? 29 : 34,
         'font-weight': 800,
@@ -2836,7 +2836,7 @@
         x: cx,
         y: cy + 22,
         'text-anchor': 'middle',
-        fill: '#52525b',
+        fill: 'var(--ink-2)',
         'font-family': "'Inter', sans-serif",
         'font-size': 14,
         'font-weight': 600,
@@ -2958,7 +2958,7 @@
           y1: y.toFixed(1),
           x2: width - pad.right,
           y2: y.toFixed(1),
-          stroke: '#e4e6eb',
+          stroke: 'var(--border)',
           'stroke-width': 1,
           'stroke-dasharray': i === 0 ? '' : '3 4',
         })
@@ -2970,7 +2970,7 @@
             x: pad.left - 10,
             y: y + 4,
             'text-anchor': 'end',
-            fill: '#52525b',
+            fill: 'var(--ink-2)',
             'font-family': "'Inter', sans-serif",
             'font-size': axisFontSize,
             'font-weight': 500,
@@ -3001,7 +3001,7 @@
               x: x.toFixed(1),
               y: height - 10,
               'text-anchor': anchor,
-              fill: '#52525b',
+              fill: 'var(--ink-2)',
               'font-family': "'Inter', sans-serif",
               'font-size': axisFontSize,
               'font-weight': 500,
@@ -3032,7 +3032,7 @@
     svg.appendChild(
       svgEl('path', {
         d: buildAreaPath('p90', 'p10'),
-        fill: 'rgba(3, 105, 161, 0.11)',
+        fill: 'rgba(117, 179, 255, 0.11)',
       })
     );
 
@@ -3040,7 +3040,7 @@
     svg.appendChild(
       svgEl('path', {
         d: buildAreaPath('p75', 'p25'),
-        fill: 'rgba(3, 105, 161, 0.22)',
+        fill: 'rgba(117, 179, 255, 0.22)',
       })
     );
 
@@ -3049,7 +3049,7 @@
       svgEl('path', {
         d: buildLinePath('p90'),
         fill: 'none',
-        stroke: 'rgba(3, 105, 161, 0.42)',
+        stroke: 'rgba(117, 179, 255, 0.42)',
         'stroke-width': 1.5,
       })
     );
@@ -3057,7 +3057,7 @@
       svgEl('path', {
         d: buildLinePath('p10'),
         fill: 'none',
-        stroke: 'rgba(3, 105, 161, 0.42)',
+        stroke: 'rgba(117, 179, 255, 0.42)',
         'stroke-width': 1.5,
       })
     );
@@ -3067,7 +3067,7 @@
       svgEl('path', {
         d: buildLinePath('contributedUsd'),
         fill: 'none',
-        stroke: '#71717a',
+        stroke: 'var(--ink-3)',
         'stroke-width': 2,
         'stroke-dasharray': '6 5',
       })
@@ -3082,7 +3082,7 @@
           y1: gy.toFixed(1),
           x2: width - pad.right,
           y2: gy.toFixed(1),
-          stroke: '#059669',
+          stroke: 'var(--allow)',
           'stroke-width': 2.2,
           'stroke-dasharray': '7 5',
         })
@@ -3101,8 +3101,8 @@
           width: pillW,
           height: pillH,
           rx: 13,
-          fill: '#ecfdf5',
-          stroke: '#a7f3d0',
+          fill: 'var(--allow-bg)',
+          stroke: 'var(--allow-border)',
           'stroke-width': 1,
         })
       );
@@ -3113,7 +3113,7 @@
             x: (pillX + pillW / 2).toFixed(1),
             y: (pillY + 17.5).toFixed(1),
             'text-anchor': 'middle',
-            fill: '#065f46',
+            fill: 'var(--allow)',
             'font-family': "'Inter', sans-serif",
             'font-size': 14,
             'font-weight': 700,
@@ -3128,7 +3128,7 @@
       svgEl('path', {
         d: buildLinePath('p50'),
         fill: 'none',
-        stroke: '#0369a1',
+        stroke: 'var(--chart-blue)',
         'stroke-width': 3.2,
         'stroke-linecap': 'round',
         'stroke-linejoin': 'round',
@@ -3143,8 +3143,8 @@
         cx: xAt(lastIdx).toFixed(1),
         cy: yAt(lastPt.p50).toFixed(1),
         r: 5,
-        fill: '#0369a1',
-        stroke: '#ffffff',
+        fill: 'var(--chart-blue)',
+        stroke: 'var(--bg-surface)',
         'stroke-width': 2,
       })
     );
@@ -3156,13 +3156,13 @@
       y1: pad.top,
       x2: pad.left,
       y2: pad.top + plotH,
-      stroke: '#0a0a0a',
+      stroke: 'var(--ink-0)',
       'stroke-width': 1.5,
       'stroke-dasharray': '4 3',
     });
-    const dotP90 = svgEl('circle', { r: 5, fill: '#059669', stroke: '#ffffff', 'stroke-width': 2 });
-    const dotP50 = svgEl('circle', { r: 6.5, fill: '#0369a1', stroke: '#ffffff', 'stroke-width': 2.5 });
-    const dotP10 = svgEl('circle', { r: 5, fill: '#b45309', stroke: '#ffffff', 'stroke-width': 2 });
+    const dotP90 = svgEl('circle', { r: 5, fill: 'var(--allow)', stroke: 'var(--bg-surface)', 'stroke-width': 2 });
+    const dotP50 = svgEl('circle', { r: 6.5, fill: 'var(--chart-blue)', stroke: 'var(--bg-surface)', 'stroke-width': 2.5 });
+    const dotP10 = svgEl('circle', { r: 5, fill: 'var(--hold)', stroke: 'var(--bg-surface)', 'stroke-width': 2 });
     crosshair.append(vLine, dotP90, dotP50, dotP10);
     svg.appendChild(crosshair);
 
@@ -3334,7 +3334,7 @@
           y1: y.toFixed(1),
           x2: width - pad.right,
           y2: y.toFixed(1),
-          stroke: '#e4e6eb',
+          stroke: 'var(--border)',
           'stroke-width': 1,
           'stroke-dasharray': i === 0 ? '' : '3 4',
         })
@@ -3346,7 +3346,7 @@
             x: pad.left - 8,
             y: y + 4,
             'text-anchor': 'end',
-            fill: '#52525b',
+            fill: 'var(--ink-2)',
             'font-family': "'Inter', sans-serif",
             'font-size': axisFontSize,
             'font-weight': 500,
@@ -3400,7 +3400,7 @@
       }
 
       if (barRect) {
-        barRect.setAttribute('stroke', '#0a0a0a');
+        barRect.setAttribute('stroke', 'var(--ink-0)');
         barRect.setAttribute('stroke-width', '2');
       }
     }
@@ -3419,7 +3419,7 @@
       const h = (pct / yMax) * plotH;
       const x = pad.left + idx * slotW + barGap / 2;
       const y = pad.top + plotH - h;
-      const fill = bin.meetsGoal ? '#059669' : bin.isProfit ? '#0284c7' : '#dc2626';
+      const fill = bin.meetsGoal ? 'var(--allow)' : bin.isProfit ? 'var(--chart-blue)' : 'var(--block)';
 
       const rect = svgEl('rect', {
         x: x.toFixed(1),
@@ -3471,7 +3471,8 @@
           y1: pad.top - 4,
           x2: gx.toFixed(1),
           y2: pad.top + plotH,
-          stroke: '#065f46',
+          stroke: 'var(--allow)',
+          'data-goal-edge': 'true',
           'stroke-width': 2.2,
           'stroke-dasharray': '5 4',
         })
@@ -3486,8 +3487,8 @@
           width: pillW,
           height: 25,
           rx: 12.5,
-          fill: '#ecfdf5',
-          stroke: '#a7f3d0',
+          fill: 'var(--allow-bg)',
+          stroke: 'var(--allow-border)',
           'stroke-width': 1,
         })
       );
@@ -3498,7 +3499,7 @@
             x: (pillX + pillW / 2).toFixed(1),
             y: 18,
             'text-anchor': 'middle',
-            fill: '#065f46',
+            fill: 'var(--allow)',
             'font-family': "'Inter', sans-serif",
             'font-size': 14,
             'font-weight': 700,
@@ -3522,7 +3523,7 @@
             x: x.toFixed(1),
             y: height - 10,
             'text-anchor': anchor,
-            fill: '#52525b',
+            fill: 'var(--ink-2)',
             'font-family': "'Inter', sans-serif",
             'font-size': axisFontSize,
             'font-weight': 500,
@@ -3698,7 +3699,7 @@
       allocations
         .filter((a) => safeNum(a.weightPct, 0) > 0)
         .forEach((a) => {
-          const color = a.color || BUCKET_COLOR_MAP[a.key] || '#0369a1';
+          const color = BUCKET_COLOR_MAP[a.key] || a.color || 'var(--chart-blue)';
           const seg = el('div', 'pmc-alloc-seg');
           seg.style.width = `${clamp(a.weightPct, 0, 100)}%`;
           seg.style.backgroundColor = color;
@@ -4063,7 +4064,7 @@
           return {
             key: a.key,
             label: meta.label || a.label || String(a.key || 'Sleeve'),
-            color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || '#0369a1',
+            color: meta.color || a.color || BUCKET_COLOR_MAP[a.key] || 'var(--chart-blue)',
             weightPct: roundWeight(a.weightPct),
             actionNote: meta.actionNote || '',
           };

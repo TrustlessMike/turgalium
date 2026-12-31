@@ -2,7 +2,7 @@
 """
 Turgalium UI Readability, Typography & Interactive Portfolio Simulator Audit (Playwright).
 
-Audits all 5 primary views (`scanner`, `portfolio`, `sol-yield`, `activity`, `ai`)
+Audits the landing page and all 5 primary views (`scanner`, `portfolio`, `sol-yield`, `activity`, `ai`)
 at BOTH Desktop (1440x900) and Mobile (390x844):
   1. Walks every visible text node and SVG <text> node in the DOM:
      - Hard-fails if ANY non-exempt visible element has computed font-size < 13px.
@@ -54,7 +54,7 @@ except ModuleNotFoundError:
 
 
 DEFAULT_PORT = int(os.environ.get("TURGALIUM_AUDIT_PORT", "4479"))
-VIEWS = ("scanner", "portfolio", "sol-yield", "activity", "ai")
+VIEWS = ("landing", "scanner", "portfolio", "sol-yield", "activity", "ai")
 VIEWPORTS: Tuple[Tuple[str, int, int], ...] = (
     ("desktop_1440x900", 1440, 900),
     ("mobile_390x844", 390, 844),
@@ -260,6 +260,10 @@ def start_local_server(port: int) -> Tuple[subprocess.Popen[bytes], Any]:
 
 def open_view(page: Page, view_name: str) -> Dict[str, Any]:
     """Open app shell and switch cleanly to the requested view."""
+    if view_name == "landing":
+        page.locator("#turgaliumHeroSvg").wait_for(state="visible", timeout=5000)
+        page.evaluate("document.fonts.ready")
+        return {"found": page.locator("#heroScanForm").is_visible()}
     info = page.evaluate(
         """
         (viewName) => {

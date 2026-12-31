@@ -276,7 +276,7 @@ DOM_RESPONSIVE_AUDIT_JS = r"""
   checkGroupOverlap('app-topbar-zones', ['.app-topbar-inner > *']);
   checkGroupOverlap('app-tabs', ['.app-tabs > .app-tab']);
   checkGroupOverlap('app-top-right', ['.app-top-right > *']);
-  checkGroupOverlap('hero-grid', ['.hero-grid > *']);
+  checkGroupOverlap('hero-grid', ['.hero-grid > :not([aria-hidden="true"])']);
   checkGroupOverlap('hero-cta-row', ['.hero-cta-row > *']);
   checkGroupOverlap('family-bar', ['.family-bar > .family-pill']);
   checkGroupOverlap('filter-tabs', ['.filter-tabs > .filter-pill']);
@@ -425,6 +425,10 @@ WCAG_CONTRAST_AUDIT_JS = r"""
     let hasGradientBg = false;
     while (cur && cur.nodeType === 1) {
       const st = window.getComputedStyle(cur);
+      if (st.backgroundClip === 'text') {
+        cur = cur.parentElement;
+        continue;
+      }
       const bgImg = st.backgroundImage || 'none';
       if (bgImg && bgImg !== 'none' && bgImg.includes('gradient')) {
         // Extract first rgb/rgba color stop from gradient if background-color is transparent
@@ -448,7 +452,7 @@ WCAG_CONTRAST_AUDIT_JS = r"""
       }
       cur = cur.parentElement;
     }
-    let acc = { r: 252, g: 252, b: 252, a: 1 }; // page porcelain canvas fallback
+    let acc = parseRgba(getComputedStyle(document.documentElement).backgroundColor);
     for (let i = layers.length - 1; i >= 0; i--) {
       acc = compositeOver(layers[i], acc);
     }
@@ -494,7 +498,16 @@ WCAG_CONTRAST_AUDIT_JS = r"""
       cur = cur.parentElement;
     }
     const { color: bg } = resolveEffectiveBg(el);
-    const fg = compositeOver({ ...fgRaw, a: fgRaw.a * effectiveOpacity }, bg);
+    // A gradient clipped to glyphs is the foreground. Test its least
+    // legible stop against the actual backdrop, plus the fallback color.
+    const foregrounds = [fgRaw];
+    if (st.backgroundClip === 'text') {
+      const stops = st.backgroundImage.match(/rgba?\([^)]+\)/gi) || [];
+      foregrounds.push(...stops.map(parseRgba).filter(Boolean));
+    }
+    const fg = foregrounds
+      .map((c) => compositeOver({ ...c, a: c.a * effectiveOpacity }, bg))
+      .reduce((a, b) => contrastRatio(a, bg) <= contrastRatio(b, bg) ? a : b);
     const ratio = contrastRatio(fg, bg);
 
     const fontSize = parseFloat(st.fontSize || '14');
@@ -793,9 +806,7 @@ def round_51(browser: Browser, base_url: str) -> Dict[str, Any]:
 
 def round_52(browser: Browser, base_url: str) -> Dict[str, Any]:
     def check_mobile_tab_fade(page: Page, failures: List[str]) -> Dict[str, Any]:
-        navigate_view(page, "scanner", mode="lite")
-        fade = page.evaluate(
-            """() => {
+        measure_strip = """() => {
               const tabs = document.querySelector('.app-tabs');
               if (!tabs) return { found: false };
               const st = window.getComputedStyle(tabs);
@@ -810,12 +821,23 @@ def round_52(browser: Browser, base_url: str) -> Dict[str, Any]:
                 overflowX: st.overflowX,
               };
             }"""
-        )
-        if not fade.get("found"):
-            failures.append("390x844: .app-tabs not found")
-        elif not fade.get("hasFade"):
-            failures.append(f"390x844: mobile .app-tabs missing scroll-fade mask-image (got: {fade.get('maskImage')!r})")
-        return {"mobileTabFade": fade}
+        navigate_view(page, "scanner", mode="lite")
+        lite = page.evaluate(measure_strip)
+        if not lite.get("found") or lite["scrollable"] or lite["hasFade"]:
+            failures.append(f"390x844: Lite should fit all tabs without fading the last label: {lite}")
+        navigate_view(page, "scanner", mode="pro")
+        pro = page.evaluate(measure_strip)
+        if not pro.get("found") or not pro["scrollable"] or not pro["hasFade"]:
+            failures.append(f"390x844: Pro needs a scroll hint for offscreen tabs: {pro}")
+        navigate_view(page, "contract")
+        if not page.locator('.app-tab[data-view="contract"]').evaluate("""el => {
+          const strip = el.parentElement;
+          const r = el.getBoundingClientRect(), bar = strip.getBoundingClientRect();
+          return el.classList.contains('active') && r.left >= bar.left && r.right <= bar.right &&
+            strip.classList.contains('more-before') && !strip.classList.contains('more-after');
+        }"""):
+            failures.append("390x844: last selected tab must be fully visible with a hint to scroll back")
+        return {"mobileTabFade": {"lite": lite, "pro": pro}}
 
     res = audit_viewport_views(
         browser, base_url, 390, 844, [("lite", LITE_VIEWS)], extra_fn=check_mobile_tab_fade
@@ -1218,7 +1240,7 @@ def round_57(browser: Browser, base_url: str) -> Dict[str, Any]:
         landing_metrics = page.evaluate(
             """() => {
               const rail = document.querySelector('.site-rail')?.getBoundingClientRect();
-              const heroCols = Array.from(document.querySelectorAll('.hero-grid > *')).map((e) => e.getBoundingClientRect());
+              const heroCols = Array.from(document.querySelectorAll('.hero-grid > :not([aria-hidden="true"])')).map((e) => e.getBoundingClientRect());
               return {
                 railWidth: rail ? Math.round(rail.width) : 0,
                 railLeft: rail ? Math.round(rail.left) : 0,
@@ -1249,7 +1271,7 @@ def round_57(browser: Browser, base_url: str) -> Dict[str, Any]:
 
               const badSvgs = [];
               document.querySelectorAll('svg').forEach((svg) => {
-                if (svg.closest('.hidden, [hidden]') || svg.closest('.view-pane:not(.active)')) return;
+                if (svg.closest('.hidden, [hidden], dialog:not([open])') || svg.closest('.view-pane:not(.active)')) return;
                 const st = window.getComputedStyle(svg);
                 if (st.display === 'none' || st.visibility === 'hidden') return;
                 const r = svg.getBoundingClientRect();
@@ -2105,7 +2127,7 @@ def round_68(browser: Browser, base_url: str) -> Dict[str, Any]:
     try:
         page.goto(base_url, wait_until="domcontentloaded", timeout=20000)
         page.wait_for_timeout(450)
-        for view_name in ("scanner", "portfolio", "sol-yield"):
+        for view_name in ("landing", "scanner", "portfolio", "sol-yield"):
             navigate_view(page, view_name, mode="lite")
             # Audit both default surface AND expanded <details> drawers on each view
             page.evaluate(
@@ -2142,7 +2164,7 @@ def round_68(browser: Browser, base_url: str) -> Dict[str, Any]:
     finally:
         ctx.close()
 
-    return make_result("R68", "WCAG AA Color Contrast Audit (Scanner, Portfolio Simulator, SOL Yield)", failures, metrics)
+    return make_result("R68", "WCAG AA Color Contrast Audit (Landing, Scanner, Portfolio Simulator, SOL Yield)", failures, metrics)
 
 
 def round_69(browser: Browser, base_url: str) -> Dict[str, Any]:

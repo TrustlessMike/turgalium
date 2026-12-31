@@ -2803,7 +2803,7 @@ function buildKaminoSparklineSvg(apyPct, uid) {
     svgNode('path', {
       d: lineD,
       fill: 'none',
-      stroke: '#059669',
+      stroke: 'var(--allow)',
       'stroke-width': '1.75',
       'stroke-linecap': 'round',
       'stroke-linejoin': 'round',
@@ -2816,7 +2816,7 @@ function buildKaminoSparklineSvg(apyPct, uid) {
         cx: last[0].toFixed(1),
         cy: last[1].toFixed(1),
         r: '2.6',
-        fill: '#059669',
+        fill: 'var(--allow)',
       })
     );
   }
@@ -2882,7 +2882,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
         y1: y.toFixed(1),
         x2: (padL + plotW).toFixed(1),
         y2: y.toFixed(1),
-        stroke: '#e4e4e7',
+        stroke: 'var(--border)',
         'stroke-width': '1',
         'stroke-dasharray': g === 0 ? 'none' : '3 3',
       })
@@ -2890,7 +2890,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     const lbl = svgNode('text', {
       x: (padL + plotW + 10).toFixed(1),
       y: (y + 4.5).toFixed(1),
-      fill: '#52525b',
+      fill: 'var(--ink-2)',
       'font-size': '13',
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
     });
@@ -2913,7 +2913,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     const txt = svgNode('text', {
       x: x.toFixed(1),
       y: String(h - 7),
-      fill: '#52525b',
+      fill: 'var(--ink-2)',
       'font-size': '13',
       'text-anchor': anchor,
       'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
@@ -2934,7 +2934,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     svgNode('path', {
       d: makePath(basePts),
       fill: 'none',
-      stroke: '#a1a1aa',
+      stroke: '#b2a0ff',
       'stroke-width': '1.5',
       'stroke-dasharray': '2 4',
     })
@@ -2944,7 +2944,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     svgNode('path', {
       d: makePath(curPts),
       fill: 'none',
-      stroke: '#64748b',
+      stroke: 'var(--ink-3)',
       'stroke-width': '1.75',
       'stroke-dasharray': '5 4',
     })
@@ -2954,7 +2954,7 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
     svgNode('path', {
       d: tgLine,
       fill: 'none',
-      stroke: '#059669',
+      stroke: 'var(--allow)',
       'stroke-width': '2.25',
       'stroke-linecap': 'round',
     })
@@ -2962,8 +2962,8 @@ function buildKaminoGrowthChartSvg({ principal, apyPct, vaultFeeBps, horizonDays
 
   // Endpoint markers
   const endX = toX(steps);
-  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(tgPts[steps]).toFixed(1), r: '3.5', fill: '#059669' }));
-  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(curPts[steps]).toFixed(1), r: '2.8', fill: '#64748b' }));
+  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(tgPts[steps]).toFixed(1), r: '3.5', fill: 'var(--allow)' }));
+  svg.appendChild(svgNode('circle', { cx: endX.toFixed(1), cy: toY(curPts[steps]).toFixed(1), r: '2.8', fill: 'var(--ink-3)' }));
 
   return svg;
 }
@@ -4320,7 +4320,7 @@ function renderSolanaVaultsPanel(activeAddr) {
   // 1b. Kamino Earn Hero Banner (editorial headline + live top APY + orbital geometry)
   wrap.appendChild(renderKaminoEarnHero(allVaults, summary));
 
-  // 2. Top 4-cell Vault Desk KPI Strip (Kamino + Jupiter clarity in Turgalium Daylight)
+  // 2. Top 4-cell Vault Desk KPI Strip (Kamino + Jupiter clarity in Turgalium)
   const kpiStrip = el('div', 'sol-mon-kpi-strip');
   const kpiDefs = [
     {
@@ -5795,7 +5795,7 @@ function renderSolanaPositionMonitor() {
   tabBar.appendChild(ratesTabBtn);
   frag.appendChild(tabBar);
 
-  // If user selected "Vaults", render the Kamino + Jupiter-style Turgalium Daylight Vaults Desk
+  // If user selected "Vaults", render the Kamino + Jupiter-style Turgalium Vaults Desk
   if (state.monitorActiveTab === 'vaults') {
     frag.appendChild(renderSolanaVaultsPanel(activeAddr));
     host.replaceChildren(frag);

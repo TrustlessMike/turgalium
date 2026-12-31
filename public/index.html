@@ -3,36 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#FCFCFC" />
+    <meta name="theme-color" content="#06081b" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Turgalium" />
     <meta
       name="description"
-      content="Move tokens and DeFi deposits from 30 chains into Solana USDC or SOL with 0% protocol fees, and simulate Solana portfolio outcomes with Monte Carlo projections."
+      content="Sweep tokens and DeFi deposits from 30+ networks into SOL or USDC on Solana with a 0% protocol fee. Compare routes and simulate portfolio outcomes."
     />
-    <title>Turgalium — Sweep 30 Chains to Solana</title>
-    <link rel="icon" type="image/svg+xml" href="/logos/turgalium.svg?v=3" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
+    <title>Turgalium — Sweep 30+ Networks to Solana</title>
+    <link rel="icon" type="image/svg+xml" href="/logos/turgalium.svg?v=5" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=2" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=2" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      id="googleFontsLink"
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
-      rel="stylesheet"
-      media="print"
-    />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
-    <link rel="stylesheet" href="/styles.css?v=33" />
-    <link rel="stylesheet" href="/preservation.css?v=11" data-turgalium-preservation-css="1" />
-    <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=5" />
+    <link rel="preload" href="/fonts/plus-jakarta-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/dm-sans-latin.woff2?v=1" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/styles.css?v=37" />
+    <link rel="stylesheet" href="/preservation.css?v=12" data-turgalium-preservation-css="1" />
+    <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=7" />
   </head>
   <body>
     <a href="#top" class="skip-to-content">Skip to main content</a>
@@ -43,17 +31,87 @@
       <header class="site-nav">
         <div class="site-nav-inner">
           <a href="#top" class="brand-mark">
-            <img src="/logos/turgalium.svg?v=3" width="28" height="28" alt="Turgalium" class="brand-logo-img" />
+            <img src="/logos/turgalium.svg?v=5" width="28" height="28" alt="" class="brand-logo-img" />
             <span>Turgalium</span>
           </a>
 
-          <nav class="site-links" aria-label="Primary navigation">
+          <nav class="site-links" id="siteLinks" aria-label="Primary navigation">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
-            <button type="button" class="link-btn" data-open-app="portfolio">Portfolio Simulator</button>
+            <button type="button" class="link-btn" data-open-app="portfolio">Portfolio</button>
             <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
             <button type="button" class="link-btn" data-open-app="ai">AI Assistant</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
+          </nav>
+
+          <div class="site-nav-actions">
+            <button type="button" class="btn-outline-sm" id="siteConnectBtn">Connect Wallet</button>
+            <button type="button" class="btn-pill-dark btn-sm" id="navLaunchBtn">Launch App <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></button>
+            <button type="button" id="siteMenuBtn" aria-label="Menu" aria-expanded="false" aria-controls="siteLinks"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+          </div>
+        </div>
+      </header>
+
+      <main id="top" class="site-rail">
+        <section class="hero-grid" aria-labelledby="heroTitle">
+          <canvas class="hero-light" id="heroLight" aria-hidden="true"></canvas>
+          <div class="hero-copy-col">
+            <div class="hero-kicker"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg> 0% protocol fee</div>
+            <h1 class="hero-h1" id="heroTitle">30+ networks.<br /><span>One sweep.</span></h1>
+            <p class="hero-sub">
+              Turn tokens and DeFi&nbsp;deposits into <strong>SOL</strong> or <strong>USDC</strong> on Solana.
+            </p>
+
+            <form class="hero-inspect-form" id="heroScanForm">
+              <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+              <input
+                type="text"
+                id="heroWalletInput"
+                class="hero-inspect-input"
+                maxlength="128"
+                spellcheck="false"
+                autocapitalize="none"
+                placeholder="Wallet address or .eth name"
+                aria-label="Wallet address or .eth name"
+              />
+              <button type="submit" class="btn-pill-dark" id="heroScanBtn"><span>Scan<span> wallet</span></span><span class="scan-progress">Scanning…</span><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+            </form>
+            <div class="hero-connect">
+              <button type="button" id="heroConnectBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8V6a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V7"/><path d="M21 13h-4a1.5 1.5 0 0 0 0 3h4"/></svg><span>Connect Wallet</span></button>
+              <button type="button" id="introBtn" aria-haspopup="dialog" aria-controls="introDialog">
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9.5"/><path fill="currentColor" stroke="none" d="M9.7 7.9 16.5 12l-6.8 4.1z"/></svg>
+                Watch intro <span>0:14</span>
+              </button>
+            </div>
+          </div>
+          <div class="hero-visual-col">
+            <div id="turgaliumHeroCanvas" class="hero-svg-stage" role="region" aria-label="Explore routes to Solana"></div>
+          </div>
+        </section>
+
+        <nav class="hero-cta-row" aria-label="Explore Turgalium">
+          <button type="button" data-open-app="scanner">
+            <img src="/art/sweep.webp" width="96" height="96" alt="" class="tool-art" />
+            <strong>Sweep assets</strong>
+            <span>Compare routes and move assets across chains.</span>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+          <button type="button" data-open-app="portfolio">
+            <img src="/art/portfolio.webp" width="96" height="96" alt="" class="tool-art" />
+            <strong>Portfolio simulator</strong>
+            <span>Test your strategy in different market conditions.</span>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+          <button type="button" data-open-app="ai" id="heroLaunchAiBtn">
+            <img src="/art/assistant.webp" width="96" height="96" alt="" class="tool-art" />
+            <strong>AI assistant</strong>
+            <span>Explore your holdings and plan your next sweep.</span>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+        </nav>
+
+        <footer class="site-footer">
+          <div class="footer-left">
             <a
               href="https://github.com/TrustlessMike/turgalium"
               target="_blank"
@@ -61,94 +119,8 @@
               class="link-btn link-btn-icon"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
-              GitHub
+              Open source on GitHub (MIT)
             </a>
-          </nav>
-
-          <div class="site-nav-actions">
-            <button type="button" class="btn-outline-sm" id="siteConnectBtn">Connect Wallet</button>
-            <button type="button" class="btn-pill-dark btn-sm" id="navLaunchBtn">Launch App</button>
-          </div>
-        </div>
-      </header>
-
-      <main id="top" class="site-rail">
-        <section class="hero-grid">
-          <div class="hero-copy-col">
-            <h1 class="hero-h1">
-              Bring every chain<br />
-              home to Solana.
-            </h1>
-            <p class="hero-sub">
-              Move tokens and DeFi deposits from 30 networks into Solana USDC or SOL — 0% protocol fees, open source (MIT).
-            </p>
-
-            <div class="hero-quick-card">
-              <form class="hero-inspect-form" id="heroScanForm">
-                <input
-                  type="text"
-                  id="heroWalletInput"
-                  class="hero-inspect-input"
-                  maxlength="128"
-                  placeholder="Paste any wallet address or .eth name"
-                  aria-label="Paste any wallet address or .eth name"
-                />
-                <button type="submit" class="hero-inspect-btn" id="heroScanBtn">Scan &amp; Sweep</button>
-              </form>
-
-              <div class="hero-cta-row">
-                <button type="button" class="btn-pill-dark" id="heroConnectBtn">Connect Wallet</button>
-                <button type="button" class="btn-outline-dark" data-open-app="portfolio">Portfolio Simulator</button>
-                <button type="button" class="btn-outline-dark" data-open-app="scanner">Open App</button>
-                <button type="button" class="btn-outline-dark hero-ai-btn" id="heroLaunchAiBtn" data-open-app="ai">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 19l1 2 1-2 2-1-2-1-1-2-1 2-2 1 2 1z"/></svg>
-                  <span>Launch with AI</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="hero-value-list" aria-label="How Turgalium works">
-              <div class="hero-value-item">
-                <strong>Withdraw DeFi automatically</strong>
-                <span>Pull deposits from lending pools, vaults, and staking without opening protocol tabs.</span>
-              </div>
-              <div class="hero-value-item">
-                <strong>Best route to Solana</strong>
-                <span>Compares live bridges across networks so more of your capital arrives as USDC or SOL.</span>
-              </div>
-              <div class="hero-value-item">
-                <strong>Skip dust and scam traps</strong>
-                <span>Checks network costs and liquidity upfront so unprofitable balances stay out.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="hero-visual-col">
-            <div
-              id="turgaliumHeroCanvas"
-              class="hero-svg-stage"
-              role="region"
-              aria-label="Multi-chain convergence diagram showing 20 EVM chains, Bitcoin, Cosmos, Sui, Aptos, TON, and Tron flowing home to Solana"
-            ></div>
-            <div class="hero-stage-bar">
-              <div class="hero-chain-strip" aria-label="Supported source ecosystems">
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-group="evm"><img src="/logos/ethereum.svg" width="15" height="15" alt="" class="chain-logo-xs" />20 EVMs</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="cosmos"><img src="/logos/cosmos.svg" width="15" height="15" alt="" class="chain-logo-xs" />Cosmos</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="sui"><img src="/logos/sui.svg" width="15" height="15" alt="" class="chain-logo-xs" />Sui</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="aptos"><img src="/logos/aptos.svg" width="15" height="15" alt="" class="chain-logo-xs" />Aptos</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="ton"><img src="/logos/ton.svg" width="15" height="15" alt="" class="chain-logo-xs" />TON</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="tron"><img src="/logos/tron.svg" width="15" height="15" alt="" class="chain-logo-xs" />Tron</span>
-                <span class="hero-chain-chip" tabindex="0" role="button" data-hero-chain="btc"><img src="/logos/btc.svg" width="15" height="15" alt="" class="chain-logo-xs" />Bitcoin</span>
-              </div>
-              <span class="stage-domain"><img src="/logos/solana.svg" width="15" height="15" alt="" class="chain-logo-xs" />Solana</span>
-            </div>
-          </div>
-        </section>
-
-        <footer class="site-footer">
-          <div class="footer-left">
-            <strong>Turgalium</strong>
-            <span>Open source (MIT) · 0% protocol fees · 30 networks to Solana</span>
           </div>
           <div class="footer-right">
             <button type="button" class="link-btn" data-open-app="scanner">Sweep</button>
@@ -156,12 +128,6 @@
             <button type="button" class="link-btn" data-open-app="sol-yield">SOL Yield</button>
             <button type="button" class="link-btn" data-open-app="activity">Activity</button>
             <button type="button" class="link-btn" data-open-app="contract">Contracts</button>
-            <a
-              href="https://github.com/TrustlessMike/turgalium"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="link-btn"
-            >GitHub (MIT)</a>
           </div>
         </footer>
       </main>
@@ -175,7 +141,7 @@
         <div class="app-topbar-inner">
           <div class="app-brand-group">
             <button type="button" class="brand-mark brand-btn" id="backToSiteBtn" title="Back to Turgalium homepage">
-              <img src="/logos/turgalium.svg?v=3" width="28" height="28" alt="Turgalium" class="brand-logo-img" />
+              <img src="/logos/turgalium.svg?v=5" width="28" height="28" alt="" class="brand-logo-img" />
               <span>Turgalium</span>
             </button>
             <div class="ui-mode-switch" id="uiModeSwitch" role="group" aria-label="Interface mode">
@@ -191,7 +157,7 @@
               <span class="tab-count" id="tabLegCount">0</span>
             </button>
             <button type="button" class="app-tab" data-view="portfolio" role="tab" aria-selected="false" id="appTabPortfolio">
-              Portfolio Simulator
+              <span>Portfolio<span class="tab-detail"> Simulator</span></span>
             </button>
             <button type="button" class="app-tab" data-view="sol-yield" role="tab" aria-selected="false" id="appTabSolYield">
               SOL Yield
@@ -234,12 +200,13 @@
         <!-- VIEW 1: SWEEP WORKSPACE                                 -->
         <!-- ======================================================= -->
         <section class="view-pane active" id="view-scanner">
+          <h1 class="sweep-title lite-only">Sweep to <span>Solana</span></h1>
           <!-- Compact Single-Line Ecosystem Selector (7 Ecosystems -> Solana) -->
           <div class="family-bar" id="familyBar" role="tablist" aria-label="Select source blockchain ecosystem">
             <button type="button" class="family-pill active" data-family="evm" role="tab" aria-selected="true">
               <img src="/logos/ethereum.svg" width="15" height="15" alt="" class="chain-logo-xs" />
               <span>EVM</span>
-              <span class="family-count pro-only">19</span>
+              <span class="family-count pro-only">20</span>
             </button>
             <button type="button" class="family-pill" data-family="cosmos" role="tab" aria-selected="false">
               <img src="/logos/cosmos.svg" width="15" height="15" alt="" class="chain-logo-xs" />
@@ -272,17 +239,19 @@
           <div class="source-strip">
             <form class="source-strip-form" id="appScanForm">
               <div class="source-input-wrap">
-                <span class="source-input-dot"></span>
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
                 <input
                   type="text"
                   id="appEvmInput"
                   class="source-input"
+                  spellcheck="false"
+                  autocapitalize="none"
                   maxlength="128"
-                  placeholder="Paste any wallet address or .eth name"
+                  placeholder="Wallet address or .eth name"
                   aria-label="Source wallet address"
                 />
               </div>
-              <button type="submit" class="btn-outline-sm" id="appScanBtn">Scan</button>
+              <button type="submit" class="btn-pill-dark btn-sm" id="appScanBtn">Scan</button>
               <button type="button" class="btn-outline-sm pro-only" id="toggleUnifyBarBtn">+ Unify Wallet</button>
             </form>
             <div class="source-strip-summary" id="sourceSummaryText">Connect a wallet or paste any address to scan</div>
@@ -315,7 +284,7 @@
           <!-- Capital-Preservation Strip -->
           <div id="preservationStripHost" class="preservation-strip-host hidden" aria-live="polite"></div>
 
-          <!-- 2-Column Workspace (Sweep Card FIRST on Mobile <= 960px) -->
+          <!-- On mobile, show the sweep card first once a scan begins. -->
           <div class="sweep-workspace">
             <!-- LEFT COLUMN: Live Solana Position Monitor + DeFi Quick-Unwind + Chain Filters + Bounded Selectable Asset List -->
             <div class="sweep-left">
@@ -403,10 +372,10 @@
                     <div class="sweep-card-top">
                       <span class="sweep-eyebrow">You receive</span>
                       <div class="seg-output" role="group" aria-label="Solana output asset">
-                        <button type="button" class="seg-opt active" data-out-asset="USDC">
+                        <button type="button" class="seg-opt active" data-out-asset="USDC" aria-pressed="true">
                           <img src="/logos/usdc.svg" width="14" height="14" alt="" class="chain-logo-xs" />USDC
                         </button>
-                        <button type="button" class="seg-opt" data-out-asset="SOL">
+                        <button type="button" class="seg-opt" data-out-asset="SOL" aria-pressed="false">
                           <img src="/logos/solana.svg" width="14" height="14" alt="" class="chain-logo-xs" />SOL
                         </button>
                       </div>
@@ -429,8 +398,8 @@
                     </span>
                     <button type="button" class="text-action muted" id="toggleDestEditBtn">Edit</button>
                   </div>
-                  <div class="dest-addr-line mono" id="destAddrSummary">Connect Solana or enter destination</div>
-                  <div class="dest-bal-line" id="solanaLiveBalanceBadge">Connect a Solana wallet or enter a destination address</div>
+                  <div class="dest-addr-line" id="destAddrSummary">Connect Solana or enter destination</div>
+                  <div class="dest-bal-line" id="solanaLiveBalanceBadge"></div>
                   <div class="dest-edit-wrap hidden" id="destEditWrap">
                     <input
                       type="text"
@@ -438,7 +407,7 @@
                       class="field-input mono"
                       maxlength="64"
                       value=""
-                      placeholder="Connect Solana or enter destination"
+                      placeholder="Solana address"
                       aria-label="Solana destination address"
                     />
                     <label class="inline-check dest-confirm-check hidden" id="manualDestConfirmWrap">
@@ -450,7 +419,7 @@
 
                 <!-- Clean Receipt Summary -->
                 <div class="receipt-rows">
-                  <div class="receipt-row">
+                  <div class="receipt-row pro-only">
                     <span>Selected</span>
                     <strong id="summarySelectedText">0 assets (0 chains)</strong>
                   </div>
@@ -1086,12 +1055,8 @@
           <div class="ai-launchpad-shell">
             <div class="view-header">
               <div>
-                <div class="ai-kicker-row">
-                  <span class="ai-kicker-pill">Zero Private Keys</span>
-                  <span class="ai-kicker-pill is-ice">0% Protocol Fee · MIT</span>
-                </div>
-                <h1>Let your AI Agent prepare the sweep</h1>
-                <p>Point ChatGPT, Claude, Cursor, or OpenClaw at Turgalium with only your <strong>public address</strong>. Your agent scans 30 chains, compares bridge routes, and hands you a 1-click link to sign locally in your own wallet.</p>
+                <h1>Plan a sweep with AI</h1>
+                <p>Choose an assistant and copy the prompt. You review each transaction in your wallet.</p>
               </div>
             </div>
 
@@ -1106,15 +1071,15 @@
               <div class="ai-trust-step">
                 <span class="ai-trust-num">2</span>
                 <div>
-                  <strong>Agent audits 30 chains</strong>
-                  <span>Finds DeFi deposits, skips honeypots, and picks the highest net route to Solana.</span>
+                  <strong>Compare routes</strong>
+                  <span>Your assistant checks balances and compares what you would receive on Solana.</span>
                 </div>
               </div>
               <div class="ai-trust-step">
                 <span class="ai-trust-num">3</span>
                 <div>
-                  <strong>You sign in 1 click</strong>
-                  <span>Open the agent's review link and approve transactions locally in your wallet.</span>
+                  <strong>Review before signing</strong>
+                  <span>Check the destination, amount and fees before you sign.</span>
                 </div>
               </div>
             </div>
@@ -1123,8 +1088,8 @@
               <div class="card ai-builder-card">
                 <div class="card-head">
                   <div>
-                    <h2>1. Configure your AI handoff</h2>
-                    <p class="muted-xs card-sub-note">Auto-fills from your connected wallet, or paste any public address below.</p>
+                    <h2>Set up your prompt</h2>
+                    <p class="muted-xs card-sub-note">Use your connected wallet or paste a public address.</p>
                   </div>
                 </div>
 
@@ -1138,8 +1103,8 @@
 
                   <div class="ai-form-grid">
                     <label class="ai-field">
-                      <span class="ai-field-label">Public Source Wallet (EVM, .eth, Cosmos, Sui, Aptos, TON, Tron, BTC)</span>
-                      <input type="text" id="aiWalletInput" class="field-input mono" maxlength="160" placeholder="0x… or vitalik.eth (public address only)" autocomplete="off" />
+                      <span class="ai-field-label">Public wallet address</span>
+                      <input type="text" id="aiWalletInput" class="field-input mono" maxlength="160" placeholder="Wallet address or .eth name" autocomplete="off" />
                     </label>
                     <div class="ai-form-row-2">
                       <label class="ai-field">
@@ -1158,7 +1123,7 @@
 
                   <div class="ai-prompt-wrap">
                     <div class="ai-prompt-head">
-                      <span class="ai-field-label">Ready-to-send prompt (zero private key guardrail included)</span>
+                      <span class="ai-field-label">Prompt for your assistant</span>
                       <button type="button" class="text-action" id="copyAiPromptBtn">Copy prompt</button>
                     </div>
                     <pre class="ai-prompt-box mono" id="aiPromptPreview"></pre>
@@ -1181,7 +1146,7 @@
               <div class="card ai-endpoints-card">
                 <div class="card-head">
                   <div>
-                    <h2>2. Developer API &amp; MCP setup</h2>
+                    <h2>Developer tools</h2>
                     <p class="muted-xs card-sub-note">Optional direct endpoints for Custom GPTs, Claude Desktop, Cursor, or self-hosted rules.</p>
                   </div>
                 </div>
@@ -1326,9 +1291,23 @@
       </button>
     </div>
 
+    <dialog id="introDialog" class="intro-dialog" aria-labelledby="introTitle">
+      <header>
+        <h2 id="introTitle">Turgalium in 14 seconds</h2>
+        <form method="dialog">
+          <button type="submit" aria-label="Close video" autofocus>
+            <svg width="21" height="21" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </form>
+      </header>
+      <video controls playsinline muted preload="none" aria-label="Turgalium introduction" aria-describedby="introText"></video>
+      <p id="introText">Sweep tokens from 30+ networks into SOL or USDC on Solana.</p>
+      <p id="introError" role="alert" hidden>Video unavailable. <a href="/art/turgalium-intro.mp4">Open the MP4</a></p>
+    </dialog>
+
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=40"></script>
-    <script src="/portfolio-monte-carlo-ui.js?v=4" defer></script>
+    <script type="module" src="/app.js?v=44"></script>
+    <script src="/portfolio-monte-carlo-ui.js?v=5" defer></script>
   </body>
 </html>

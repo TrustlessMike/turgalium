@@ -147,6 +147,10 @@ const MIME_TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
 };
 
 const MAX_JSON_BODY_BYTES = 1_048_576; // 1 MiB safety cap for scan/tx payloads
@@ -583,7 +587,7 @@ const STATIC_BASE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 const HTML_STRICT_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self' https: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 const PUBLIC_CHAINS_STATIC = CHAIN_LIST.map(
   ({ rpcUrl: _rpcUrl, rpcUrls: _rpcUrls, ...publicChain }) => publicChain
@@ -950,7 +954,7 @@ function serveStaticFile(
     ETag: entry.etag,
   };
 
-  if (isVendor) {
+  if (isVendor || ext === '.woff2') {
     headers['Cache-Control'] = 'public, max-age=31536000, immutable';
   } else {
     if (safePath.startsWith('/logos/')) {
@@ -964,7 +968,7 @@ function serveStaticFile(
       headers['Cache-Control'] = 'public, max-age=0, must-revalidate, stale-while-revalidate=60';
       headers['Content-Security-Policy'] = HTML_STRICT_CSP;
       headers['Cross-Origin-Opener-Policy'] = 'same-origin-allow-popups';
-    } else if (ext === '.svg' || ext === '.png' || safePath.startsWith('/logos/')) {
+    } else if (ext === '.svg' || ext === '.png' || ext === '.webp' || safePath.startsWith('/logos/')) {
       headers['Cache-Control'] = 'public, max-age=300, stale-while-revalidate=3600';
       if (ext === '.svg') {
         headers['Content-Security-Policy'] = 'sandbox';
@@ -977,11 +981,36 @@ function serveStaticFile(
   if (COMPRESSIBLE_STATIC_EXTS.has(ext) && entry.rawBuf.length >= COMPRESS_MIN_BYTES) {
     headers.Vary = mergeVaryHeader(headers.Vary, 'Accept-Encoding');
   }
+  if (ext === '.mp4') headers['Accept-Ranges'] = 'bytes';
 
   if (matchesIfNoneMatch(req, entry.etag)) {
     res.writeHead(304, headers);
     res.end();
     return true;
+  }
+
+  // Safari checks the first two bytes before starting inline movie playback.
+  // Serve one range from the original buffer. Other requests get the full file.
+  if (ext === '.mp4' && !isHead && req.headers.range &&
+      (!req.headers['if-range'] || req.headers['if-range'] === entry.etag)) {
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(req.headers.range.trim());
+    if (match && (match[1] || match[2])) {
+      const size = entry.rawBuf.length;
+      const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+      const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+      if (start > end) {
+        res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}` });
+        res.end();
+        return true;
+      }
+      res.writeHead(206, {
+        ...headers,
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+      });
+      res.end(entry.rawBuf.subarray(start, end + 1));
+      return true;
+    }
   }
 
   const requestedEnc = isHead ? 'identity' : negotiateEncoding(req);

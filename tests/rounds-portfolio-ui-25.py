@@ -1438,8 +1438,8 @@ def check_optimizer_roundtrip(page: Page, tel: BrowserTelemetry, seed: int, widt
         # The goal line belongs between the last non-goal bin and the first goal bin.
         assert tab.locator("#pmcHistogramSvg").evaluate("""svg => {
           const bars = Array.from(svg.querySelectorAll('rect[role="button"]'));
-          const idx = bars.findIndex(b => b.getAttribute('fill') === '#059669');
-          const line = svg.querySelector('line[stroke="#065f46"]');
+          const idx = bars.findIndex(b => b.getAttribute('fill') === 'var(--allow)');
+          const line = svg.querySelector('line[data-goal-edge="true"][stroke="var(--allow)"]');
           if (idx < 1 || !line) return false;
           const prev = bars[idx - 1].getBBox();
           const edge = (prev.x + prev.width + bars[idx].getBBox().x) / 2;
@@ -1962,7 +1962,7 @@ def run_r47(page: Page, tel: BrowserTelemetry, ctx: Dict[str, Any]) -> Tuple[Lis
         tr = snap["tRect"]
         if tr and (tr["left"] < 0 or tr["top"] < 0 or tr["right"] > vp["width"] or tr["bottom"] > vp["height"]):
             failures.append(f"[bar {idx} {mode}] Histogram tooltip clipped outside viewport: {tr}")
-        if snap["stroke"] != "#0a0a0a":
+        if snap["stroke"] != "var(--ink-0)":
             failures.append(f"[bar {idx} {mode}] Bar highlight stroke missing: {snap['stroke']}")
 
         valid_status = any(

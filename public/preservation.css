@@ -1,6 +1,5 @@
 /* =====================================================================
    TURGALIUM — CAPITAL-PRESERVATION STRIP, TOOLS & GAS-WINDOW WATCHDOG
-   Daylight Institutional Palette (#FCFCFC / #FFFFFF / #F4F6F9 / #0A0A0A)
    Strict readable typography scale (>= 14px labels/pills, 15px-16px copy).
    Zero horizontal overflow across 1440px / 900px / 390px viewports.
    ===================================================================== */
@@ -184,7 +183,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 }
 
 .preservation-apply-btn.is-applied:hover {
-  background: #d1fae5;
+  background: #104139;
   color: var(--allow, #047857);
 }
 
@@ -207,7 +206,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
   border-radius: 999px;
   background: var(--hold-bg, #fffbeb);
   border: 1px solid var(--hold-border, #fde68a);
-  color: #92400e;
+  color: var(--hold);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -218,7 +217,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 }
 
 .preservation-gas-pill:hover {
-  background: #fef3c7;
+  background: var(--hold-bg);
   border-color: #f59e0b;
 }
 
@@ -362,7 +361,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 
 .gas-watch-status.is-watching {
   background: var(--hold-bg, #fffbeb);
-  color: #92400e;
+  color: var(--hold);
   border: 1px solid var(--hold-border, #fde68a);
 }
 
@@ -532,7 +531,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 .ptools-chip.is-warn {
   background: var(--hold-bg, #fffbeb);
   border-color: var(--hold-border, #fde68a);
-  color: #92400e;
+  color: var(--hold);
 }
 
 .ptools-toggle-btn {
@@ -629,7 +628,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 .ptool-badge.is-warn {
   background: var(--hold-bg, #fffbeb);
   border-color: var(--hold-border, #fde68a);
-  color: #92400e;
+  color: var(--hold);
 }
 
 .ptool-control-row {
@@ -899,7 +898,7 @@ html[data-ui-mode="pro"] .preservation-unlock-chip {
 .ptool-pill.is-warn {
   background: var(--hold-bg, #fffbeb);
   border: 1px solid var(--hold-border, #fde68a);
-  color: #92400e;
+  color: var(--hold);
 }
 
 .ptool-pill.is-danger {

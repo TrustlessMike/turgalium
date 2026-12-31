@@ -5,17 +5,25 @@
    - NEVER intercepts or caches /api/*, /mcp, or non-GET requests
    ===================================================================== */
 
-const SHELL_CACHE = 'turgalium-shell-v17';
-const STATIC_CACHE = 'turgalium-static-v16';
+const SHELL_CACHE = 'turgalium-shell-v21';
+const STATIC_CACHE = 'turgalium-static-v18';
 const ACTIVE_CACHES = new Set([SHELL_CACHE, STATIC_CACHE]);
 
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
-  '/logos/turgalium.svg?v=3',
-  '/icons/icon-192.png',
-  '/portfolio-monte-carlo.css?v=5',
-  '/portfolio-monte-carlo-ui.js?v=4',
+  '/logos/turgalium.svg?v=5',
+  '/icons/icon-192.png?v=2',
+  '/fonts/plus-jakarta-sans-latin.woff2?v=1',
+  '/fonts/dm-sans-latin.woff2?v=1',
+  '/art/sol-tile.webp',
+  '/art/usdc-tile.webp',
+  '/art/sweep.webp',
+  '/art/portfolio.webp',
+  '/art/assistant.webp',
+  '/art/wallet.webp',
+  '/portfolio-monte-carlo.css?v=7',
+  '/portfolio-monte-carlo-ui.js?v=5',
   '/portfolio-history.js?v=2',
   '/sol-history.js?v=2',
 ];
@@ -110,7 +118,7 @@ async function networkFirst(request, cacheName) {
 }
 
 function isVersionedAsset(url) {
-  return url.searchParams.has('v') && /\.(js|css)$/.test(url.pathname);
+  return url.searchParams.has('v') && /\.(js|css|woff2)$/.test(url.pathname);
 }
 
 async function staleWhileRevalidate(request, cacheName) {
@@ -136,7 +144,7 @@ async function staleWhileRevalidate(request, cacheName) {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET') return;
+  if (request.method !== 'GET' || request.destination === 'video' || request.headers.has('Range')) return;
 
   let url;
   try {

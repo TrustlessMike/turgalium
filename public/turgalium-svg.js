@@ -224,7 +224,7 @@ function bridgeMetaForSvg(preference, activeLegCount) {
 }
 
 /**
- * Turgalium Daylight Editorial SVG Multi-Chain Convergence Flow with real chain,
+ * Turgalium SVG Multi-Chain Convergence Flow with real chain,
  * bridge provider, protocol treasury fee, and Solana destination logos.
  */
 export function renderConvergenceSvg(plan, scan) {
@@ -259,7 +259,7 @@ export function renderConvergenceSvg(plan, scan) {
       title: 'DeFi Withdraw',
       sub: `${defiWithdrawnCount} contract exit(s)`,
       y: height * 0.2 - 26,
-      bar: '#059669',
+      bar: 'var(--allow)',
       active: defiWithdrawnCount > 0,
     },
     {
@@ -267,7 +267,7 @@ export function renderConvergenceSvg(plan, scan) {
       title: `Swap & Route → ${outAsset}`,
       sub: `${tokensSoldCount} liquid asset(s)`,
       y: height * 0.49 - 26,
-      bar: '#0A0A0A',
+      bar: 'var(--ink-0)',
       active: tokensSoldCount > 0,
     },
     {
@@ -275,7 +275,7 @@ export function renderConvergenceSvg(plan, scan) {
       title: 'Safe Burn 0x…dEaD',
       sub: `${tokensBurnedCount} dead · ${honeypotsSkippedCount} skipped`,
       y: height * 0.79 - 26,
-      bar: '#DC2626',
+      bar: 'var(--block)',
       active: tokensBurnedCount > 0,
     },
   ];
@@ -306,8 +306,8 @@ export function renderConvergenceSvg(plan, scan) {
       const pid = `c_defi_${idx}`;
       defsPaths.push(`<path id="${pid}" d="${d}" />`);
       edges.push(`
-        <path d="${d}" fill="none" stroke="#9CA3AF" stroke-width="1.25" marker-end="url(#siphArrow)" />
-        ${reducedMotion ? '' : `<circle r="2.1" fill="#059669"><animateMotion dur="2.8s" repeatCount="indefinite" begin="-${(idx * 0.42).toFixed(2)}s"><mpath href="#${pid}" /></animateMotion></circle>`}
+        <path d="${d}" fill="none" stroke="var(--ink-3)" stroke-width="1.25" marker-end="url(#siphArrow)" />
+        ${reducedMotion ? '' : `<circle r="2.1" fill="var(--allow)"><animateMotion dur="2.8s" repeatCount="indefinite" begin="-${(idx * 0.42).toFixed(2)}s"><mpath href="#${pid}" /></animateMotion></circle>`}
       `);
     }
 
@@ -317,8 +317,8 @@ export function renderConvergenceSvg(plan, scan) {
       const pid = `c_swap_${idx}`;
       defsPaths.push(`<path id="${pid}" d="${d}" />`);
       edges.push(`
-        <path d="${d}" fill="none" stroke="#9CA3AF" stroke-width="1.25" marker-end="url(#siphArrow)" />
-        ${reducedMotion ? '' : `<circle r="2.1" fill="#0A0A0A"><animateMotion dur="2.5s" repeatCount="indefinite" begin="-${(idx * 0.35 + 0.2).toFixed(2)}s"><mpath href="#${pid}" /></animateMotion></circle>`}
+        <path d="${d}" fill="none" stroke="var(--ink-3)" stroke-width="1.25" marker-end="url(#siphArrow)" />
+        ${reducedMotion ? '' : `<circle r="2.1" fill="var(--ink-0)"><animateMotion dur="2.5s" repeatCount="indefinite" begin="-${(idx * 0.35 + 0.2).toFixed(2)}s"><mpath href="#${pid}" /></animateMotion></circle>`}
       `);
     }
 
@@ -344,43 +344,43 @@ export function renderConvergenceSvg(plan, scan) {
 
   if (lanes[0].active) {
     edges.push(`
-      <path d="${l1d}" fill="none" stroke="#059669" stroke-width="1.5" marker-end="url(#siphArrow)" />
-      ${reducedMotion ? '' : `<circle r="2.3" fill="#059669"><animateMotion dur="2.1s" repeatCount="indefinite" begin="-0.4s"><mpath href="#p_l1" /></animateMotion></circle>`}
+      <path d="${l1d}" fill="none" stroke="var(--allow)" stroke-width="1.5" marker-end="url(#siphArrow)" />
+      ${reducedMotion ? '' : `<circle r="2.3" fill="var(--allow)"><animateMotion dur="2.1s" repeatCount="indefinite" begin="-0.4s"><mpath href="#p_l1" /></animateMotion></circle>`}
     `);
   }
   if (lanes[1].active) {
     edges.push(`
-      <path d="${l2d}" fill="none" stroke="#0A0A0A" stroke-width="1.5" marker-end="url(#siphArrow)" />
-      ${reducedMotion ? '' : `<circle r="2.3" fill="#0A0A0A"><animateMotion dur="2.0s" repeatCount="indefinite" begin="-0.9s"><mpath href="#p_l2" /></animateMotion></circle>`}
+      <path d="${l2d}" fill="none" stroke="var(--ink-0)" stroke-width="1.5" marker-end="url(#siphArrow)" />
+      ${reducedMotion ? '' : `<circle r="2.3" fill="var(--ink-0)"><animateMotion dur="2.0s" repeatCount="indefinite" begin="-0.9s"><mpath href="#p_l2" /></animateMotion></circle>`}
     `);
   }
   edges.push(`
-    <path d="${c2s}" fill="none" stroke="#0284C7" stroke-width="2" marker-end="url(#siphArrowIce)" />
-    ${reducedMotion ? '' : `<circle r="2.6" fill="#0284C7"><animateMotion dur="1.6s" repeatCount="indefinite" begin="-0.3s"><mpath href="#p_c2s" /></animateMotion></circle>`}
+    <path d="${c2s}" fill="none" stroke="var(--chart-blue)" stroke-width="2" marker-end="url(#siphArrowIce)" />
+    ${reducedMotion ? '' : `<circle r="2.6" fill="var(--chart-blue)"><animateMotion dur="1.6s" repeatCount="indefinite" begin="-0.3s"><mpath href="#p_c2s" /></animateMotion></circle>`}
   `);
   if (effectiveFeeRaw > 0) {
     edges.push(
-      `<path d="${c2f}" fill="none" stroke="#6B7280" stroke-width="1.25" stroke-dasharray="3 2.5" marker-end="url(#siphArrow)" />`
+      `<path d="${c2f}" fill="none" stroke="var(--ink-3)" stroke-width="1.25" stroke-dasharray="3 2.5" marker-end="url(#siphArrow)" />`
     );
   }
   if (lanes[2].active) {
-    edges.push(`<path d="${b2d}" fill="none" stroke="#DC2626" stroke-width="1.2" stroke-dasharray="3 2.5" marker-end="url(#siphArrowRed)" />`);
+    edges.push(`<path d="${b2d}" fill="none" stroke="var(--block)" stroke-width="1.2" stroke-dasharray="3 2.5" marker-end="url(#siphArrowRed)" />`);
   }
 
   // Render Chain Nodes with real official chain logos
   const chainNodes = activeLegs
     .map((leg, idx) => {
       const y = leftStartY + idx * rowH;
-      const bar = CHAIN_ACCENTS[leg.chain] || '#0A0A0A';
+      const bar = CHAIN_ACCENTS[leg.chain] || 'var(--ink-0)';
       const legItems = safeInt(leg.defiExits) + safeInt(leg.swaps) + safeInt(leg.burns);
       const legBridgedStr = safeNum(leg.bridgedUsdc).toLocaleString(undefined, { minimumFractionDigits: 2 });
       return `
         <g transform="translate(${col1X}, ${y})">
-          <rect width="${col1W}" height="46" rx="10" fill="#FFFFFF" stroke="#E4E6EB" />
+          <rect width="${col1W}" height="46" rx="10" fill="var(--bg-surface)" stroke="var(--border)" />
           <rect width="3.5" height="46" rx="1.75" fill="${bar}" />
           <image href="${escapeXml(chainLogoForSvg(leg.chain))}" x="13" y="13" width="20" height="20" />
-          <text x="41" y="20" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="#0A0A0A">${escapeXml(leg.chainName)}</text>
-          <text x="41" y="37" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">$${escapeXml(legBridgedStr)} · ${legItems} items</text>
+          <text x="41" y="20" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="var(--ink-0)">${escapeXml(leg.chainName)}</text>
+          <text x="41" y="37" font-family="JetBrains Mono, monospace" font-size="13" fill="var(--ink-2)">$${escapeXml(legBridgedStr)} · ${legItems} items</text>
         </g>
       `;
     })
@@ -391,10 +391,10 @@ export function renderConvergenceSvg(plan, scan) {
     .map(
       (l) => `
       <g transform="translate(${col2X}, ${l.y})">
-        <rect width="${col2W}" height="52" rx="10" fill="${l.active ? '#FFFFFF' : '#F8F9FB'}" stroke="${l.active ? '#D1D5DB' : '#E4E6EB'}" />
-        <rect width="3.5" height="52" rx="1.75" fill="${l.active ? l.bar : '#D1D5DB'}" />
-        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${l.active ? '#0A0A0A' : '#647083'}">${escapeXml(l.title)}</text>
-        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${l.active ? '#4B5565' : '#647083'}">${escapeXml(l.sub)}</text>
+        <rect width="${col2W}" height="52" rx="10" fill="${l.active ? 'var(--bg-surface)' : 'var(--bg-hover)'}" stroke="${l.active ? 'var(--border-strong)' : 'var(--border)'}" />
+        <rect width="3.5" height="52" rx="1.75" fill="${l.active ? l.bar : 'var(--border-strong)'}" />
+        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${l.active ? 'var(--ink-0)' : 'var(--ink-3)'}">${escapeXml(l.title)}</text>
+        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${l.active ? 'var(--ink-2)' : 'var(--ink-3)'}">${escapeXml(l.sub)}</text>
       </g>
     `
     )
@@ -429,21 +429,21 @@ export function renderConvergenceSvg(plan, scan) {
     <svg id="turgaliumFlowSvg" role="img" aria-label="Multi-chain convergence topology to Solana" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" style="width:100%; min-width:720px; height:auto; display:block;">
       <defs>
         <pattern id="siphGrid" width="20" height="20" patternUnits="userSpaceOnUse">
-          <circle cx="1" cy="1" r="1" fill="#E5E7EB" />
+          <circle cx="1" cy="1" r="1" fill="var(--border)" />
         </pattern>
         <marker id="siphArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="#6B7280" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="var(--ink-3)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
         </marker>
         <marker id="siphArrowIce" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="#0284C7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="var(--chart-blue)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </marker>
         <marker id="siphArrowRed" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
-          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="#DC2626" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M 1 1.5 L 7 4 L 1 6.5" fill="none" stroke="var(--block)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
         </marker>
         ${defsPaths.join('')}
       </defs>
 
-      <rect width="${width}" height="${height}" rx="14" fill="#FCFCFC" />
+      <rect width="${width}" height="${height}" rx="14" fill="var(--bg-well)" />
       <rect width="${width}" height="${height}" rx="14" fill="url(#siphGrid)" />
       ${edges.join('')}
       ${chainNodes}
@@ -451,35 +451,35 @@ export function renderConvergenceSvg(plan, scan) {
 
       <!-- Stage 3: Active Bridge Provider -->
       <g transform="translate(${col3X}, ${cctpY})">
-        <rect width="${col3W}" height="58" rx="10" fill="#FFFFFF" stroke="#0A0A0A" stroke-width="1.25" />
+        <rect width="${col3W}" height="58" rx="10" fill="var(--bg-surface)" stroke="var(--ink-0)" stroke-width="1.25" />
         <image href="${escapeXml(bridgeMeta.logo)}" x="12" y="18" width="22" height="22" />
-        <text x="42" y="24" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700" fill="#0A0A0A">${escapeXml(bridgeMeta.title)}</text>
-        <text x="42" y="43" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">${escapeXml(bridgeMeta.sub)}</text>
+        <text x="42" y="24" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="700" fill="var(--ink-0)">${escapeXml(bridgeMeta.title)}</text>
+        <text x="42" y="43" font-family="JetBrains Mono, monospace" font-size="13" fill="var(--ink-2)">${escapeXml(bridgeMeta.sub)}</text>
       </g>
 
       <!-- Burn Sink Receipt -->
       <g transform="translate(${col3X}, ${burnSinkY})">
-        <rect width="${col3W}" height="52" rx="10" fill="${lanes[2].active ? '#FEF2F2' : '#F8F9FB'}" stroke="${lanes[2].active ? '#FECACA' : '#E4E6EB'}" />
-        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${lanes[2].active ? '#991B1B' : '#647083'}">0x000…dEaD</text>
-        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${lanes[2].active ? '#DC2626' : '#647083'}">${tokensBurnedCount} burned · Receipt CSV</text>
+        <rect width="${col3W}" height="52" rx="10" fill="${lanes[2].active ? 'var(--block-bg)' : 'var(--bg-hover)'}" stroke="${lanes[2].active ? 'var(--block-border)' : 'var(--border)'}" />
+        <text x="14" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="${lanes[2].active ? 'var(--block)' : 'var(--ink-3)'}">0x000…dEaD</text>
+        <text x="14" y="41" font-family="JetBrains Mono, monospace" font-size="13" fill="${lanes[2].active ? 'var(--block)' : 'var(--ink-3)'}">${tokensBurnedCount} burned · Receipt CSV</text>
       </g>
 
       <!-- Stage 4A: Solana Destination -->
       <g transform="translate(${col4X}, ${solY})">
-        <rect width="${col4W}" height="64" rx="12" fill="#EEF8FC" stroke="#BAE6FD" stroke-width="1.5" />
+        <rect width="${col4W}" height="64" rx="12" fill="var(--ice-soft)" stroke="var(--ice-border)" stroke-width="1.5" />
         <image href="/logos/solana.svg" x="12" y="12" width="18" height="18" />
-        <text x="36" y="25" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#0369A1">Solana · ${escapeXml(shortSol(plan?.solanaDestination))}</text>
-        <text x="14" y="49" font-family="JetBrains Mono, monospace" font-size="14" font-weight="700" fill="#0A0A0A">${escapeXml(outputLabel)}</text>
+        <text x="36" y="25" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="var(--chart-blue)">Solana · ${escapeXml(shortSol(plan?.solanaDestination))}</text>
+        <text x="14" y="49" font-family="JetBrains Mono, monospace" font-size="14" font-weight="700" fill="var(--ink-0)">${escapeXml(outputLabel)}</text>
       </g>
 
       ${
         effectiveFeeRaw > 0
           ? `<!-- Stage 4B: Protocol Treasury Fee Vault -->
       <g transform="translate(${col4X}, ${feeY})">
-        <rect width="${col4W}" height="52" rx="10" fill="#FFFFFF" stroke="#E4E6EB" />
+        <rect width="${col4W}" height="52" rx="10" fill="var(--bg-surface)" stroke="var(--border)" />
         <image href="/logos/turgalium.svg" x="12" y="16" width="18" height="18" />
-        <text x="36" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="#0A0A0A">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
-        <text x="36" y="40" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5565">$${escapeXml(feeUsd)} → Treasury</text>
+        <text x="36" y="22" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="var(--ink-0)">Fee (${escapeXml(feePctLabel)}) · ${escapeXml(feeDestShort)}</text>
+        <text x="36" y="40" font-family="JetBrains Mono, monospace" font-size="13" fill="var(--ink-2)">$${escapeXml(feeUsd)} → Treasury</text>
       </g>`
           : ''
       }
@@ -487,206 +487,116 @@ export function renderConvergenceSvg(plan, scan) {
   `;
 }
 
+// Clockwise tab order follows the visible network ring.
 const HERO_CHAINS = Object.freeze([
-  // Left Hemisphere — EVM Ecosystem (6 flagships + 14 satellites = 20 EVMs)
-  { id: 'ethereum', name: 'Ethereum', group: 'evm', angle: -106, color: '#818CF8', labelPos: 'top', route: 'Ethereum → Solana' },
-  { id: 'base', name: 'Base', group: 'evm', angle: -134, color: '#3B82F6', labelPos: 'top-left', route: 'Base → Solana' },
-  { id: 'arbitrum', name: 'Arbitrum', group: 'evm', angle: -164, color: '#12AAFF', labelPos: 'left', route: 'Arbitrum → Solana' },
-  { id: 'optimism', name: 'Optimism', group: 'evm', angle: 164, color: '#FF4D5E', labelPos: 'left', route: 'Optimism → Solana' },
-  { id: 'polygon', name: 'Polygon', group: 'evm', angle: 134, color: '#A46BFF', labelPos: 'bottom-left', route: 'Polygon → Solana' },
-  { id: 'bnb', name: 'BNB', group: 'evm', angle: 106, color: '#F0B90B', labelPos: 'bottom', route: 'BNB Chain → Solana' },
-
-  // Right Hemisphere — Non-EVM Ecosystems (all 6 non-EVM families)
-  { id: 'btc', name: 'Bitcoin', group: 'btc', angle: -74, color: '#F7931A', labelPos: 'top', route: 'Bitcoin → Solana' },
-  { id: 'cosmos', name: 'Cosmos', group: 'cosmos', angle: -46, color: '#D46BF0', labelPos: 'top-right', route: 'Cosmos IBC → Solana' },
-  { id: 'sui', name: 'Sui', group: 'sui', angle: -16, color: '#4BA2FF', labelPos: 'right', route: 'Sui → Solana' },
-  { id: 'aptos', name: 'Aptos', group: 'aptos', angle: 16, color: '#E5E7EB', labelPos: 'right', route: 'Aptos → Solana' },
-  { id: 'ton', name: 'TON', group: 'ton', angle: 46, color: '#29B6F6', labelPos: 'bottom-right', route: 'TON → Solana' },
-  { id: 'tron', name: 'Tron', group: 'tron', angle: 74, color: '#FF5247', labelPos: 'bottom', route: 'Tron → Solana' },
+  { id: 'ethereum', name: 'Ethereum', color: '#687ee9', size: 41 },
+  { id: 'btc', name: 'Bitcoin', color: '#f7931a', size: 40, solid: true },
+  { id: 'cosmos', name: 'Cosmos IBC', color: '#363553', size: 30, solid: true },
+  { id: 'sui', name: 'Sui', color: '#469cf3', size: 34, solid: true },
+  { id: 'aptos', name: 'Aptos', color: '#18181b', size: 30 },
+  { id: 'ton', name: 'TON', color: '#0098ea', size: 35, solid: true },
+  { id: 'tron', name: 'Tron', color: '#e33838', size: 30 },
+  { id: 'bnb', name: 'BNB Chain', color: '#efb716', size: 32, solid: true },
+  { id: 'polygon', name: 'Polygon', color: '#8448ea', size: 39, solid: true },
+  { id: 'optimism', name: 'Optimism', color: '#f02037', size: 30, solid: true },
+  { id: 'arbitrum', name: 'Arbitrum', color: '#12aaff', size: 34 },
+  { id: 'base', name: 'Base', color: '#275eff', size: 35 },
 ]);
 
-// Launch order for the intro + flow waves: clockwise from the top.
-const HERO_LAUNCH_ORDER = Object.freeze([
-  'ethereum', 'btc', 'cosmos', 'sui', 'aptos', 'ton', 'tron', 'bnb', 'polygon', 'optimism', 'arbitrum', 'base',
-]);
+const HERO_CX = 320;
+const HERO_CY = 265;
+const HERO_RX = 257;
+const HERO_RY = 200;
+const HERO_CYCLE = 12;
 
-const HERO_EVM_SATELLITES = Object.freeze([
-  { deg: -113, color: '#E84142' },
-  { deg: -120, color: '#836EF9' },
-  { deg: -127, color: '#38BDF8' },
-  { deg: -141, color: '#EC4899' },
-  { deg: -149, color: '#A1A1AA' },
-  { deg: -157, color: '#F59E0B' },
-  { deg: -172, color: '#2DD4BF' },
-  { deg: 172, color: '#FACC15' },
-  { deg: 157, color: '#94A3B8' },
-  { deg: 149, color: '#34D399' },
-  { deg: 141, color: '#FB923C' },
-  { deg: 127, color: '#60A5FA' },
-  { deg: 120, color: '#A78BFA' },
-  { deg: 113, color: '#10B981' },
-]);
-
-const HERO_CX = 340;
-const HERO_CY = 232;
-const HERO_CORE_R = 39;
-const HERO_TRAIL = 38;
-
-const HERO_LABEL_OFFSETS = Object.freeze({
-  top: [0, -30, 'middle'],
-  bottom: [0, 37, 'middle'],
-  left: [-29, 4, 'end'],
-  right: [29, 4, 'start'],
-  'top-left': [-25, -14, 'end'],
-  'top-right': [25, -14, 'start'],
-  'bottom-left': [-25, 21, 'end'],
-  'bottom-right': [25, 21, 'start'],
-});
-
-/**
- * Static markup = the finished composition (every chain connected to Solana).
- * GSAP only animates on top of it, so reduced-motion users and a failed GSAP
- * load still get the complete graphic.
- */
 function buildHeroSvgMarkup() {
-  const CX = HERO_CX;
-  const CY = HERO_CY;
-  const RX = 232;
-  const RY = 158;
-  const NODE_R = 20.5;
-
-  const sats = HERO_EVM_SATELLITES.map(({ deg, color }) => {
-    const rad = (deg * Math.PI) / 180;
-    const sx = CX + Math.cos(rad) * (RX + 14);
-    const sy = CY + Math.sin(rad) * (RY + 10);
-    return `<circle class="tg-hero-sat" cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="2.4" fill="${color}" fill-opacity="0.9" stroke="#07070B" stroke-width="0.8" />`;
-  });
-
   const dynDefs = [];
   const conduits = [];
   const pulses = [];
-  const ripples = [];
   const nodes = [];
 
-  for (const chain of HERO_CHAINS) {
-    const rad = (chain.angle * Math.PI) / 180;
-    const x0 = CX + Math.cos(rad) * RX;
-    const y0 = CY + Math.sin(rad) * RY;
-    const dx = x0 - CX;
-    const dy = y0 - CY;
-
-    const c1x = CX + dx * 0.62;
-    const c1y = CY + dy * 0.84;
-    const c2x = CX + dx * 0.34;
-    const c2y = CY + dy * 0.24;
-
-    const endLen = Math.hypot(dx, dy);
-    const ex = CX + (dx / endLen) * 50;
-    const ey = CY + (dy / endLen) * 50;
-
-    const exitAngle = Math.atan2(c1y - y0, c1x - x0);
-    const sx = x0 + Math.cos(exitAngle) * NODE_R;
-    const sy = y0 + Math.sin(exitAngle) * NODE_R;
-
-    const d = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+  for (const [index, chain] of HERO_CHAINS.entries()) {
+    const rad = (index * 30 - 106) * Math.PI / 180;
+    const dx = Math.cos(rad) * HERO_RX;
+    const dy = Math.sin(rad) * HERO_RY;
+    const sx = HERO_CX + dx;
+    const sy = HERO_CY + dy;
+    // Build the spiral in the same elliptical plane as the orbit.
+    const tx = Math.sin(rad) * -HERO_RX;
+    const ty = Math.cos(rad) * HERO_RY;
+    const d = `M${sx} ${sy} C${sx + tx * .54} ${sy + ty * .54}
+      ${HERO_CX + tx * .63} ${HERO_CY + ty * .63} ${HERO_CX} ${HERO_CY}`;
     const gradId = `tg-hero-grad-${chain.id}`;
-    const tokId = `tg-hero-tok-${chain.id}`;
-    const attrs = `data-hero-chain="${chain.id}" data-hero-group="${chain.group}"`;
-
+    const attrs = `data-hero-chain="${chain.id}"`;
     dynDefs.push(`
-      <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}">
-        <stop offset="0%" stop-color="${chain.color}" />
-        <stop offset="100%" stop-color="#14F195" />
+      <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${sx}" y1="${sy}" x2="${HERO_CX}" y2="${HERO_CY}">
+        <stop stop-color="${chain.color}"/><stop offset="1" stop-color="#7561ff"/>
       </linearGradient>
-      <radialGradient id="${tokId}">
-        <stop offset="0%" stop-color="${chain.color}" stop-opacity="0.95" />
-        <stop offset="45%" stop-color="${chain.color}" stop-opacity="0.38" />
-        <stop offset="100%" stop-color="${chain.color}" stop-opacity="0" />
-      </radialGradient>
-    `);
-
-    conduits.push(`<path d="${d}" class="tg-hero-conduit-base" ${attrs} />`);
-    conduits.push(`<path d="${d}" stroke="url(#${gradId})" class="tg-hero-conduit-flow" ${attrs} />`);
-
-    // Motion layer: hidden until GSAP drives it.
+      <radialGradient id="tg-halo-${chain.id}">
+        <stop stop-color="${chain.color}" stop-opacity=".76"/>
+        <stop offset="1" stop-color="${chain.color}" stop-opacity="0"/>
+      </radialGradient>`);
+    conduits.push(`<path d="${d}" stroke="url(#${gradId})" class="tg-hero-conduit-flow" ${attrs}/>`);
     pulses.push(`
-      <g class="tg-hero-pulse" ${attrs}>
-        <path d="${d}" class="tg-hero-flash" fill="none" stroke="url(#${gradId})" stroke-width="4.5" stroke-linecap="round" opacity="0" />
-        <path d="${d}" class="tg-hero-trail-glow" fill="none" stroke="${chain.color}" stroke-width="5" stroke-linecap="round" stroke-opacity="0.28" opacity="0" />
-        <path d="${d}" class="tg-hero-trail" fill="none" stroke="${chain.color}" stroke-width="2" stroke-linecap="round" opacity="0" />
-        <g class="tg-hero-token" opacity="0">
-          <circle r="9" fill="url(#${tokId})" />
-          <circle r="2.4" fill="#FFFFFF" />
+      <g class="tg-hero-pulse" ${attrs} opacity="0" pointer-events="none">
+        <path d="${d}" class="tg-hero-trail" fill="none" stroke="url(#${gradId})" stroke-width="4" stroke-linecap="round"/>
+        <g class="tg-hero-token">
+          <circle r="21" fill="url(#tg-halo-${chain.id})"/>
+          <circle r="5.5" fill="white" stroke="${chain.color}" stroke-width="2"/>
         </g>
-      </g>
-    `);
-    ripples.push(
-      `<circle class="tg-hero-ripple" ${attrs} cx="${CX}" cy="${CY}" r="${HERO_CORE_R + 9}" fill="none" stroke="${chain.color}" stroke-width="1.4" opacity="0" />`
-    );
+      </g>`);
 
-    const [lx, ly, anchor] = HERO_LABEL_OFFSETS[chain.labelPos] || HERO_LABEL_OFFSETS.top;
-
+    const r = chain.size;
+    const scale = r / (chain.solid ? 14.8 : 12.8);
     nodes.push(`
-      <g class="tg-hero-node" ${attrs} transform="translate(${x0.toFixed(1)}, ${y0.toFixed(1)})" tabindex="0" role="button" aria-label="${escapeXml(chain.route)}">
+      <g class="tg-hero-node" ${attrs} transform="translate(${sx}, ${sy})" tabindex="${index === 0 ? 0 : -1}" role="img" aria-label="${escapeXml(chain.name)} to Solana">
+        <circle pointer-events="none" class="tg-hero-beacon" fill="none" r="${r}" stroke="${chain.color}" stroke-width="2" opacity="0"/>
         <g class="tg-hero-node-body">
-          <circle r="26.5" fill="${chain.color}" fill-opacity="0.16" stroke="${chain.color}" stroke-opacity="0.6" stroke-width="1" class="tg-hero-node-ring" />
-          <circle r="${NODE_R}" fill="#FFFFFF" stroke="${chain.color}" stroke-opacity="0" stroke-width="1.6" class="tg-hero-node-disc" />
-          <g transform="translate(-10, -10) scale(0.8333)"><use href="#tg-hero-icon-${chain.id}" /></g>
+          <circle cy="2" r="${r+5}" fill="none" stroke="${chain.color}" stroke-width="2.5" class="tg-hero-node-ring"/>
+          <circle cy="4" r="${r}" fill="url(#tg-edge)"/>
+          <circle r="${r}" fill="url(#tg-porcelain)" stroke="#fff" stroke-width="1.4" class="tg-hero-node-disc"/>
+          <circle r="${r-4}" fill="none" stroke="#c4cdef" stroke-width=".7"/>
+          ${chain.solid ? `<circle r="${r-6}" fill="${chain.color}"/>` : ''}
+          <g transform="scale(${scale}) translate(-12 -12)"><use href="#tg-hero-icon-${chain.id}"/></g>
+          <circle r="${r-5}" fill="url(#tg-specular)"/>
         </g>
-        <text x="${lx}" y="${ly}" text-anchor="${anchor}" class="tg-hero-node-label">${escapeXml(chain.name)}</text>
-      </g>
-    `);
+      </g>`);
   }
 
   return `
-    <svg id="turgaliumHeroSvg" class="tg-hero-svg" viewBox="0 0 680 468" role="img" aria-label="Multi-chain convergence to Solana: 20 EVM chains, Bitcoin, Cosmos, Sui, Aptos, TON, and Tron flowing home to Solana" xmlns="http://www.w3.org/2000/svg">
+    <svg id="turgaliumHeroSvg" class="tg-hero-svg" viewBox="0 0 640 530" role="group" aria-label="Source networks. Use arrow keys to explore routes." xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <radialGradient id="tg-hero-bg" cx="50%" cy="48%" r="62%">
-          <stop offset="0%" stop-color="#161629" />
-          <stop offset="55%" stop-color="#0A0A12" />
-          <stop offset="100%" stop-color="#07070B" />
-        </radialGradient>
-        <pattern id="tg-hero-dots" width="22" height="22" patternUnits="userSpaceOnUse">
-          <circle cx="1.5" cy="1.5" r="0.85" fill="#2A2A3C" />
-        </pattern>
-        <radialGradient id="tg-hero-grid-fade" cx="50%" cy="50%" r="56%">
-          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9" />
-          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
-        </radialGradient>
-        <mask id="tg-hero-grid-mask">
-          <rect width="680" height="468" fill="url(#tg-hero-grid-fade)" />
-        </mask>
-        <radialGradient id="tg-hero-sol-bloom" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="#14F195" stop-opacity="0.4" />
-          <stop offset="40%" stop-color="#00C2FF" stop-opacity="0.15" />
-          <stop offset="72%" stop-color="#9945FF" stop-opacity="0.05" />
-          <stop offset="100%" stop-color="#9945FF" stop-opacity="0" />
-        </radialGradient>
-        <linearGradient id="tg-hero-sol-spectrum" x1="0%" y1="100%" x2="100%" y2="0%">
-          <stop offset="0%" stop-color="#9945FF" />
-          <stop offset="48%" stop-color="#00C2FF" />
-          <stop offset="100%" stop-color="#14F195" />
+        <linearGradient id="tg-edge">
+          <stop stop-color="#92a3df"/><stop offset=".18" stop-color="#e9f5ff"/>
+          <stop offset=".45" stop-color="#afb4ef"/><stop offset=".72" stop-color="#d8dfff"/>
+          <stop offset="1" stop-color="#949ece"/>
         </linearGradient>
-        <linearGradient id="tg-hero-sol-b1" x1="3" y1="6.5" x2="21" y2="6.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#00D4FF" />
-          <stop offset="100%" stop-color="#14F195" />
+        <linearGradient id="tg-porcelain" x2=".45" y2="1">
+          <stop stop-color="#fff"/><stop offset=".6" stop-color="#fafbff"/><stop offset="1" stop-color="#e6ebff"/>
         </linearGradient>
-        <linearGradient id="tg-hero-sol-b2" x1="3" y1="12" x2="21" y2="12" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#7B61FF" />
-          <stop offset="100%" stop-color="#1FE4B5" />
+        <linearGradient id="tg-specular" x2=".42" y2="1">
+          <stop stop-color="white" stop-opacity=".35"/><stop offset=".43" stop-color="white" stop-opacity="0"/>
         </linearGradient>
-        <linearGradient id="tg-hero-sol-b3" x1="3" y1="17.5" x2="21" y2="17.5" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stop-color="#B84DFF" />
-          <stop offset="100%" stop-color="#38BDF8" />
-        </linearGradient>
-        <radialGradient id="tg-hero-core-fill" cx="38%" cy="26%" r="74%">
-          <stop offset="0%" stop-color="#2B2B36" />
-          <stop offset="60%" stop-color="#0F0F16" />
-          <stop offset="100%" stop-color="#050507" />
+        <radialGradient id="tg-hero-sol-bloom">
+          <stop stop-color="#7164ff" stop-opacity=".53"/>
+          <stop offset=".51" stop-color="#9baeff" stop-opacity=".25"/>
+          <stop offset="1" stop-color="#cbd2ff" stop-opacity="0"/>
         </radialGradient>
-        <linearGradient id="tg-hero-poly-g" x1="3" y1="17" x2="20" y2="7" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#A726C1" />
-          <stop offset="1" stop-color="#7B3FE4" />
+        <radialGradient id="tg-shadow">
+          <stop stop-color="#37288c" stop-opacity=".54"/>
+          <stop offset="1" stop-color="#5046e6" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="tg-flare">
+          <stop stop-color="#a8d6ff" stop-opacity="0"/>
+          <stop offset=".6" stop-color="#fff" stop-opacity=".95"/>
+          <stop offset="1" stop-color="#c9afff" stop-opacity="0"/>
+        </linearGradient>
+        <clipPath id="tg-reveal"><rect x="-424" y="-150" width="280" height="300" transform="rotate(22)"/></clipPath>
+        <clipPath id="tg-surface">
+          <path d="M-19 -82 Q0 -96 19 -82 L102 -20 Q121 0 104 19 L19 99 Q0 115 -19 99 L-104 19 Q-121 0 -102 -20 Z"/>
+        </clipPath>
+        <linearGradient id="tg-spectrum">
+          <stop stop-color="#875eff"/><stop offset=".5" stop-color="#6779ff"/><stop offset="1" stop-color="#3ddbe2"/>
         </linearGradient>
         ${dynDefs.join('')}
         <g id="tg-hero-icon-ethereum">
@@ -709,25 +619,25 @@ function buildHeroSvgMarkup() {
           <path fill="#FFFFFF" d="M11.433 7.635H9.731a.3.3 0 0 0-.285.197l-3.649 9.852 1.761 1.001 4.018-10.849a.15.15 0 0 0-.143-.2m2.979-.001h-1.703a.3.3 0 0 0-.284.197l-4.167 11.25 1.761 1 4.535-12.246a.15.15 0 0 0-.142-.2" />
         </g>
         <g id="tg-hero-icon-optimism">
-          <path fill="#FE0420" fill-rule="evenodd" d="M3.966 15.8q.979.7 2.512.7 1.854 0 2.962-.838 1.108-.85 1.559-2.562.27-1.05.464-2.163.063-.398.064-.663 0-.874-.451-1.499a2.7 2.7 0 0 0-1.237-.95Q9.053 7.5 8.062 7.5q-3.644 0-4.52 3.437a40 40 0 0 0-.477 2.163q-.058.335-.065.674 0 1.314.966 2.026m4.65-2.775c-.247.957-.926 1.58-1.958 1.58-1.02 0-1.368-.69-1.184-1.58a27 27 0 0 1 .464-2.05c.265-1.034.89-1.58 1.956-1.58 1.017 0 1.348.68 1.173 1.58a30 30 0 0 1-.451 2.05m3.902 3.385q.076.09.214.089h1.704a.38.38 0 0 0 .238-.089.36.36 0 0 0 .138-.232l.538-2.52h1.733c1.094 0 1.95-.53 2.576-1.002q.953-.707 1.266-2.186.075-.348.075-.67 0-1.117-.851-1.71-.84-.591-2.23-.591h-3.333a.38.38 0 0 0-.238.09.38.38 0 0 0-.138.232l-1.73 8.356a.3.3 0 0 0 .038.232m6.09-5.966c-.157.689-.757 1.319-1.462 1.319h-1.44l.496-2.369h1.503c.512 0 .94.102.94.665q0 .165-.037.385" clip-rule="evenodd" />
+          <path fill="#fff" fill-rule="evenodd" d="M3.966 15.8q.979.7 2.512.7 1.854 0 2.962-.838 1.108-.85 1.559-2.562.27-1.05.464-2.163.063-.398.064-.663 0-.874-.451-1.499a2.7 2.7 0 0 0-1.237-.95Q9.053 7.5 8.062 7.5q-3.644 0-4.52 3.437a40 40 0 0 0-.477 2.163q-.058.335-.065.674 0 1.314.966 2.026m4.65-2.775c-.247.957-.926 1.58-1.958 1.58-1.02 0-1.368-.69-1.184-1.58a27 27 0 0 1 .464-2.05c.265-1.034.89-1.58 1.956-1.58 1.017 0 1.348.68 1.173 1.58a30 30 0 0 1-.451 2.05m3.902 3.385q.076.09.214.089h1.704a.38.38 0 0 0 .238-.089.36.36 0 0 0 .138-.232l.538-2.52h1.733c1.094 0 1.95-.53 2.576-1.002q.953-.707 1.266-2.186.075-.348.075-.67 0-1.117-.851-1.71-.84-.591-2.23-.591h-3.333a.38.38 0 0 0-.238.09.38.38 0 0 0-.138.232l-1.73 8.356a.3.3 0 0 0 .038.232m6.09-5.966c-.157.689-.757 1.319-1.462 1.319h-1.44l.496-2.369h1.503c.512 0 .94.102.94.665q0 .165-.037.385" clip-rule="evenodd" />
         </g>
         <g id="tg-hero-icon-polygon">
-          <path fill="url(#tg-hero-poly-g)" d="m16.364 15.217 4.27-2.435a.73.73 0 0 0 .366-.627V7.284a.72.72 0 0 0-.366-.627l-4.27-2.435a.74.74 0 0 0-.732 0l-4.27 2.435a.72.72 0 0 0-.366.627v8.704l-2.994 1.707-2.994-1.707v-3.415l2.994-1.707 1.974 1.127V9.702l-1.608-.918a.75.75 0 0 0-.732 0l-4.27 2.435a.72.72 0 0 0-.366.627v4.87c0 .258.14.498.366.627l4.27 2.436a.75.75 0 0 0 .732 0l4.27-2.436a.72.72 0 0 0 .366-.626V8.012l.053-.03 2.94-1.677 2.994 1.707v3.415l-2.994 1.707-1.972-1.124v2.291l1.606.916a.75.75 0 0 0 .732 0z" />
+          <path fill="#fff" d="m16.364 15.217 4.27-2.435a.73.73 0 0 0 .366-.627V7.284a.72.72 0 0 0-.366-.627l-4.27-2.435a.74.74 0 0 0-.732 0l-4.27 2.435a.72.72 0 0 0-.366.627v8.704l-2.994 1.707-2.994-1.707v-3.415l2.994-1.707 1.974 1.127V9.702l-1.608-.918a.75.75 0 0 0-.732 0l-4.27 2.435a.72.72 0 0 0-.366.627v4.87c0 .258.14.498.366.627l4.27 2.436a.75.75 0 0 0 .732 0l4.27-2.436a.72.72 0 0 0 .366-.626V8.012l.053-.03 2.94-1.677 2.994 1.707v3.415l-2.994 1.707-1.972-1.124v2.291l1.606.916a.75.75 0 0 0 .732 0z" />
         </g>
         <g id="tg-hero-icon-bnb">
-          <path fill="#F0B90B" d="M7.09 5.755 12 3l4.91 2.755-1.8 1.02L12 5.035l-3.105 1.74zm9.82 3.48-1.8-1.02L12 9.955l-3.105-1.74-1.805 1.02v2.035l3.1 1.74v3.475l1.81 1.02 1.805-1.02V13.01l3.105-1.74zm0 5.515v-2.04l-1.8 1.02v2.035zm1.285.72-3.105 1.735v2.04l4.91-2.76v-5.51l-1.805 1.015zM16.39 7.495l1.8 1.02v2.035L20 9.535v-2.04l-1.805-1.02L16.39 7.5zm-6.2 10.45v2.035L12 21l1.805-1.02v-2.03L12 18.965l-1.805-1.02zm-3.1-3.2 1.8 1.02V13.73l-1.8-1.02v2.04zm3.1-7.25L12 8.515l1.805-1.02L12 6.475 10.195 7.5zm-4.385 1.02 1.805-1.02-1.8-1.02L4 7.5v2.04l1.805 1.015zm0 3.475L4 10.975v5.51l4.91 2.76V17.2l-3.1-1.735v-3.48z" />
+          <path fill="#fff" d="M7.09 5.755 12 3l4.91 2.755-1.8 1.02L12 5.035l-3.105 1.74zm9.82 3.48-1.8-1.02L12 9.955l-3.105-1.74-1.805 1.02v2.035l3.1 1.74v3.475l1.81 1.02 1.805-1.02V13.01l3.105-1.74zm0 5.515v-2.04l-1.8 1.02v2.035zm1.285.72-3.105 1.735v2.04l4.91-2.76v-5.51l-1.805 1.015zM16.39 7.495l1.8 1.02v2.035L20 9.535v-2.04l-1.805-1.02L16.39 7.5zm-6.2 10.45v2.035L12 21l1.805-1.02v-2.03L12 18.965l-1.805-1.02zm-3.1-3.2 1.8 1.02V13.73l-1.8-1.02v2.04zm3.1-7.25L12 8.515l1.805-1.02L12 6.475 10.195 7.5zm-4.385 1.02 1.805-1.02-1.8-1.02L4 7.5v2.04l1.805 1.015zm0 3.475L4 10.975v5.51l4.91 2.76V17.2l-3.1-1.735v-3.48z" />
         </g>
         <g id="tg-hero-icon-btc">
-          <path fill="#F7931A" d="M18.763 10.236c.279-1.895-1.155-2.905-3.131-3.591l.64-2.553-1.56-.389-.623 2.49-1.245-.297.631-2.508L11.915 3l-.641 2.562-.992-.234v-.01l-2.157-.54-.415 1.668s1.155.272 1.137.28c.631.163.74.578.722.903l-.723 2.923.163.054-.171-.036-1.02 4.087c-.072.19-.27.478-.712.36.018.028-1.128-.27-1.128-.27l-.776 1.778 2.03.505 1.11.289-.65 2.59 1.56.387.633-2.562 1.253.324-.64 2.554 1.56.388.641-2.59c2.662.505 4.665.307 5.505-2.102.676-1.94-.037-3.05-1.435-3.79 1.02-.225 1.786-.902 1.985-2.282zm-3.564 4.999c-.479 1.94-3.745.884-4.8.63l.857-3.436c1.055.27 4.448.784 3.943 2.796zm.478-5.026c-.433 1.76-3.158.866-4.033.65l.775-3.113c.885.217 3.718.632 3.258 2.463" />
+          <path fill="#fff" d="M18.763 10.236c.279-1.895-1.155-2.905-3.131-3.591l.64-2.553-1.56-.389-.623 2.49-1.245-.297.631-2.508L11.915 3l-.641 2.562-.992-.234v-.01l-2.157-.54-.415 1.668s1.155.272 1.137.28c.631.163.74.578.722.903l-.723 2.923.163.054-.171-.036-1.02 4.087c-.072.19-.27.478-.712.36.018.028-1.128-.27-1.128-.27l-.776 1.778 2.03.505 1.11.289-.65 2.59 1.56.387.633-2.562 1.253.324-.64 2.554 1.56.388.641-2.59c2.662.505 4.665.307 5.505-2.102.676-1.94-.037-3.05-1.435-3.79 1.02-.225 1.786-.902 1.985-2.282zm-3.564 4.999c-.479 1.94-3.745.884-4.8.63l.857-3.436c1.055.27 4.448.784 3.943 2.796zm.478-5.026c-.433 1.76-3.158.866-4.033.65l.775-3.113c.885.217 3.718.632 3.258 2.463" />
         </g>
         <g id="tg-hero-icon-cosmos">
-          <path fill="#BA3FD9" fill-rule="evenodd" d="M12 3.624 4.577 7.812v8.376L12 20.376l7.423-4.188V7.812zM19.975 7.5 12 3 4.024 7.5v9L12 21l7.975-4.5z" clip-rule="evenodd" />
-          <path fill="#BA3FD9" fill-rule="evenodd" d="M11.997 8.772c-.57 0-1.034-.454-1.034-1.012 0-.557.464-1.01 1.034-1.01s1.034.453 1.034 1.01c0 .558-.464 1.012-1.034 1.012m0-1.472c-.26 0-.47.207-.47.46 0 .254.21.46.47.46s.47-.206.47-.46a.466.466 0 0 0-.47-.46" clip-rule="evenodd" />
-          <path fill="#BA3FD9" d="M11.731 8.94a1.25 1.25 0 0 0 .553 0v1.89a1.3 1.3 0 0 0-.553 0zm-.621 2.241-1.676-.946a1.2 1.2 0 0 1-.277.468l1.676.945c.056-.176.151-.335.277-.467m-.277 1.169-1.676.946a1.2 1.2 0 0 1 .277.468l1.676-.946a1.2 1.2 0 0 1-.277-.467m.898.818v1.891a1.3 1.3 0 0 1 .553 0v-1.89a1.25 1.25 0 0 1-.553 0m1.173-.352 1.677.946a1.2 1.2 0 0 1 .276-.468l-1.676-.945a1.2 1.2 0 0 1-.277.467m.277-1.17 1.676-.945a1.2 1.2 0 0 1-.276-.468l-1.677.946c.126.132.222.291.277.467" />
-          <path fill="#BA3FD9" fill-rule="evenodd" d="M9.142 10.395a1.05 1.05 0 0 1-1.413.37 1 1 0 0 1-.38-1.381 1.05 1.05 0 0 1 1.414-.37 1 1 0 0 1 .379 1.38m-1.304-.736a.455.455 0 0 0 .172.629.477.477 0 0 0 .643-.169.455.455 0 0 0-.172-.628.477.477 0 0 0-.643.168m1.313 3.964a1 1 0 0 1-.379 1.38 1.05 1.05 0 0 1-1.413-.37 1 1 0 0 1 .38-1.38 1.05 1.05 0 0 1 1.412.37m-1.303.736c.13.22.418.294.643.168a.455.455 0 0 0 .172-.629.477.477 0 0 0-.643-.168.455.455 0 0 0-.172.629m4.169.869c.57 0 1.034.454 1.034 1.011 0 .558-.464 1.011-1.034 1.011s-1.034-.453-1.034-1.01c0-.558.464-1.012 1.034-1.012m0 1.472c.26 0 .47-.207.47-.46a.466.466 0 0 0-.47-.46c-.26 0-.47.206-.47.46 0 .253.21.46.47.46m2.855-3.094a1.05 1.05 0 0 1 1.413-.37 1 1 0 0 1 .379 1.381 1.05 1.05 0 0 1-1.413.37 1 1 0 0 1-.379-1.38m1.304.736a.455.455 0 0 0-.173-.628.477.477 0 0 0-.643.168.455.455 0 0 0 .173.628.477.477 0 0 0 .643-.168m-1.313-3.965a1 1 0 0 1 .38-1.38 1.05 1.05 0 0 1 1.412.37 1 1 0 0 1-.379 1.38 1.05 1.05 0 0 1-1.413-.37m1.304-.735a.477.477 0 0 0-.643-.168.455.455 0 0 0-.172.628c.13.22.418.295.643.168a.455.455 0 0 0 .172-.628m-4.17 1.889c-.26 0-.47.207-.47.46 0 .254.21.46.47.46s.47-.206.47-.46a.466.466 0 0 0-.47-.46m0 1.471c-.57 0-1.034-.453-1.034-1.01 0-.558.464-1.012 1.034-1.012s1.034.454 1.034 1.011c0 .558-.464 1.011-1.034 1.011" clip-rule="evenodd" />
+          <path fill="#fff" fill-rule="evenodd" d="M12 3.624 4.577 7.812v8.376L12 20.376l7.423-4.188V7.812zM19.975 7.5 12 3 4.024 7.5v9L12 21l7.975-4.5z" clip-rule="evenodd" />
+          <path fill="#fff" fill-rule="evenodd" d="M11.997 8.772c-.57 0-1.034-.454-1.034-1.012 0-.557.464-1.01 1.034-1.01s1.034.453 1.034 1.01c0 .558-.464 1.012-1.034 1.012m0-1.472c-.26 0-.47.207-.47.46 0 .254.21.46.47.46s.47-.206.47-.46a.466.466 0 0 0-.47-.46" clip-rule="evenodd" />
+          <path fill="#fff" d="M11.731 8.94a1.25 1.25 0 0 0 .553 0v1.89a1.3 1.3 0 0 0-.553 0zm-.621 2.241-1.676-.946a1.2 1.2 0 0 1-.277.468l1.676.945c.056-.176.151-.335.277-.467m-.277 1.169-1.676.946a1.2 1.2 0 0 1 .277.468l1.676-.946a1.2 1.2 0 0 1-.277-.467m.898.818v1.891a1.3 1.3 0 0 1 .553 0v-1.89a1.25 1.25 0 0 1-.553 0m1.173-.352 1.677.946a1.2 1.2 0 0 1 .276-.468l-1.676-.945a1.2 1.2 0 0 1-.277.467m.277-1.17 1.676-.945a1.2 1.2 0 0 1-.276-.468l-1.677.946c.126.132.222.291.277.467" />
+          <path fill="#fff" fill-rule="evenodd" d="M9.142 10.395a1.05 1.05 0 0 1-1.413.37 1 1 0 0 1-.38-1.381 1.05 1.05 0 0 1 1.414-.37 1 1 0 0 1 .379 1.38m-1.304-.736a.455.455 0 0 0 .172.629.477.477 0 0 0 .643-.169.455.455 0 0 0-.172-.628.477.477 0 0 0-.643.168m1.313 3.964a1 1 0 0 1-.379 1.38 1.05 1.05 0 0 1-1.413-.37 1 1 0 0 1 .38-1.38 1.05 1.05 0 0 1 1.412.37m-1.303.736c.13.22.418.294.643.168a.455.455 0 0 0 .172-.629.477.477 0 0 0-.643-.168.455.455 0 0 0-.172.629m4.169.869c.57 0 1.034.454 1.034 1.011 0 .558-.464 1.011-1.034 1.011s-1.034-.453-1.034-1.01c0-.558.464-1.012 1.034-1.012m0 1.472c.26 0 .47-.207.47-.46a.466.466 0 0 0-.47-.46c-.26 0-.47.206-.47.46 0 .253.21.46.47.46m2.855-3.094a1.05 1.05 0 0 1 1.413-.37 1 1 0 0 1 .379 1.381 1.05 1.05 0 0 1-1.413.37 1 1 0 0 1-.379-1.38m1.304.736a.455.455 0 0 0-.173-.628.477.477 0 0 0-.643.168.455.455 0 0 0 .173.628.477.477 0 0 0 .643-.168m-1.313-3.965a1 1 0 0 1 .38-1.38 1.05 1.05 0 0 1 1.412.37 1 1 0 0 1-.379 1.38 1.05 1.05 0 0 1-1.413-.37m1.304-.735a.477.477 0 0 0-.643-.168.455.455 0 0 0-.172.628c.13.22.418.295.643.168a.455.455 0 0 0 .172-.628m-4.17 1.889c-.26 0-.47.207-.47.46 0 .254.21.46.47.46s.47-.206.47-.46a.466.466 0 0 0-.47-.46m0 1.471c-.57 0-1.034-.453-1.034-1.01 0-.558.464-1.012 1.034-1.012s1.034.454 1.034 1.011c0 .558-.464 1.011-1.034 1.011" clip-rule="evenodd" />
         </g>
         <g id="tg-hero-icon-sui">
-          <path fill="#4BA2FF" d="M16.128 10.508a5.44 5.44 0 0 1 1.15 3.356 5.47 5.47 0 0 1-1.182 3.4l-.063.079-.016-.107a5 5 0 0 0-.053-.26c-.37-1.656-1.566-3.08-3.546-4.233-1.334-.774-2.102-1.705-2.304-2.765a4.1 4.1 0 0 1 .16-1.969c.15-.494.385-.961.693-1.376l.773-.963a.332.332 0 0 1 .518 0zm1.218-.964L12.19 3.092a.244.244 0 0 0-.38 0L6.653 9.549l-.016.016a7.1 7.1 0 0 0-1.52 4.405C5.118 17.85 8.199 21 12 21s6.883-3.15 6.883-7.03a7.1 7.1 0 0 0-1.52-4.405zm-9.46.943.46-.577.017.105.037.255c.301 1.604 1.366 2.938 3.15 3.97 1.551.905 2.45 1.943 2.71 3.081.1.443.128.898.079 1.35v.027l-.021.01a5.2 5.2 0 0 1-2.319.544c-2.911 0-5.278-2.412-5.278-5.388a5.44 5.44 0 0 1 1.165-3.377" />
+          <path fill="#fff" d="M16.128 10.508a5.44 5.44 0 0 1 1.15 3.356 5.47 5.47 0 0 1-1.182 3.4l-.063.079-.016-.107a5 5 0 0 0-.053-.26c-.37-1.656-1.566-3.08-3.546-4.233-1.334-.774-2.102-1.705-2.304-2.765a4.1 4.1 0 0 1 .16-1.969c.15-.494.385-.961.693-1.376l.773-.963a.332.332 0 0 1 .518 0zm1.218-.964L12.19 3.092a.244.244 0 0 0-.38 0L6.653 9.549l-.016.016a7.1 7.1 0 0 0-1.52 4.405C5.118 17.85 8.199 21 12 21s6.883-3.15 6.883-7.03a7.1 7.1 0 0 0-1.52-4.405zm-9.46.943.46-.577.017.105.037.255c.301 1.604 1.366 2.938 3.15 3.97 1.551.905 2.45 1.943 2.71 3.081.1.443.128.898.079 1.35v.027l-.021.01a5.2 5.2 0 0 1-2.319.544c-2.911 0-5.278-2.412-5.278-5.388a5.44 5.44 0 0 1 1.165-3.377" />
         </g>
         <g id="tg-hero-icon-aptos">
           <circle cx="12" cy="12" r="10.2" fill="#18181B" />
@@ -736,170 +646,214 @@ function buildHeroSvgMarkup() {
           </g>
         </g>
         <g id="tg-hero-icon-ton">
-          <path fill="#0098EA" d="M18.078 3H5.922C3.687 3 2.27 5.41 3.394 7.36l7.503 13.003c.49.85 1.716.85 2.206 0L20.607 7.36C21.729 5.414 20.313 3 18.079 3zM10.89 16.464l-1.634-3.162L5.314 6.25a.689.689 0 0 1 .606-1.03h4.969v11.244zm7.791-10.215-3.94 7.054-1.635 3.16V5.22h4.97c.544 0 .865.578.605 1.03" />
+          <path fill="#fff" d="M18.078 3H5.922C3.687 3 2.27 5.41 3.394 7.36l7.503 13.003c.49.85 1.716.85 2.206 0L20.607 7.36C21.729 5.414 20.313 3 18.079 3zM10.89 16.464l-1.634-3.162L5.314 6.25a.689.689 0 0 1 .606-1.03h4.969v11.244zm7.791-10.215-3.94 7.054-1.635 3.16V5.22h4.97c.544 0 .865.578.605 1.03" />
         </g>
         <g id="tg-hero-icon-tron">
           <path fill="#D92D20" fill-rule="evenodd" d="M4.42 3.186a.57.57 0 0 1 .552-.17L16.876 5.93a.5.5 0 0 1 .197.092l2.422 1.767a.565.565 0 0 1 .133.773l-8.332 12.191a.563.563 0 0 1-.998-.13L4.306 3.753a.57.57 0 0 1 .114-.566M6.383 6.23l4.16 11.712.684-6.069zm5.958 5.838-.695 6.175 5.884-8.61zm5.72-3.93-3.793 1.78 2.542-2.691zm-2.396-1.343L6.41 4.531l5.426 6.318z" clip-rule="evenodd" />
         </g>
-        <g id="tg-hero-icon-solana">
-          <path fill="url(#tg-hero-sol-b1)" d="M18.413 7.902a.62.62 0 0 1-.411.163H3.58c-.512 0-.77-.585-.416-.928l2.369-2.284a.6.6 0 0 1 .41-.169H20.42c.517 0 .77.59.41.935z" />
-          <path fill="url(#tg-hero-sol-b2)" d="M18.413 10.473a.62.62 0 0 0-.411-.158H3.58c-.512 0-.77.58-.416.923l2.369 2.29c.111.103.257.16.41.163H20.42c.517 0 .77-.586.41-.928z" />
-          <path fill="url(#tg-hero-sol-b3)" d="M18.413 19.158a.62.62 0 0 1-.411.158H3.58c-.512 0-.77-.58-.416-.923l2.369-2.29a.6.6 0 0 1 .41-.163H20.42c.517 0 .77.586.41.928z" />
-        </g>
       </defs>
-
-      <rect width="680" height="468" fill="url(#tg-hero-bg)" />
-      <rect width="680" height="468" fill="url(#tg-hero-dots)" mask="url(#tg-hero-grid-mask)" />
-
       <g class="tg-hero-content">
-        <ellipse class="tg-hero-orbit" cx="${CX}" cy="${CY}" rx="${RX}" ry="${RY}" fill="none" stroke="#2B2B3D" stroke-width="1" stroke-dasharray="3 6" />
-        <circle cx="${CX}" cy="${CY}" r="150" fill="url(#tg-hero-sol-bloom)" class="tg-hero-sol-bloom" />
-
-        <g>${conduits.join('')}</g>
-        <g>${pulses.join('')}</g>
-        <g>
-          ${ripples.join('')}
-          <circle class="tg-hero-big-ripple" cx="${CX}" cy="${CY}" r="${HERO_CORE_R}" fill="none" stroke="url(#tg-hero-sol-spectrum)" stroke-width="2.2" opacity="0" />
-          <circle class="tg-hero-big-ripple" cx="${CX}" cy="${CY}" r="${HERO_CORE_R}" fill="none" stroke="url(#tg-hero-sol-spectrum)" stroke-width="1.4" opacity="0" />
+        <ellipse cx="320" cy="275" rx="306" ry="238" fill="url(#tg-hero-sol-bloom)"/>
+        <g class="tg-hero-orbit" fill="none" stroke="#c1ccf8" stroke-width="1">
+          <ellipse cx="320" cy="265" rx="302" ry="235" stroke-dasharray="2 6"/>
+          <ellipse cx="320" cy="265" rx="${HERO_RX}" ry="${HERO_RY}"/>
+          <ellipse cx="320" cy="265" rx="213" ry="166" stroke="#fff" stroke-opacity=".86"/>
+          <ellipse cx="320" cy="265" rx="147" ry="114" stroke="#fff"/>
         </g>
-
-        <g id="tg-hero-solana-home">
-          <circle class="tg-hero-ring" cx="${CX}" cy="${CY}" r="56" fill="none" stroke="url(#tg-hero-sol-spectrum)" stroke-width="1.35" stroke-dasharray="12 8 3 8" stroke-opacity="0.8" />
-          <circle cx="${CX}" cy="${CY}" r="46" fill="#0B0B12" stroke="#30303F" stroke-width="1" />
-          <circle cx="${CX}" cy="${CY}" r="${HERO_CORE_R}" fill="url(#tg-hero-core-fill)" stroke="url(#tg-hero-sol-spectrum)" stroke-width="1.8" />
-          <g transform="translate(319, 211) scale(1.75)"><use href="#tg-hero-icon-solana" /></g>
+        <g class="tg-routes">
+          ${conduits.join('')}
+          ${pulses.join('')}
         </g>
-
-        <g>${sats.join('')}</g>
-        <g>${nodes.join('')}</g>
-
-        <g id="tg-hero-status-pill" transform="translate(340, 300)">
-          <rect id="tg-hero-status-bg" x="-72" y="-13" width="144" height="26" rx="13" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
-          <circle id="tg-hero-status-dot" cx="-56" cy="0" r="3.5" fill="#14F195" class="tg-hero-live-dot" />
-          <text id="tg-hero-status-text" x="7" y="4.5" text-anchor="middle" font-family="DM Sans, -apple-system, BlinkMacSystemFont, sans-serif" font-size="13.5" font-weight="600" fill="#F4F4F8" letter-spacing="-0.01em">Solana Home</text>
+        <g class="tg-echoes" fill="none" stroke="url(#tg-spectrum)" stroke-width="2">
+          <ellipse cx="320" cy="282" rx="104" ry="78" opacity="0"/>
+          <ellipse cx="320" cy="282" rx="104" ry="78" opacity="0"/>
         </g>
-
-        <g id="tg-hero-more-evms" transform="translate(62, 232)" tabindex="0" role="button" aria-label="20 EVM chains to Solana" class="tg-hero-more-evms">
-          <rect x="-44" y="-13" width="88" height="26" rx="13" fill="#0E0E17" stroke="#34344A" stroke-width="1" />
-          <text x="0" y="4.5" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, SFMono-Regular, monospace" font-size="13" font-weight="600" fill="#E2E8F0">+14 EVMs</text>
+        <g transform="translate(320 259)" pointer-events="none">
+          <ellipse class="tg-shadow" cy="69" rx="127" ry="54" fill="url(#tg-shadow)"/>
+          <g id="tg-hero-solana-home">
+            <image class="tg-sol" href="/art/sol-tile.webp" x="-120" y="-120" width="240" height="240"/>
+            <image class="tg-usdc" href="/art/usdc-tile.webp" x="-120" y="-120" width="240" height="240" clip-path="url(#tg-reveal)"/>
+            <g clip-path="url(#tg-surface)">
+              <rect class="tg-gleam" x="-172" y="-150" width="48" height="300" transform="rotate(22)" fill="url(#tg-flare)"/>
+            </g>
+          </g>
         </g>
+        <g class="tg-sources">${nodes.join('')}</g>
       </g>
     </svg>
   `;
 }
 
 /**
- * Builds the GSAP choreography on an already-rendered hero SVG.
- * Intro (plays once): Solana core lands, chains pop in, conduits draw home.
- * Loop (repeats): three waves of tokens fly home, then every route flashes.
+ * Draw the film's strands behind the hero on the existing animation clock.
+ * Stopping the orbit also stops the background. A static frame survives
+ * reduced motion, unavailable GSAP and tabs that start in the background.
  */
-function buildHeroMotion(gsap, svg) {
-  const origin = `${HERO_CX} ${HERO_CY}`;
-  const q = (sel) => Array.from(svg.querySelectorAll(sel));
-  const one = (sel) => svg.querySelector(sel);
-  const ordered = (sel) =>
-    HERO_LAUNCH_ORDER.map((id) => svg.querySelector(`${sel}[data-hero-chain="${id}"]`)).filter(Boolean);
+function createHeroLight(canvas) {
+  const ctx = canvas?.getContext('2d');
+  if (!ctx) return null;
+  let lastFrame = -1;
+  let turns = 0;
+  let spectrum;
+  const tau = Math.PI * 2;
 
-  const core = one('#tg-hero-solana-home');
-  const bloom = one('.tg-hero-sol-bloom');
-  const orbit = one('.tg-hero-orbit');
-  const pills = [one('#tg-hero-status-pill'), one('#tg-hero-more-evms')].filter(Boolean);
-  const nodes = ordered('.tg-hero-node');
-  const bodies = nodes.map((n) => n.querySelector('.tg-hero-node-body'));
-  const labels = nodes.map((n) => n.querySelector('.tg-hero-node-label'));
-  const rings = nodes.map((n) => n.querySelector('.tg-hero-node-ring'));
-  const flows = ordered('.tg-hero-conduit-flow');
-  const bases = ordered('.tg-hero-conduit-base');
-  const pulses = ordered('.tg-hero-pulse');
-  const ripples = ordered('.tg-hero-ripple');
-  const bigRipples = q('.tg-hero-big-ripple');
-  const flashes = pulses.map((p) => p.querySelector('.tg-hero-flash'));
-  const sats = q('.tg-hero-sat');
+  function cubic(t, a, b, c, d) {
+    const s = 1 - t;
+    return s*s*s*a + 3*s*t*(s*b + t*c) + t*t*t*d;
+  }
 
-  // ---- Intro -------------------------------------------------------------
-  gsap.set(core, { svgOrigin: origin, scale: 0, opacity: 0 });
-  gsap.set(bloom, { svgOrigin: origin, scale: 0.4, opacity: 0 });
-  gsap.set(bodies, { svgOrigin: '0 0', scale: 0 });
-  gsap.set([...labels, ...bases, ...pills], { opacity: 0 });
-  gsap.set(sats, { transformOrigin: '50% 50%', scale: 0 });
-  gsap.set(flows, { drawSVG: '0% 0%' });
-  gsap.set(orbit, { opacity: 0 });
+  function draw(progress) {
+    turns = progress;
+    const frame = Math.floor(progress * HERO_CYCLE * 24);
+    if (!spectrum || frame === lastFrame) return;
+    lastFrame = frame;
+    const phase = progress * tau;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
 
-  const intro = gsap.timeline({ paused: true, defaults: { ease: 'power2.out' } });
-  intro
-    .to(core, { scale: 1, opacity: 1, duration: 0.8, ease: 'back.out(1.9)' }, 0.15)
-    .to(bloom, { scale: 1, opacity: 0.85, duration: 1.1 }, 0.2)
-    .to(orbit, { opacity: 1, duration: 0.9 }, 0.3)
-    .to(bodies, { scale: 1, duration: 0.5, ease: 'back.out(2.2)', stagger: 0.07 }, 0.7)
-    .to(labels, { opacity: 1, duration: 0.3, stagger: 0.07 }, 0.86)
-    .to(sats, { scale: 1, duration: 0.3, ease: 'back.out(3)', stagger: 0.025 }, 1.3)
-    .to(flows, { drawSVG: '0% 100%', duration: 0.7, ease: 'power2.inOut', stagger: 0.05 }, 1.6)
-    .to(bases, { opacity: 1, duration: 0.45, stagger: 0.05 }, 1.9)
-    .to(pills, { opacity: 1, duration: 0.4 }, 2.4)
-    // hand opacity back to CSS so hover route-isolation can dim these again
-    .set([...labels, ...bases, ...pills, bloom, orbit], { clearProps: 'opacity' }, 3.0);
+    // Both halves meet with the same tangent. The bright points follow the
+    // same cubic as each strand instead of moving in straight lines.
+    ctx.strokeStyle = spectrum;
+    for (const bank of [0, 1]) {
+      for (let i = 0; i < 48; i++) {
+        const f = i / 47;
+        const offset = phase + f * 1.8 + bank * Math.PI;
+        const lift = Math.sin(offset) * .08;
+        const start = .74 + f * .31 - bank * .17 + lift;
+        const crest = .55 + f * .6 - lift;
+        const join = .86 + Math.sin(f * 2.7 + phase) * .084 - .08 * bank;
+        const slope = -.19 + Math.cos(offset) * .19 + (bank - f) * .08;
+        const finish = .055 + f * .55 + bank * .21 - lift;
+        const bend = finish + .52 - bank * .66;
+        ctx.beginPath();
+        ctx.moveTo(-.02 * w, start * h);
+        ctx.bezierCurveTo(.17 * w, crest * h, .22 * w, (join - slope) * h, .42 * w, join * h);
+        ctx.bezierCurveTo(.62 * w, (join + slope) * h, .84 * w, bend * h, 1.02 * w, finish * h);
+        ctx.globalAlpha = .045 + .07 * f + (i % 15 === 0 ? .14 : 0);
+        ctx.lineWidth = Math.max(.95, h / 660);
+        ctx.stroke();
+        if (i % 4 !== 0) continue;
+        const pos = ((progress + f * 1.62 + bank * .14) % 1) * 2;
+        const u = pos % 1;
+        const x = pos < 1 ? cubic(u, -.02, .17, .22, .42) : cubic(u, .42, .62, .84, 1.02);
+        const y = pos < 1 ? cubic(u, start, crest, join - slope, join) : cubic(u, join, join + slope, bend, finish);
+        ctx.fillStyle = spectrum;
+        ctx.globalAlpha = .85;
+        ctx.beginPath();
+        ctx.arc(x * w, y * h, h * .0023, 0, tau);
+        ctx.fill();
+      }
+    }
 
-  // ---- Loop --------------------------------------------------------------
-  const TRAVEL = 1.15;
-  const STAGGER = 0.11;
-  const WAVE_GAP = 1.6;
-  const WAVES = 3;
-  const loop = gsap.timeline({ paused: true, repeat: -1, repeatDelay: 0.5 });
+    // Seeded pinpoints stay in place through resizes and at the loop seam.
+    for (let i = 1; i < 144; i++) {
+      const x = ((i * .754877666) % 1) * w;
+      const y = ((i * i * .56984029) % 1) * h;
+      const intensity = .5 + Math.sin(phase + i * 4.73) * .5;
+      ctx.globalAlpha = .13 + intensity * (i % 7 === 0 ? .66 : .32);
+      ctx.fillStyle = i % 3 ? '#b9baff' : '#7fe8ff';
+      ctx.beginPath();
+      ctx.arc(x, y, (.00065 + (i % 5) * .00034) * h, 0, tau);
+      ctx.fill();
+    }
+  }
 
-  pulses.forEach((pulse, i) => {
-    const flow = flows[i];
+  function resize() {
+    const { width, height } = canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, 2048 / width);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    spectrum = ctx.createLinearGradient(0, 0, canvas.width, 0);
+    spectrum.addColorStop(0, '#aa71ff');
+    spectrum.addColorStop(.35, '#5437fa');
+    spectrum.addColorStop(.65, '#486dff');
+    spectrum.addColorStop(1, '#34ffd1');
+    lastFrame = -1;
+    draw(turns);
+  }
+
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+  if (observer) observer.observe(canvas);
+  else window.addEventListener('resize', resize);
+  resize();
+  return {
+    draw,
+    destroy() {
+      observer?.disconnect();
+      window.removeEventListener('resize', resize);
+    },
+  };
+}
+
+/** Keep the marks upright while rotating their paths in elliptical space. */
+function buildHeroMotion(gsap, svg, light) {
+  const timeline = gsap.timeline({ id: 'turgalium-orbit', paused: true, repeat: -1 });
+  const routes = svg.querySelector('.tg-routes');
+  const aspect = HERO_RY / HERO_RX;
+  const nodes = Array.from(svg.querySelectorAll('.tg-hero-node'), (node) => {
+    const { e, f } = node.transform.baseVal.getItem(0).matrix;
+    return { node, x: e - HERO_CX, y: (f - HERO_CY) / aspect };
+  });
+  const orbit = { turns: 0 };
+  timeline.to(orbit, {
+    turns: 1, duration: HERO_CYCLE, ease: 'none',
+    onUpdate() {
+      light?.draw(orbit.turns);
+      const phase = orbit.turns * Math.PI * 2;
+      const degrees = 10 * (1 - Math.cos(phase)) + 5 * Math.sin(phase);
+      const cos = Math.cos(degrees * Math.PI / 180);
+      const sin = Math.sin(degrees * Math.PI / 180);
+      const transform = 'translate(' + HERO_CX + ' ' + HERO_CY + ') scale(1 ' + aspect +
+        ') rotate(' + degrees + ') scale(1 ' + (1 / aspect) + ') translate(' + -HERO_CX + ' ' + -HERO_CY + ')';
+      routes.setAttribute('transform', transform);
+      for (const { node, x, y } of nodes) {
+        const cx = HERO_CX + cos * x - sin * y;
+        const cy = HERO_CY + (sin * x + cos * y) * aspect;
+        node.setAttribute('transform', 'translate(' + cx + ' ' + cy + ')');
+      }
+    },
+  });
+
+  // Stagger the streams in groups, then let them arrive together at each handoff.
+  const sources = svg.querySelectorAll('.tg-hero-beacon');
+  svg.querySelectorAll('.tg-hero-pulse').forEach((pulse, i) => {
+    const trail = pulse.querySelector('.tg-hero-trail');
     const token = pulse.querySelector('.tg-hero-token');
-    const trails = [pulse.querySelector('.tg-hero-trail-glow'), pulse.querySelector('.tg-hero-trail')];
-    const length = flow.getTotalLength();
-    gsap.set(trails, { strokeDasharray: `${HERO_TRAIL} ${length + HERO_TRAIL}`, strokeDashoffset: HERO_TRAIL });
-
-    for (let wave = 0; wave < WAVES; wave += 1) {
-      const start = wave * WAVE_GAP + i * STAGGER;
-      const arrive = start + TRAVEL;
-      loop
-        .fromTo(rings[i], { scale: 1 }, { scale: 1.22, svgOrigin: '0 0', duration: 0.17, yoyo: true, repeat: 1, ease: 'sine.inOut' }, start)
-        .set([token, ...trails], { opacity: 1 }, start + 0.1)
-        .fromTo(
-          token,
-          { motionPath: { path: flow, align: flow, alignOrigin: [0.5, 0.5], start: 0, end: 0 } },
-          { motionPath: { path: flow, align: flow, alignOrigin: [0.5, 0.5], start: 0, end: 1 }, duration: TRAVEL, ease: 'power2.in', immediateRender: false },
-          start + 0.1
-        )
-        .fromTo(trails, { strokeDashoffset: HERO_TRAIL }, { strokeDashoffset: HERO_TRAIL - length, duration: TRAVEL, ease: 'power2.in', immediateRender: false }, start + 0.1)
-        .to([token, ...trails], { opacity: 0, duration: 0.12 }, arrive + 0.04)
-        .fromTo(
-          ripples[i],
-          { attr: { r: HERO_CORE_R + 9 }, opacity: 0.85 },
-          { attr: { r: HERO_CORE_R + 46 }, opacity: 0, duration: 0.7, ease: 'power1.out', immediateRender: false },
-          arrive + 0.1
-        );
+    const path = trail.getAttribute('d');
+    const length = trail.getTotalLength();
+    const radius = HERO_CHAINS[i].size;
+    trail.setAttribute('stroke-dasharray', '52 ' + (length + 56));
+    for (const start of [0.05 + (i % 6) * 0.55, 4.33 + (i % 3) * .09, 6.38 + (i % 4) * .48, 9.44 + (i % 3) * .09]) {
+      timeline.fromTo(sources[i], { attr: { r: radius }, opacity: .55 }, {
+        attr: { r: radius + 17 }, opacity: 0, duration: .86, ease: 'power2.out', immediateRender: false,
+      }, start);
+      timeline.to(pulse, { opacity: 1, duration: .14 }, start);
+      timeline.fromTo(trail, { strokeDashoffset: 52 }, {
+        strokeDashoffset: -length, duration: 1.56, ease: 'power1.in', immediateRender: false,
+      }, start);
+      timeline.to(token, { motionPath: { path }, duration: 1.46, ease: 'power1.in' }, start);
+      timeline.to(pulse, { opacity: 0, duration: .18 }, start + 1.17);
     }
   });
 
-  const finale = (WAVES - 1) * WAVE_GAP + (pulses.length - 1) * STAGGER + TRAVEL + 0.35;
-  loop
-    .to(flashes, { opacity: 0.9, duration: 0.25, stagger: 0.015 }, finale)
-    .to(flashes, { opacity: 0, duration: 0.9 }, finale + 0.45)
-    .to(core, { scale: 1.12, duration: 0.22, ease: 'power2.out' }, finale + 0.05)
-    .to(core, { scale: 1, duration: 0.9, ease: 'elastic.out(1, 0.4)' }, finale + 0.27)
-    .to(bloom, { scale: 1.3, duration: 0.5, ease: 'power2.out' }, finale)
-    .to(bloom, { scale: 1, duration: 1.2, ease: 'sine.inOut' }, finale + 0.5)
-    .fromTo(
-      bigRipples[0],
-      { attr: { r: HERO_CORE_R }, opacity: 0.9 },
-      { attr: { r: 300 }, opacity: 0, duration: 1.5, ease: 'power2.out', immediateRender: false },
-      finale + 0.08
-    )
-    .fromTo(
-      bigRipples[1],
-      { attr: { r: HERO_CORE_R }, opacity: 0.65 },
-      { attr: { r: 225 }, opacity: 0, duration: 1.5, ease: 'power2.out', immediateRender: false },
-      finale + 0.3
-    );
-
-  const spin = gsap.to(one('.tg-hero-ring'), { rotation: 360, svgOrigin: origin, duration: 48, ease: 'none', repeat: -1, paused: true });
-
-  return { intro, loop, spin };
+  const stack = svg.querySelector('#tg-hero-solana-home');
+  const reveal = svg.querySelector('#tg-reveal rect');
+  const gleam = svg.querySelector('.tg-gleam');
+  timeline.to(stack, { y: -9, duration: 1.5, ease: 'sine.inOut', repeat: 7, yoyo: true }, 0);
+  timeline.to(svg.querySelector('.tg-shadow'), { opacity: .69, duration: 1.5, ease: 'sine.inOut', repeat: 7, yoyo: true }, 0);
+  for (const [start, edge] of [[5.5, 144], [10.6, -144]]) {
+    svg.querySelectorAll('.tg-echoes ellipse').forEach((wave, i) => {
+      timeline.fromTo(wave, { attr: { rx: 104, ry: 78 }, opacity: .84 }, {
+        attr: { rx: 244, ry: 183 }, opacity: 0, duration: 1.21, ease: 'power2.out', immediateRender: false,
+      }, start + i * .16);
+    });
+    timeline.to(reveal, { attr: { x: edge - 280 }, duration: .94, ease: 'sine.inOut' }, start);
+    timeline.to(gleam, { attr: { x: edge - 28 }, duration: .94, ease: 'sine.inOut' }, start);
+  }
+  return timeline;
 }
 
 /**
@@ -919,120 +873,85 @@ export function mountTurgaliumHeroSvg(container) {
     return { setActive() {}, setPaused() {}, isRunning() { return false; }, destroy() {} };
   }
 
-  const statusText = svg.querySelector('#tg-hero-status-text');
-  const statusDot = svg.querySelector('#tg-hero-status-dot');
-  const statusBg = svg.querySelector('#tg-hero-status-bg');
-  const stageCard = container.closest('.hero-visual-col');
-  const footerChips = Array.from(stageCard?.querySelectorAll('.hero-chain-chip') || []);
+  const light = createHeroLight(document.getElementById('heroLight'));
+  const film = document.getElementById('introDialog');
+  const wallet = document.getElementById('walletModalBackdrop');
+  const routeLabel = document.createElement('span');
+  routeLabel.className = 'hero-route-label';
+  routeLabel.setAttribute('aria-hidden', 'true');
+  container.append(routeLabel);
   const listeners = [];
 
   let paused = false;
   let destroyed = false;
   let inView = true;
   let boosted = false;
-  let engine = null; // gsap instance once loaded
-  let motion = null; // { intro, loop, spin }
-  let introDone = false;
-
-  const isShellHidden = () => {
-    const shell = document.getElementById('siteShell');
-    if (shell && (shell.classList.contains('hidden') || shell.hidden)) return true;
-    return Boolean(container.closest('.hidden'));
-  };
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.tabIndex = 0;
+  toggle.hidden = true;
+  toggle.className = 'hero-motion-toggle';
+  container.append(toggle);
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let manualPause = false;
+  let inspecting = false;
+  let engine = null;
+  let motion = null;
 
   const shouldRun = () =>
-    !destroyed && !paused && inView && !document.hidden && !isShellHidden() && !prefersReducedMotion();
+    !destroyed && !paused && !film?.open && !manualPause && !inspecting && inView && !document.hidden &&
+    (!wallet || wallet.classList.contains('hidden')) &&
+    !container.closest('.hidden, [hidden]') && !reduced.matches;
 
   const syncAnimationState = () => {
     const running = shouldRun();
     svg.classList.toggle('is-paused', !running);
-    if (!engine || !motion) return;
+    toggle.hidden = !motion || reduced.matches;
+    if (!motion) return;
     if (running) {
       engine.ticker.wake();
-      motion.spin.play();
-      if (introDone) motion.loop.play();
-      else motion.intro.play();
+      motion.play();
     } else {
-      motion.intro.pause();
-      motion.loop.pause();
-      motion.spin.pause();
-      // Nothing else on the page uses GSAP: put its rAF ticker to sleep entirely.
+      motion.pause();
+      if (reduced.matches) motion.time(0);
+      // This is the only GSAP scene on the page.
       engine.ticker.sleep();
     }
   };
 
   const startMotion = async () => {
-    if (prefersReducedMotion()) return; // static composition only
-    svg.classList.add('is-preparing');
-    const revealTimer = setTimeout(() => svg.classList.remove('is-preparing'), 4000);
+    if (reduced.matches || motion) return syncAnimationState();
     try {
       const mod = await import('./vendor/gsap.js?v=1');
-      if (destroyed || !mod?.gsap) return;
+      if (destroyed || motion || !mod?.gsap) return;
       engine = mod.gsap;
-      motion = buildHeroMotion(engine, svg);
-      motion.intro.eventCallback('onComplete', () => {
-        introDone = true;
-        if (shouldRun()) motion.loop.play(0);
-      });
-      motion.loop.timeScale(boosted ? 1.35 : 1);
+      motion = buildHeroMotion(engine, svg, light);
+      motion.timeScale(boosted ? 1.35 : 1);
       svg.setAttribute('data-hero-engine', 'gsap');
     } catch {
-      // GSAP unavailable: keep the complete static graphic.
       svg.setAttribute('data-hero-engine', 'static');
     } finally {
-      clearTimeout(revealTimer);
-      svg.classList.remove('is-preparing');
       syncAnimationState();
     }
   };
 
-  const updatePill = (text, dotColor) => {
-    if (!statusText || !statusDot || !statusBg) return;
-    statusText.textContent = text;
-    statusDot.setAttribute('fill', dotColor);
-    const w = Math.max(144, Math.round(text.length * 8.0 + 48));
-    statusBg.setAttribute('width', String(w));
-    statusBg.setAttribute('x', String(Math.round(-w / 2)));
-    statusDot.setAttribute('cx', String(Math.round(-w / 2 + 16)));
-  };
+  function updateControl() {
+    const label = manualPause ? 'Play animation' : 'Pause animation';
+    const icon = manualPause ? 'M7 4L20 12L7 20Z' : 'M6 4H10V20H6ZM14 4H18V20H14Z';
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+    toggle.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="' + icon + '"/></svg>';
+  }
 
-  const setFocus = ({ chainId = null, group = null }) => {
-    svg.classList.add('has-focus');
-    const isMatch = (elNode) => {
-      if (chainId) return elNode.getAttribute('data-hero-chain') === chainId;
-      if (group) return elNode.getAttribute('data-hero-group') === group;
-      return false;
-    };
-
+  function showRoute(chain) {
+    inspecting = Boolean(chain);
+    syncAnimationState();
+    svg.classList.toggle('has-focus', Boolean(chain));
     svg.querySelectorAll('[data-hero-chain]').forEach((node) => {
-      node.classList.toggle('is-active', isMatch(node));
+      node.classList.toggle('is-active', node.dataset.heroChain === chain?.id);
     });
-
-    footerChips.forEach((chip) => {
-      const chipChain = chip.getAttribute('data-hero-chain');
-      const chipGroup = chip.getAttribute('data-hero-group');
-      const matchedChain = chainId ? HERO_CHAINS.find((c) => c.id === chainId) : null;
-      const active =
-        (chainId && chipChain === chainId) ||
-        (group && chipGroup === group) ||
-        (matchedChain?.group === 'evm' && chipGroup === 'evm');
-      chip.classList.toggle('is-active', Boolean(active));
-    });
-
-    if (group === 'evm') {
-      updatePill('20 EVMs → Solana', '#3B82F6');
-    } else if (chainId) {
-      const chain = HERO_CHAINS.find((c) => c.id === chainId);
-      if (chain) updatePill(chain.route, chain.color);
-    }
-  };
-
-  const clearFocus = () => {
-    svg.classList.remove('has-focus');
-    svg.querySelectorAll('.is-active').forEach((n) => n.classList.remove('is-active'));
-    footerChips.forEach((c) => c.classList.remove('is-active'));
-    updatePill('Solana Home', '#14F195');
-  };
+    routeLabel.textContent = chain ? `${chain.name} → Solana` : '';
+  }
 
   const bind = (target, event, handler) => {
     if (!target) return;
@@ -1040,29 +959,39 @@ export function mountTurgaliumHeroSvg(container) {
     listeners.push([target, event, handler]);
   };
 
-  svg.querySelectorAll('.tg-hero-node').forEach((node) => {
-    const chainId = node.getAttribute('data-hero-chain');
-    bind(node, 'mouseenter', () => setFocus({ chainId }));
-    bind(node, 'focus', () => setFocus({ chainId }));
-    bind(node, 'mouseleave', clearFocus);
-    bind(node, 'blur', clearFocus);
+  // Keep the whole orbit to one Tab stop. A pointer preview must not
+  // erase the route someone was inspecting with the keyboard.
+  const routeNodes = Array.from(svg.querySelectorAll('.tg-hero-node'));
+  let focusedChain = null;
+  for (const [i, node] of routeNodes.entries()) {
+    const chain = HERO_CHAINS[i];
+    bind(node, 'mouseenter', () => showRoute(chain));
+    bind(node, 'mouseleave', () => showRoute(focusedChain));
+    bind(node, 'focus', () => {
+      focusedChain = chain;
+      for (const other of routeNodes) other.tabIndex = other === node ? 0 : -1;
+      showRoute(chain);
+    });
+    bind(node, 'blur', () => {
+      focusedChain = null;
+      showRoute(null);
+    });
+    bind(node, 'click', () => node.focus());
+    bind(node, 'keydown', (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      routeNodes[(i + step + routeNodes.length) % routeNodes.length].focus({ preventScroll: true });
+    });
+  }
+
+  updateControl();
+  bind(toggle, 'click', () => {
+    manualPause = !manualPause;
+    updateControl();
+    syncAnimationState();
   });
-
-  const moreEvms = svg.querySelector('#tg-hero-more-evms');
-  bind(moreEvms, 'mouseenter', () => setFocus({ group: 'evm' }));
-  bind(moreEvms, 'focus', () => setFocus({ group: 'evm' }));
-  bind(moreEvms, 'mouseleave', clearFocus);
-  bind(moreEvms, 'blur', clearFocus);
-
-  footerChips.forEach((chip) => {
-    const group = chip.getAttribute('data-hero-group');
-    const chainId = chip.getAttribute('data-hero-chain');
-    bind(chip, 'mouseenter', () => setFocus({ chainId, group }));
-    bind(chip, 'focus', () => setFocus({ chainId, group }));
-    bind(chip, 'mouseleave', clearFocus);
-    bind(chip, 'blur', clearFocus);
-  });
-
+  bind(reduced, 'change', startMotion);
   bind(document, 'visibilitychange', syncAnimationState);
 
   const siteShellEl = document.getElementById('siteShell');
@@ -1072,6 +1001,7 @@ export function mountTurgaliumHeroSvg(container) {
       : null;
   if (mo && siteShellEl) {
     mo.observe(siteShellEl, { attributes: true, attributeFilter: ['class', 'hidden', 'style'] });
+    if (wallet) mo.observe(wallet, { attributes: true, attributeFilter: ['class'] });
   }
 
   const io =
@@ -1090,21 +1020,22 @@ export function mountTurgaliumHeroSvg(container) {
     setActive(isActive) {
       boosted = Boolean(isActive);
       svg.classList.toggle('is-boosted', boosted);
-      motion?.loop.timeScale(boosted ? 1.35 : 1);
+      motion?.timeScale(boosted ? 1.35 : 1);
     },
     setPaused(isPaused) {
       paused = Boolean(isPaused);
       syncAnimationState();
     },
     isRunning() {
-      return shouldRun();
+      return Boolean(motion && shouldRun());
     },
     destroy() {
       destroyed = true;
       syncAnimationState();
-      motion?.intro.kill();
-      motion?.loop.kill();
-      motion?.spin.kill();
+      motion?.kill();
+      light?.destroy();
+      toggle.remove();
+      routeLabel.remove();
       mo?.disconnect();
       io?.disconnect();
       for (const [target, event, handler] of listeners) {

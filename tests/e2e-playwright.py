@@ -1507,6 +1507,66 @@ def main():
             assert sdk_gfx["canvasW"] > 200 and sdk_gfx["canvasH"] > 200, sdk_gfx
             assert sdk_gfx["heroChainNodes"] == 12, sdk_gfx
             assert sdk_gfx["heroTokens"] == 12 and sdk_gfx["heroRunning"], sdk_gfx
+            assert pgD.evaluate("""async () => {
+              const faces = await Promise.all([
+                document.fonts.load('800 72px "Plus Jakarta Sans"'),
+                document.fonts.load('400 16px "DM Sans"'),
+              ]);
+              return faces.every(loaded => loaded.length > 0);
+            }"""), "The film typography must load from the site"
+            # SVG <image> elements can fail silently even with a running animation.
+            assert pgD.evaluate("""async () => {
+              const tiles = document.querySelectorAll('#tg-hero-solana-home image');
+              await Promise.all(Array.from(tiles, tile => {
+                const img = new Image();
+                img.src = tile.getAttribute('href');
+                return img.decode();
+              }));
+              return tiles.length;
+            }""") == 2
+            # Use just one Tab stop for all routes, with arrow-key navigation.
+            pgD.locator("#introBtn").focus()
+            pgD.keyboard.press("Tab")
+            assert pgD.locator(".hero-route-label").inner_text() == "Ethereum → Solana"
+            pgD.keyboard.press("ArrowLeft")
+            assert pgD.locator(".hero-route-label").inner_text() == "Base → Solana"
+            pgD.keyboard.press("ArrowRight")
+            pgD.keyboard.press("ArrowRight")
+            assert pgD.locator(".hero-route-label").inner_text() == "Bitcoin → Solana"
+            assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
+            pgD.keyboard.press("Tab")
+            assert pgD.locator(".hero-motion-toggle").evaluate("el => el === document.activeElement")
+            assert pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
+            pgD.get_by_role("button", name="Pause animation").click()
+            assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
+            node = pgD.locator(".tg-hero-node").first
+            frozen = node.get_attribute("transform")
+            assert pgD.locator('#heroLight').is_visible()
+            assert pgD.evaluate("document.querySelector('#introDialog video').currentSrc === ''")
+            assert pgD.evaluate("Array.from(document.querySelectorAll('.tool-art')).filter(img => img.naturalWidth > 0).length === 3")
+            pgD.wait_for_timeout(160)
+            assert node.get_attribute("transform") == frozen
+            pgD.click("#introBtn")
+            pgD.wait_for_selector("#introDialog[open]")
+            if pgD.evaluate("document.querySelector('#introDialog video').canPlayType('video/mp4')"):
+                pgD.wait_for_function("() => document.querySelector('#introDialog video').currentTime > 0")
+            pgD.set_viewport_size({"width": 844, "height": 390})
+            assert pgD.locator("#introDialog").evaluate("""d =>
+              d.scrollHeight <= d.clientHeight + 1 && d.scrollWidth <= d.clientWidth + 1 &&
+              d.querySelector('video').getBoundingClientRect().width >= 500
+            """), "The landscape player must fit without clipping"
+            pgD.set_viewport_size({"width": 1440, "height": 900})
+            pgD.keyboard.press("Escape")
+            pgD.wait_for_selector("#introDialog", state="hidden")
+            pgD.wait_for_function("() => document.querySelector('#introDialog video').paused")
+            assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()"), "Closing the film should respect manual pause"
+            pgD.get_by_role("button", name="Play animation").click()
+            pgD.wait_for_function("frozen => document.querySelector('.tg-hero-node').getAttribute('transform') !== frozen", arg=frozen)
+            pgD.emulate_media(reduced_motion="reduce")
+            pgD.wait_for_selector(".hero-motion-toggle", state="hidden")
+            assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
+            pgD.emulate_media(reduced_motion="no-preference")
+            pgD.wait_for_function("() => window.__turgaliumHeroScene.isRunning()")
 
             overflowD = {"website": pgD.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")}
             maybe_shot(pgD, "goal_desktop_website_1440.png", full_page=True)
@@ -1514,6 +1574,7 @@ def main():
             # 1C. Open Wallet Modal -> verify plugins + no inline onerror + WalletConnect inline form
             pgD.click("#heroConnectBtn")
             pgD.wait_for_selector("#walletModalBackdrop:not(.hidden)")
+            assert not pgD.evaluate("window.__turgaliumHeroScene.isRunning()")
             evmWallets = pgD.locator(".wallet-option-name").all_inner_texts()
             assert "MetaMask" in evmWallets and "Rabby Wallet" in evmWallets, evmWallets
             assert "Coinbase Smart Wallet" in evmWallets and "WalletConnect (Mobile QR)" in evmWallets, evmWallets
@@ -1521,7 +1582,7 @@ def main():
             assert inline_onerror_cnt == 0, f"Found {inline_onerror_cnt} inline onerror attributes!"
             pgD.wait_for_timeout(150)
             brokenWalletImgs = pgD.evaluate("""() => {
-              const imgs = Array.from(document.querySelectorAll('#walletModalBackdrop img, .hero-stage-bar img'));
+              const imgs = Array.from(document.querySelectorAll('#walletModalBackdrop img, .site-nav img'));
               return imgs.filter(i => !i.complete || i.naturalWidth === 0).map(i => i.src);
             }""")
             assert not brokenWalletImgs, f"Broken brand logo images: {brokenWalletImgs}"
@@ -1596,8 +1657,8 @@ def main():
             ]), f"Pro-only controls leaked in Lite mode: {lite_check}"
             assert not lite_check["hasEipInLiteCard"], f"Technical EIP/route copy leaked in Lite card: {lite_check}"
             assert lite_check["overflowLite"] <= 0, lite_check
-            assert lite_check["bodyBg"] == "rgb(252, 252, 252)", f"Expected Turgalium daylight porcelain #FCFCFC body bg, got {lite_check['bodyBg']}"
-            assert lite_check["ctaBg"] == "rgb(10, 10, 10)", f"Expected Turgalium stark black #0A0A0A CTA bg, got {lite_check['ctaBg']}"
+            assert lite_check["bodyBg"] == "rgb(6, 8, 27)", f"Expected Turgalium canvas #06081B body bg, got {lite_check['bodyBg']}"
+            assert lite_check["ctaBg"] == "rgb(88, 76, 225)", f"Expected Turgalium indigo #584CE1 CTA bg, got {lite_check['ctaBg']}"
             assert lite_check["ctaTopLite"] <= 760, f"Desktop Lite CTA pushed below fold: y={lite_check['ctaTopLite']}"
             assert not lite_check["hasRawEmoji"], f"Raw emoji or Unicode status symbol found in Lite UI!"
             assert len(lite_check["brandLogos"]) == 2 and all("/logos/turgalium.svg" in s for s in lite_check["brandLogos"]), lite_check
@@ -1840,7 +1901,7 @@ def main():
             results["desktop_1440"] = {
                 "ok": True,
                 "liteAndProVerified": True,
-                "turgaliumDaylightVerified": True,
+                "turgaliumMidnightVerified": True,
                 "zeroRawEmojis": True,
                 "ctaTopLitePx": lite_check["ctaTopLite"],
                 "ctaTopProPx": pro_check["ctaTopPro"],
@@ -2043,7 +2104,17 @@ def main():
             pgS_null.goto(BASE, wait_until="domcontentloaded")
             pgS_null.wait_for_selector("#navLaunchBtn", timeout=5000)
             pgS_null.click("#navLaunchBtn")
-            pgS_null.click("#selectProfitableBtn")
+            for asset, amount, logo in [("SOL", "0.00 SOL", "solana"), ("USDC", "$0.00", "usdc")]:
+                option = pgS_null.locator(f'[data-out-asset="{asset}"]')
+                option.click()
+                assert option.get_attribute("aria-pressed") == "true"
+                assert pgS_null.inner_text("#kpiNetUsdc") == amount
+                assert pgS_null.get_attribute("#payoutAssetLogo", "src") == f"/logos/{logo}.svg"
+            # Selection controls appear with results. Exercise the same pre-scan
+            # null guard even if a click was already queued when a scan cleared.
+            assert pgS_null.locator(".scan-prompt").is_visible()
+            assert pgS_null.locator(".asset-list-head").is_hidden()
+            pgS_null.locator("#selectProfitableBtn").dispatch_event("click")
             pgS_null.wait_for_timeout(150)
             assert not errsS_null, f"#selectProfitableBtn before scan threw: {errsS_null}"
             pgS_null.close()
@@ -2083,6 +2154,7 @@ def main():
             pgS.fill("#appEvmInput", VET_ADDR)
             pgS.click("#appScanBtn")
             pgS.wait_for_selector("#assetListBody .asset-row", timeout=8000)
+            assert pgS.locator("#selectProfitableBtn").is_visible()
             pgS.click("#selectDustBtn")
             pgS.wait_for_function("() => document.getElementById('tabLegCount')?.textContent === '1'", timeout=8000)
             dust_sync = pgS.evaluate("""() => ({
@@ -2710,6 +2782,13 @@ def main():
             overflowM = {"website": pgM.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")}
             maybe_shot(pgM, "goal_mobile_website_390.png", full_page=True)
 
+            pgM.click("#siteMenuBtn")
+            assert pgM.is_visible("#siteLinks") and pgM.locator("#siteLinks button").first.evaluate(
+                "el => document.activeElement === el"
+            )
+            pgM.keyboard.press("Escape")
+            assert not pgM.is_visible("#siteLinks") and pgM.evaluate("document.activeElement.id") == "siteMenuBtn"
+
             # Connect MetaMask on Mobile -> go back to Website -> verify connected .site-nav-inner has 0px overflow!
             pgM.click("#heroConnectBtn")
             pgM.wait_for_selector("#walletModalBackdrop:not(.hidden)")
@@ -2777,6 +2856,11 @@ def main():
             for view in ["scanner", "activity", "ai", "agents", "contract"]:
                 pgM.click(f".app-tab[data-view='{view}']")
                 pgM.wait_for_timeout(200)
+                assert pgM.locator(f".app-tab[data-view='{view}']").evaluate("""tab => {
+                  const r = tab.getBoundingClientRect(), strip = tab.parentElement.getBoundingClientRect();
+                  return tab.getAttribute("aria-selected") === "true" &&
+                    r.left >= strip.left - 1 && r.right <= strip.right + 1;
+                }"""), f"Selected tab should stay in view on mobile: {view}"
                 overflowM[view] = pgM.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
                 assert_zero_gambling_in_dom(pgM, f"mobile_390_{view}")
                 if view == "activity":
@@ -5043,7 +5127,7 @@ def main():
             assert intel_xss_check["injectedScripts"] == 0 and intel_xss_check["injectedImgs"] == 0, intel_xss_check
             assert intel_xss_check["badJsLinks"] == 0 and intel_xss_check["evilLinks"] == 0, intel_xss_check
 
-            # 10H. Turgalium Daylight Vaults Tab + Live Profit & Alpha Simulator
+            # 10H. Turgalium Vaults Tab + Live Profit & Alpha Simulator
             pgIntel.click("#solMonitorTabVaults")
             pgIntel.wait_for_selector("#solVaultsPanel .sol-vault-card", timeout=8000)
             pgIntel.wait_for_selector("#solVaultProfitSim", timeout=5000)

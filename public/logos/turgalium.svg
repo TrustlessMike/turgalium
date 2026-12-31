@@ -1,4 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="8" fill="#0A0A0A"/>
-  <path d="M7 9H25L18.5 16.5L22 23H10L13.5 16.5L7 9Z" fill="#C6F4FF"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="rim" x1=".12" y1="0" x2=".85" y2="1">
+      <stop stop-color="#e5ddff"/><stop offset=".32" stop-color="#98acff"/>
+      <stop offset=".62" stop-color="#836dff"/><stop offset="1" stop-color="#7feaff"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".35" x2=".77" y2="1">
+      <stop stop-color="#5746fa"/><stop offset=".52" stop-color="#4433e1"/><stop offset="1" stop-color="#331bc3"/>
+    </linearGradient>
+    <linearGradient id="face" x1=".2" x2=".8" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d8e6ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="16" fill="url(#rim)"/>
+  <rect x="3.3" y="3.3" width="57.4" height="57.4" rx="13.7" fill="url(#glass)" stroke="#2e1fbe" stroke-width="1.1"/>
+  <rect x="4.4" y="4.4" width="55.2" height="55.2" rx="12.6" fill="none" stroke="#a8c1ff" stroke-width=".7" opacity=".62"/>
+  <path d="M13 17h38L32 38zM32 24l14 23H18z" fill="#241d8e" transform="translate(0 1.3)"/>
+  <path d="M32 24 18 47h14z" fill="#acbafe"/>
+  <path d="M32 24v23h14z" fill="#e1ebff"/>
+  <path d="M13 17h38L32 38z" fill="url(#face)"/>
 </svg>
