@@ -4,6 +4,8 @@ import { evaluateMarginfiAccount, type DecodedMarginfiBank } from '../src/solana
 import type { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import { PublicKey } from '@solana/web3.js';
+import { KAMINO_SHARES } from '../src/solana/strategy-policy.js';
+import { KAMINO_MAIN_USDC } from '../src/solana/kamino-market.js';
 import {
   clearSolanaPositionMonitorCaches,
   fetchSolanaPositionMonitor,
@@ -847,13 +849,51 @@ test('fetchSolanaPositionMonitor checks live getSignatureStatuses for incoming t
   assert.equal(res.incomingTransfers.items[2].status, 'failed');
 });
 
-test('yield-park fetchLiveSavingsApy selects highest-TVL Kamino USDC reserve and live Sanctum JupSOL APY', async () => {
+test('Main Market and Prime receipts are separate, protected positions with or without market data',async()=>{
+  for(const priced of [true,false]) {
+    clearSolanaPositionMonitorCaches();
+    const fetchFn:typeof fetch=async (input,init)=>{
+      const url=String(input);
+      if(url.includes('mock-solana-rpc')) {
+        const {method,params}=JSON.parse(String(init?.body));
+        const rpc=(value:unknown)=>jsonResp({jsonrpc:'2.0',id:1,result:{context:{slot:477200124},value}});
+        if(method==='getBalance')return rpc(3000000);
+        if(method==='getTokenAccountsByOwner')return rpc(params[1].programId===SPL_TOKEN_PROGRAM
+          ? [KAMINO_SHARES,KAMINO_MAIN_USDC.collateral].map(mint=>
+            makeTokenAccountEntry({seed:mint,mint,amount:'1000000',decimals:6})) : []);
+        if(method==='getTokenSupply'&&priced&&params[0]===KAMINO_MAIN_USDC.collateral)
+          return rpc({amount:'800000000000',decimals:6});
+        if(method==='getProgramAccounts')return jsonResp({jsonrpc:'2.0',id:1,result:[]});
+      }
+      if(priced&&url.includes('reserves/metrics'))return jsonResp([{
+        reserve:KAMINO_MAIN_USDC.reserve,liquidityTokenMint:SOLANA_USDC_MINT,liquidityToken:'USDC',
+        supplyApy:'0.041',totalSupplyUsd:'1000000',
+      }]);
+      return jsonResp({},404);
+    };
+    const res=await fetchSolanaPositionMonitor({address:VALID_WALLET,rpcUrls:['https://mock-solana-rpc.example/rpc'],
+      fetchFn,skipCache:true});
+    for(const mint of [KAMINO_SHARES,KAMINO_MAIN_USDC.collateral]){
+      const holding=res.positions.find(p=>p.mint===mint);
+      assert(holding);
+      assert.equal(holding.category,'lending');
+      assert(holding.isProtected && !holding.isDust);
+      assert.notEqual(holding.suggestedAction?.type,'sweep_dust');
+      if(mint===KAMINO_MAIN_USDC.collateral) {
+        assert.equal(holding.apyPct,priced?4.1:null);
+        assert.equal(holding.usdValue,priced?1.25:null);
+      }
+    }
+  }
+});
+
+test('yield-park fetchLiveSavingsApy selects the pinned Kamino USDC reserve and live Sanctum JupSOL APY', async () => {
   const origFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes('api.kamino.finance')) {
       return jsonResp([
-        { reserve: 'dust-res', liquidityToken: 'USDC', liquidityTokenMint: SOLANA_USDC_MINT, supplyApy: '0.099', totalSupplyUsd: '10' },
+        { reserve: 'other-reserve', liquidityToken: 'USDC', liquidityTokenMint: SOLANA_USDC_MINT, supplyApy: '0.099', totalSupplyUsd: '999999999' },
         { reserve: KAMINO_USDC_RESERVE, liquidityToken: 'USDC', liquidityTokenMint: SOLANA_USDC_MINT, supplyApy: '0.0412', totalSupplyUsd: '170000000' },
       ]);
     }

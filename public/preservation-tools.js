@@ -2,12 +2,13 @@
  * Turgalium Capital-Preservation & Post-Arrival Solana Tools Module:
  *  1. 1-Click Reclaim Free SOL (Empty-ATA Rent Vacuum) -> POST /api/solana/rent-scan
  *  2. 1-Click Sweep Solana SPL Dust (Swap to USDC/SOL + Atomic CloseAccount Rent Reclaim) -> POST /api/solana/dust-scan + /api/solana/dust-sweep
- *  3. 1-Click Post-Arrival Solana Yield Park (100% Principal-Safe) -> GET /api/solana/yield-strategies + POST /api/solana/yield-park
+ *  3. 1-Click Post-Arrival Solana Yield Park -> GET /api/solana/yield-strategies + POST /api/solana/yield-park
  *  4. 1-Click Stale ERC-20 Approval Revoker -> POST /api/approvals/scan + EIP-5792 / sequential revoke
  *
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
+import { activateStrategyDesk, openStrategyDesk } from './strategy-desk.js?v=1';
 import { createUiIcon } from './turgalium-svg.js?v=14';
 import { renderSolHistory, renderSolSummary } from './sol-history.js?v=4';
 import { createAnalysisToggle } from './analysis-view.js?v=2';
@@ -19,7 +20,7 @@ import {
   sendEvmRevokeCalls,
   signAndSendAllSolanaVersionedTxs,
   signAndSendSolanaVersionedTx,
-} from './wallets.js?v=15';
+} from './wallets.js?v=16';
 
 const SUPPORTED_APPROVAL_CHAINS = [
   { id: 'ethereum', label: 'Ethereum', explorer: 'https://etherscan.io/tx/' },
@@ -118,7 +119,7 @@ const state = {
   rentSeq: 0,
   userEditedRentOwner: false,
 
-  // Yield Park (100% principal-safe)
+  // Yield Park
   strategies: [],
   strategiesLoaded: false,
   selectedStrategyId: 'jupsol',
@@ -382,8 +383,8 @@ function updateSectionSummaryBadges() {
     const activeStrat =
       state.strategies.find((s) => s.id === state.selectedStrategyId) || state.strategies[0];
     const apy = state.yieldPlan?.apy?.estimatedApyPct ?? activeStrat?.baselineApyPct;
-    if (Number.isFinite(Number(apy))) {
-      yieldBadge.textContent = `100% Safe Yield · ~${Number(apy).toFixed(1)}% APY`;
+    if (apy != null && Number.isFinite(Number(apy))) {
+      yieldBadge.textContent = `Estimated yield · ~${Number(apy).toFixed(1)}% APY`;
       yieldBadge.classList.add('is-active');
     } else {
       yieldBadge.textContent = 'Earn on Solana';
@@ -725,17 +726,25 @@ function renderRentVacuumCard() {
 }
 
 // =========================================================================
-// 2. POST-ARRIVAL SOLANA YIELD PARK (100% PRINCIPAL-SAFE)
+// 2. POST-ARRIVAL SOLANA YIELD REVIEW
 // =========================================================================
 
-async function loadSolanaYieldStrategies() {
-  if (state.strategiesLoaded) return;
+function mergeYieldStrategies(items) {
+  // The wallet overview returns only the core choices. Keep an explicitly
+  // selected rate from the full catalog when that smaller response arrives.
+  const byId = new Map(state.strategies.map(item => [item.id, item]));
+  for (const item of items) byId.set(item.id, item);
+  state.strategies = [...byId.values()];
+  state.strategiesLoaded = true;
+  populateYieldStrategySelect();
+}
+
+async function loadSolanaYieldStrategies(includeAll = false) {
+  if (state.strategiesLoaded && !includeAll) return;
   try {
-    const data = await apiJson('/api/solana/yield-strategies', { method: 'GET' });
+    const data = await apiJson('/api/solana/yield-strategies' + (includeAll ? '?includeAll=1' : ''), { method: 'GET' });
     if (Array.isArray(data?.strategies) && data.strategies.length > 0) {
-      state.strategies = data.strategies;
-      state.strategiesLoaded = true;
-      populateYieldStrategySelect();
+      mergeYieldStrategies(data.strategies);
       renderYieldParkCard();
       updateSectionSummaryBadges();
     }
@@ -762,6 +771,7 @@ function populateYieldStrategySelect() {
 }
 
 async function runYieldParkRequest({ buildTransaction = false } = {}) {
+  if (state.yieldSigning) return null;
   const connectedSol = getConnectedSolanaAddress();
   const ownerAddress =
     resolveSolanaAddress() || '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
@@ -781,6 +791,12 @@ async function runYieldParkRequest({ buildTransaction = false } = {}) {
     return null;
   }
 
+  if (buildTransaction && ['jupiter_lend_usdc', 'kamino_usdc'].includes(state.selectedStrategyId)) {
+    openStrategyDesk(state.selectedStrategyId, 'deposit', parsedAmount);
+    return null;
+  }
+
+  const strategy = state.selectedStrategyId;
   const seq = ++state.yieldSeq;
   state.yieldLoading = !buildTransaction;
   state.yieldSigning = buildTransaction;
@@ -794,11 +810,15 @@ async function runYieldParkRequest({ buildTransaction = false } = {}) {
         ownerAddress: buildTransaction ? connectedSol : ownerAddress,
         totalUsdcAmount: parsedAmount,
         preservePct: 100,
-        strategy: state.selectedStrategyId,
+        strategy,
         buildTransaction,
       }),
     });
     if (seq !== state.yieldSeq) return null;
+    if (plan?.strategy?.id !== strategy || plan.ownerAddress !== (buildTransaction ? connectedSol : ownerAddress) ||
+        plan.split?.yieldUsdcRaw !== String(Math.round(parsedAmount * 1_000_000))) {
+      throw new Error('The quote differs from your wallet, strategy or amount. Refresh to review it again.');
+    }
     state.yieldPlan = plan;
 
     if (buildTransaction) {
@@ -884,6 +904,9 @@ function renderYieldParkCard() {
   const previewBtn = document.getElementById('previewYieldBtn');
   const stratLogoEl = document.getElementById('yieldStrategyLogoImg');
   if (!host) return;
+  if (amountInput) amountInput.disabled = state.yieldSigning;
+  const strategySelect = document.getElementById('yieldStrategySelect');
+  if (strategySelect) strategySelect.disabled = state.yieldSigning;
 
   if (stratLogoEl) {
     stratLogoEl.src = getYieldStrategyLogo(state.selectedStrategyId);
@@ -959,7 +982,7 @@ function renderYieldParkCard() {
     frag.appendChild(okBox);
   }
 
-  // 100% principal-safe projection preview
+  // Projection preview
   const totalUsdc = Math.max(0, Number(state.yieldAmountUsdc) || 0);
   const yieldUsdc = plan?.split?.yieldUsdc ?? Number(totalUsdc.toFixed(2));
   const annualUsd =
@@ -970,7 +993,7 @@ function renderYieldParkCard() {
 
   const kpis = el('div', 'ptool-kpi-grid');
   const k1 = el('div', 'ptool-kpi');
-  k1.appendChild(el('span', 'ptool-kpi-label', 'Deposited (100%)'));
+  k1.appendChild(el('span', 'ptool-kpi-label', 'Planned deposit'));
   k1.appendChild(el('strong', 'ptool-kpi-val mono is-emerald', fmtUsd(yieldUsdc)));
   kpis.appendChild(k1);
 
@@ -1035,7 +1058,7 @@ function renderYieldParkCard() {
     ? 'Connect Solana to Park Yield'
     : isSwapMode
     ? `1-Click Park ${fmtUsd(yieldUsdc)} → ${activeStrat?.symbol || 'JupSOL'}`
-    : `1-Click Quote & Open ${activeStrat?.symbol || 'Vault'}`;
+    : `Review deposit into ${activeStrat?.symbol || 'Vault'}`;
 
   const parkBtn = el('button', 'btn-pill-dark btn-sm ptool-primary-btn', parkBtnLabel);
   parkBtn.type = 'button';
@@ -4488,7 +4511,7 @@ function renderSolanaVaultsPanel(activeAddr) {
         : v.oneClickExecutable
         ? 'btn-pill-dark btn-sm sol-vault-open-btn'
         : 'btn-outline-sm sol-vault-open-btn',
-      isExpanded ? 'Close' : v.oneClickExecutable ? '1-Click Deposit' : 'Inspect / Deposit'
+      isExpanded ? 'Close' : v.strategyKey ? 'Manage' : 'Inspect / Deposit'
     );
     toggleBtn.type = 'button';
     toggleBtn.dataset.vaultToggle = String(v.id);
@@ -4540,22 +4563,23 @@ function renderSolanaVaultsPanel(activeAddr) {
       const metaGrid = el('div', 'sol-vault-meta-grid');
       const metaPairs = [
         [
-          'Withdrawal Smoothing',
+          v.provider === 'turgalium' ? 'Withdrawals' : 'Withdrawal Smoothing',
           String(v.liquidity?.smoothingLabel || 'Standard pool redemption'),
         ],
         [
-          'Share Exchange Rate',
-          toFiniteNumber(v.sharePrice) !== null
+          v.provider === 'turgalium' ? 'Ownership' : 'Share Exchange Rate',
+          v.provider === 'turgalium' ? 'Individual tokens held by your wallet' :
+          v.sharePrice != null && toFiniteNumber(v.sharePrice) !== null
             ? `1 ${v.receiptSymbol} = ${Number(v.sharePrice).toFixed(4)} ${v.assetSymbol}`
-            : '1.0000',
+            : 'Rate unavailable',
         ],
         [
           'Performance / Mgmt Fee',
           `${(Number(v.performanceFeeBps || 0) / 100).toFixed(2)}% / ${(Number(v.managementFeeBps || 0) / 100).toFixed(2)}% (Turgalium 0%)`,
         ],
         [
-          'Contract Verification',
-          `${String(v.contractStatus?.label || 'Verified')} · ${shortAddr(v.vaultAddress)}`,
+          v.provider === 'turgalium' ? 'Position program' : 'Provider contract',
+          `${String(v.contractStatus?.label || 'Check on Solana')} · ${shortAddr(v.vaultAddress)}`,
         ],
       ];
       for (const [mk, mv] of metaPairs) {
@@ -4588,198 +4612,185 @@ function renderSolanaVaultsPanel(activeAddr) {
 
       const isWithdraw = state.vaultsDrawerMode === 'withdraw';
       const srcAsset = v.supportedSourceAssets?.[0] || 'USDC';
-      const amtInputWrap = el('div', 'sol-vault-input-wrap');
-      const amtLabelRow = el('div', 'sol-vault-input-top');
-      amtLabelRow.appendChild(
-        el(
-          'span',
-          'sol-vault-input-label',
-          isWithdraw ? `Shares to burn (${v.receiptSymbol})` : `Amount (${srcAsset})`
-        )
-      );
-      const userBalVal = isWithdraw
-        ? Number(v.userPosition?.sharesUi || 0)
-        : Number(v.userPosition?.idleSourceUi || 0);
-      amtLabelRow.appendChild(
-        el(
-          'span',
-          'sol-vault-input-bal mono',
-          `Available: ${userBalVal > 0 ? userBalVal.toFixed(srcAsset === 'SOL' ? 3 : 2) : '0.00'}`
-        )
-      );
-      amtInputWrap.appendChild(amtLabelRow);
-
-      const amtInput = document.createElement('input');
-      amtInput.type = 'number';
-      amtInput.min = '0';
-      amtInput.step = srcAsset === 'SOL' ? '0.1' : '10';
-      amtInput.className = 'sol-vault-amount-input mono';
-      amtInput.id = `solVaultAmt_${v.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-      amtInput.value = String(state.vaultsDrawerAmountUi ?? 1000);
-      amtInput.setAttribute('aria-label', isWithdraw ? 'Withdraw shares amount' : 'Deposit amount');
-      amtInput.addEventListener('input', () => {
-        const parsed = toFiniteNumber(amtInput.value);
-        if (parsed !== null && parsed >= 0) {
-          state.vaultsDrawerAmountUi = parsed;
-          const prevEl = rightPane.querySelector('[data-vault-preview-shares]');
-          const yrEl = rightPane.querySelector('[data-vault-preview-yr]');
-          const d30El = rightPane.querySelector('[data-vault-preview-30d]');
-          const savedEl = rightPane.querySelector('[data-vault-preview-saved]');
-          const sp = toFiniteNumber(v.sharePrice) || 1;
-          const outShares = sp > 0 ? parsed / sp : parsed;
-          const vApy = Number(v.apyPct || 0);
-          const vFee = Number(v.performanceFeeBps || 0);
-          if (prevEl) {
-            prevEl.textContent = isWithdraw
-              ? `${(parsed * sp).toFixed(4)} ${v.assetSymbol}`
-              : `${outShares.toFixed(4)} ${v.receiptSymbol}`;
-          }
-          if (d30El) {
-            const p30 = computeCompoundedVaultProfit(parsed, vApy, 30, vFee);
-            const p90 = computeCompoundedVaultProfit(parsed, vApy, 90, vFee);
-            d30El.textContent =
-              srcAsset === 'SOL'
-                ? `+${p30.toFixed(4)} / +${p90.toFixed(4)} SOL`
-                : `+${fmtSimUsd(p30)} / +${fmtSimUsd(p90)}`;
-          }
-          if (yrEl) {
-            const estYr = computeCompoundedVaultProfit(parsed, vApy, 365, vFee);
-            yrEl.textContent =
-              srcAsset === 'SOL'
-                ? `+${estYr.toFixed(4)} SOL / yr`
-                : `+${fmtSimUsd(estYr)} / yr`;
-          }
-          if (savedEl) {
-            const estYr = computeCompoundedVaultProfit(parsed, vApy, 365, vFee);
-            const curYr = computeCompoundedVaultProfit(parsed, vApy, 365, 1500);
-            const diff = Math.max(0, estYr - curYr);
-            savedEl.textContent =
-              srcAsset === 'SOL' ? `+${diff.toFixed(4)} SOL / yr` : `+${fmtSimUsd(diff)} / yr`;
-          }
-        }
-      });
-      amtInputWrap.appendChild(amtInput);
-
-      const quickRow = el('div', 'sol-vault-quick-row');
-      const presets = srcAsset === 'SOL' ? [1, 5, 25] : [1000, 5000, 10000];
-      for (const pAmt of presets) {
-        const qb = el(
-          'button',
-          'sol-vault-quick-btn mono',
-          srcAsset === 'SOL' ? `${pAmt} SOL` : `$${pAmt.toLocaleString('en-US')}`
-        );
-        qb.type = 'button';
-        qb.addEventListener('click', () => {
-          state.vaultsDrawerAmountUi = pAmt;
-          renderSolanaPositionMonitor();
-        });
-        quickRow.appendChild(qb);
-      }
-      if (userBalVal > 0) {
-        const maxBtn = el('button', 'sol-vault-quick-btn mono', 'MAX');
-        maxBtn.type = 'button';
-        maxBtn.addEventListener('click', () => {
-          state.vaultsDrawerAmountUi = userBalVal;
-          renderSolanaPositionMonitor();
-        });
-        quickRow.appendChild(maxBtn);
-      }
-      amtInputWrap.appendChild(quickRow);
-      rightPane.appendChild(amtInputWrap);
-
-      // Live Projection Summary (exact compounded 30D / 90D / 1Y + 0%-fee savings)
-      const curAmt = Math.max(0, Number(state.vaultsDrawerAmountUi || 0));
-      const sp = toFiniteNumber(v.sharePrice) || 1;
-      const estShares = sp > 0 ? curAmt / sp : curAmt;
-      const vApy = Number(v.apyPct || 0);
-      const vFee = Number(v.performanceFeeBps || 0);
-      const est30d = computeCompoundedVaultProfit(curAmt, vApy, 30, vFee);
-      const est90d = computeCompoundedVaultProfit(curAmt, vApy, 90, vFee);
-      const estYr = computeCompoundedVaultProfit(curAmt, vApy, 365, vFee);
-      const curYr = computeCompoundedVaultProfit(curAmt, vApy, 365, 1500);
-      const estSavedYr = Math.max(0, estYr - curYr);
-      const projBox = el('div', 'sol-vault-proj-box');
-      const projLine1 = el('div', 'sol-vault-proj-line');
-      projLine1.appendChild(el('span', '', isWithdraw ? 'Estimated Receive' : 'Estimated Receipt'));
-      const shVal = el(
-        'strong',
-        'mono tabular-nums',
-        isWithdraw
-          ? `${(curAmt * sp).toFixed(4)} ${v.assetSymbol}`
-          : `${estShares.toFixed(4)} ${v.receiptSymbol}`
-      );
-      shVal.dataset.vaultPreviewShares = '1';
-      projLine1.appendChild(shVal);
-      projBox.appendChild(projLine1);
-
-      const projLine1b = el('div', 'sol-vault-proj-line');
-      projLine1b.appendChild(el('span', '', 'Projected 30D / 90D Profit'));
-      const d30Val = el(
-        'strong',
-        'mono tabular-nums',
-        srcAsset === 'SOL'
-          ? `+${est30d.toFixed(4)} / +${est90d.toFixed(4)} SOL`
-          : `+${fmtSimUsd(est30d)} / +${fmtSimUsd(est90d)}`
-      );
-      d30Val.dataset.vaultPreview30d = '1';
-      projLine1b.appendChild(d30Val);
-      projBox.appendChild(projLine1b);
-
-      const projLine2 = el('div', 'sol-vault-proj-line');
-      projLine2.appendChild(el('span', '', 'Projected 1Y Net Profit'));
-      const yrVal = el(
-        'strong',
-        'mono tabular-nums is-emerald',
-        srcAsset === 'SOL'
-          ? `+${estYr.toFixed(4)} SOL / yr`
-          : `+${fmtSimUsd(estYr)} / yr`
-      );
-      yrVal.dataset.vaultPreviewYr = '1';
-      projLine2.appendChild(yrVal);
-      projBox.appendChild(projLine2);
-
-      const projLine2b = el('div', 'sol-vault-proj-line');
-      projLine2b.appendChild(el('span', '', 'Saved vs 15% Curator'));
-      const savedVal = el(
-        'strong',
-        'mono tabular-nums is-emerald',
-        srcAsset === 'SOL' ? `+${estSavedYr.toFixed(4)} SOL / yr` : `+${fmtSimUsd(estSavedYr)} / yr`
-      );
-      savedVal.dataset.vaultPreviewSaved = '1';
-      projLine2b.appendChild(savedVal);
-      projBox.appendChild(projLine2b);
-
-      const projLine3 = el('div', 'sol-vault-proj-line');
-      projLine3.appendChild(el('span', '', 'Turgalium Protocol Fee'));
-      projLine3.appendChild(el('strong', 'mono is-emerald', '0.00% ($0)'));
-      projBox.appendChild(projLine3);
-      rightPane.appendChild(projBox);
-
-      // Honest Action CTA (1-Click Execute ONLY for truly 1-click Jupiter V0 strategies!)
-      if (!isWithdraw && v.oneClickExecutable && v.executionStrategyId) {
-        const isBusy = state.intelExecutingId === v.executionStrategyId;
-        const execBtn = el(
-          'button',
-          'btn-pill-dark sol-vault-submit-btn',
-          isBusy ? 'Preparing 1-Click Tx...' : `1-Click Deposit into ${v.symbol}`
-        );
-        execBtn.type = 'button';
-        execBtn.disabled = Boolean(state.intelExecutingId);
-        execBtn.dataset.vaultOneClickExec = String(v.executionStrategyId);
-        execBtn.addEventListener('click', () => {
-          handleIntelExecuteClick(
-            {
-              strategyId: v.executionStrategyId,
-              symbol: v.symbol,
-              name: v.name,
-              oneClickExecutable: true,
-              supportedSourceAssets: v.supportedSourceAssets,
-            },
-            { sourceAsset: srcAsset, amountUi: state.vaultsDrawerAmountUi }
-          ).catch(() => {});
-        });
-        rightPane.appendChild(execBtn);
+      if (v.strategyKey) {
+        const text = isWithdraw
+          ? 'Review your strategy holdings and withdraw a percentage or get the original tokens.'
+          : 'Check the allocation and the minimum return for each wallet approval.';
+        rightPane.appendChild(el('p', 'sol-mon-foot', text));
+        const review = el('button', 'btn-pill-dark sol-vault-submit-btn',
+          isWithdraw ? 'Review withdrawal' : 'Review deposit in ' + srcAsset);
+        review.type = 'button';
+        review.dataset.strategyKey = v.strategyKey;
+        review.addEventListener('click', () => openStrategyDesk(v.strategyKey, isWithdraw ? 'withdraw' : 'deposit'));
+        rightPane.appendChild(review);
       } else {
+        const amtInputWrap = el('div', 'sol-vault-input-wrap');
+        const amtLabelRow = el('div', 'sol-vault-input-top');
+        amtLabelRow.appendChild(
+          el(
+            'span',
+            'sol-vault-input-label',
+            isWithdraw ? `Shares to burn (${v.receiptSymbol})` : `Amount (${srcAsset})`
+          )
+        );
+        const userBalVal = isWithdraw
+          ? Number(v.userPosition?.sharesUi || 0)
+          : Number(v.userPosition?.idleSourceUi || 0);
+        amtLabelRow.appendChild(
+          el(
+            'span',
+            'sol-vault-input-bal mono',
+            `Available: ${userBalVal > 0 ? userBalVal.toFixed(srcAsset === 'SOL' ? 3 : 2) : '0.00'}`
+          )
+        );
+        amtInputWrap.appendChild(amtLabelRow);
+
+        const amtInput = document.createElement('input');
+        amtInput.type = 'number';
+        amtInput.min = '0';
+        amtInput.step = srcAsset === 'SOL' ? '0.1' : '10';
+        amtInput.className = 'sol-vault-amount-input mono';
+        amtInput.id = `solVaultAmt_${v.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        amtInput.value = String(state.vaultsDrawerAmountUi ?? 1000);
+        amtInput.setAttribute('aria-label', isWithdraw ? 'Withdraw shares amount' : 'Deposit amount');
+        amtInput.addEventListener('input', () => {
+          const parsed = toFiniteNumber(amtInput.value);
+          if (parsed !== null && parsed >= 0) {
+            state.vaultsDrawerAmountUi = parsed;
+            const prevEl = rightPane.querySelector('[data-vault-preview-shares]');
+            const yrEl = rightPane.querySelector('[data-vault-preview-yr]');
+            const d30El = rightPane.querySelector('[data-vault-preview-30d]');
+            const savedEl = rightPane.querySelector('[data-vault-preview-saved]');
+            const sp = toFiniteNumber(v.sharePrice) || 1;
+            const outShares = sp > 0 ? parsed / sp : parsed;
+            const vApy = Number(v.apyPct || 0);
+            const vFee = Number(v.performanceFeeBps || 0);
+            if (prevEl) {
+              prevEl.textContent = isWithdraw
+                ? `${(parsed * sp).toFixed(4)} ${v.assetSymbol}`
+                : `${outShares.toFixed(4)} ${v.receiptSymbol}`;
+            }
+            if (d30El) {
+              const p30 = computeCompoundedVaultProfit(parsed, vApy, 30, vFee);
+              const p90 = computeCompoundedVaultProfit(parsed, vApy, 90, vFee);
+              d30El.textContent =
+                srcAsset === 'SOL'
+                  ? `+${p30.toFixed(4)} / +${p90.toFixed(4)} SOL`
+                  : `+${fmtSimUsd(p30)} / +${fmtSimUsd(p90)}`;
+            }
+            if (yrEl) {
+              const estYr = computeCompoundedVaultProfit(parsed, vApy, 365, vFee);
+              yrEl.textContent =
+                srcAsset === 'SOL'
+                  ? `+${estYr.toFixed(4)} SOL / yr`
+                  : `+${fmtSimUsd(estYr)} / yr`;
+            }
+            if (savedEl) {
+              const estYr = computeCompoundedVaultProfit(parsed, vApy, 365, vFee);
+              const curYr = computeCompoundedVaultProfit(parsed, vApy, 365, 1500);
+              const diff = Math.max(0, estYr - curYr);
+              savedEl.textContent =
+                srcAsset === 'SOL' ? `+${diff.toFixed(4)} SOL / yr` : `+${fmtSimUsd(diff)} / yr`;
+            }
+          }
+        });
+        amtInputWrap.appendChild(amtInput);
+
+        const quickRow = el('div', 'sol-vault-quick-row');
+        const presets = srcAsset === 'SOL' ? [1, 5, 25] : [1000, 5000, 10000];
+        for (const pAmt of presets) {
+          const qb = el(
+            'button',
+            'sol-vault-quick-btn mono',
+            srcAsset === 'SOL' ? `${pAmt} SOL` : `$${pAmt.toLocaleString('en-US')}`
+          );
+          qb.type = 'button';
+          qb.addEventListener('click', () => {
+            state.vaultsDrawerAmountUi = pAmt;
+            renderSolanaPositionMonitor();
+          });
+          quickRow.appendChild(qb);
+        }
+        if (userBalVal > 0) {
+          const maxBtn = el('button', 'sol-vault-quick-btn mono', 'MAX');
+          maxBtn.type = 'button';
+          maxBtn.addEventListener('click', () => {
+            state.vaultsDrawerAmountUi = userBalVal;
+            renderSolanaPositionMonitor();
+          });
+          quickRow.appendChild(maxBtn);
+        }
+        amtInputWrap.appendChild(quickRow);
+        rightPane.appendChild(amtInputWrap);
+
+        // Live Projection Summary (exact compounded 30D / 90D / 1Y + 0%-fee savings)
+        const curAmt = Math.max(0, Number(state.vaultsDrawerAmountUi || 0));
+        const sp = toFiniteNumber(v.sharePrice) || 1;
+        const estShares = sp > 0 ? curAmt / sp : curAmt;
+        const vApy = Number(v.apyPct || 0);
+        const vFee = Number(v.performanceFeeBps || 0);
+        const est30d = computeCompoundedVaultProfit(curAmt, vApy, 30, vFee);
+        const est90d = computeCompoundedVaultProfit(curAmt, vApy, 90, vFee);
+        const estYr = computeCompoundedVaultProfit(curAmt, vApy, 365, vFee);
+        const curYr = computeCompoundedVaultProfit(curAmt, vApy, 365, 1500);
+        const estSavedYr = Math.max(0, estYr - curYr);
+        const projBox = el('div', 'sol-vault-proj-box');
+        const projLine1 = el('div', 'sol-vault-proj-line');
+        projLine1.appendChild(el('span', '', isWithdraw ? 'Estimated Receive' : 'Estimated Receipt'));
+        const shVal = el(
+          'strong',
+          'mono tabular-nums',
+          isWithdraw
+            ? `${(curAmt * sp).toFixed(4)} ${v.assetSymbol}`
+            : `${estShares.toFixed(4)} ${v.receiptSymbol}`
+        );
+        shVal.dataset.vaultPreviewShares = '1';
+        projLine1.appendChild(shVal);
+        projBox.appendChild(projLine1);
+
+        const projLine1b = el('div', 'sol-vault-proj-line');
+        projLine1b.appendChild(el('span', '', 'Projected 30D / 90D Profit'));
+        const d30Val = el(
+          'strong',
+          'mono tabular-nums',
+          srcAsset === 'SOL'
+            ? `+${est30d.toFixed(4)} / +${est90d.toFixed(4)} SOL`
+            : `+${fmtSimUsd(est30d)} / +${fmtSimUsd(est90d)}`
+        );
+        d30Val.dataset.vaultPreview30d = '1';
+        projLine1b.appendChild(d30Val);
+        projBox.appendChild(projLine1b);
+
+        const projLine2 = el('div', 'sol-vault-proj-line');
+        projLine2.appendChild(el('span', '', 'Projected 1Y Net Profit'));
+        const yrVal = el(
+          'strong',
+          'mono tabular-nums is-emerald',
+          srcAsset === 'SOL'
+            ? `+${estYr.toFixed(4)} SOL / yr`
+            : `+${fmtSimUsd(estYr)} / yr`
+        );
+        yrVal.dataset.vaultPreviewYr = '1';
+        projLine2.appendChild(yrVal);
+        projBox.appendChild(projLine2);
+
+        const projLine2b = el('div', 'sol-vault-proj-line');
+        projLine2b.appendChild(el('span', '', 'Saved vs 15% Curator'));
+        const savedVal = el(
+          'strong',
+          'mono tabular-nums is-emerald',
+          srcAsset === 'SOL' ? `+${estSavedYr.toFixed(4)} SOL / yr` : `+${fmtSimUsd(estSavedYr)} / yr`
+        );
+        savedVal.dataset.vaultPreviewSaved = '1';
+        projLine2b.appendChild(savedVal);
+        projBox.appendChild(projLine2b);
+
+        const projLine3 = el('div', 'sol-vault-proj-line');
+        projLine3.appendChild(el('span', '', 'Turgalium Protocol Fee'));
+        projLine3.appendChild(el('strong', 'mono is-emerald', '0.00% ($0)'));
+        projBox.appendChild(projLine3);
+        rightPane.appendChild(projBox);
+
         const safeUrl = safeHttpsUrl(v.appUrl, OPPORTUNITY_ALLOWED_HOSTS);
         if (safeUrl) {
           const venueName =
@@ -5149,19 +5160,29 @@ function fmtCompactTvl(tvl) {
 }
 
 async function handleOpportunityInAppPark(strategyId) {
-  if (!strategyId) return;
-  const chosen =
-    state.strategies.find((s) => s.id === strategyId) ||
-    state.strategies.find((s) => s.id === 'jupsol') ||
-    state.strategies[0];
-  if (chosen) {
-    state.selectedStrategyId = chosen.id;
-    const sel = document.getElementById('yieldStrategySelect');
-    if (sel) sel.value = chosen.id;
+  if (!strategyId || state.yieldSigning) return;
+  if (['jupiter_lend_usdc', 'kamino_usdc'].includes(strategyId)) {
+    openStrategyDesk(strategyId);
+    return;
   }
+  const seq = ++state.yieldSeq;
+  state.yieldLoading = false;
+  if (!state.strategies.some(s => s.id === strategyId)) await loadSolanaYieldStrategies(true);
+  if (seq !== state.yieldSeq) return;
+  const chosen = state.strategies.find(s => s.id === strategyId);
+  if (!chosen) {
+    renderYieldParkCard();
+    showToast('The selected strategy is unavailable. Refresh the rates and try again.');
+    return;
+  }
+  state.selectedStrategyId = chosen.id;
+  state.yieldPlan = null;
+  const sel = document.getElementById('yieldStrategySelect');
+  if (sel) sel.value = chosen.id;
   renderYieldParkCard();
-  await runYieldParkRequest({ buildTransaction: false });
+  const plan = await runYieldParkRequest({ buildTransaction: false });
   document.getElementById('yieldParkCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (!plan) return;
   showToast(`Loaded ${chosen?.name || strategyId} quote below.`);
 }
 
@@ -5258,33 +5279,10 @@ async function fetchSolanaPositionMonitor({ address, refresh = false, silent = f
   }
 }
 
-async function handleMonitorParkIdleUsdc(amountUsdc) {
+function handleMonitorParkIdleUsdc(amountUsdc) {
   const parsed = Number(amountUsdc);
-  const depositAmount = Number.isFinite(parsed) && parsed >= 1 ? Number(parsed.toFixed(2)) : 100;
-  state.yieldAmountUsdc = depositAmount;
-  state.userEditedYieldAmount = true;
-
-  const preferredUsdcStrat =
-    state.strategies.find((s) => s.id === 'jupiter_lend_usdc') ||
-    state.strategies.find((s) => s.id === 'kamino_usdc') ||
-    state.strategies[0];
-  if (preferredUsdcStrat) {
-    state.selectedStrategyId = preferredUsdcStrat.id;
-    const sel = document.getElementById('yieldStrategySelect');
-    if (sel) sel.value = preferredUsdcStrat.id;
-  }
-  const amtIn = document.getElementById('yieldAmountInput');
-  if (amtIn) amtIn.value = String(depositAmount);
-  renderYieldParkCard();
-
-  const connectedSol = getConnectedSolanaAddress();
-  if (connectedSol) {
-    await runYieldParkRequest({ buildTransaction: true });
-    return;
-  }
-  await runYieldParkRequest({ buildTransaction: false });
-  document.getElementById('yieldParkCard')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  showToast('Quote ready — connect Phantom, Backpack, or Solflare to park USDC in 1 tap.');
+  const amount = Number.isFinite(parsed) && parsed > 0 ? Number(parsed.toFixed(6)) : '';
+  openStrategyDesk('jupiter_lend_usdc', 'deposit', amount);
 }
 
 async function handleMonitorContextualAction(pos) {
@@ -5295,8 +5293,7 @@ async function handleMonitorContextualAction(pos) {
     return;
   }
   if (actionType === 'park_usdc') {
-    const amt = Number(pos?.balanceUi || pos?.usdValue || state.monitorData?.summary?.usdcBalance || 100);
-    await handleMonitorParkIdleUsdc(amt);
+    handleMonitorParkIdleUsdc(pos?.balanceUi ?? state.monitorData?.summary?.usdcBalance);
     return;
   }
   if (actionType === 'sweep_dust') {
@@ -6339,7 +6336,7 @@ function renderSolanaIntelPanel(activeAddr) {
   const scDeployed = Boolean(
     sc?.deployed === true || sc?.solana?.deployed === true || sc?.evm?.deployed === true
   );
-  const scLabel = scDeployed ? 'On-Chain Live · Verified' : 'On-Chain Ready · Verified';
+  const scLabel = scDeployed ? 'Scoring model · On-chain' : 'Scoring model · Off-chain';
   const scPill = el('span', `sol-intel-chip ${scDeployed ? 'is-emerald' : 'is-ice'} mono`);
   scPill.id = 'solIntelContractStatus';
   scPill.appendChild(createUiIcon('shield-check', 12));
@@ -6571,7 +6568,12 @@ function renderSolanaIntelPanel(activeAddr) {
       const matchedExec = item.inAppStrategyId
         ? execByStrategyId.get(String(item.inAppStrategyId))
         : null;
-      if (matchedExec && matchedExec.oneClickExecutable) {
+      if (['jupiter_lend_usdc', 'kamino_usdc'].includes(item.inAppStrategyId)) {
+        const review = el('button', 'btn-pill-dark btn-sm sol-intel-alert-btn', 'Review deposit');
+        review.type = 'button';
+        review.addEventListener('click', () => openStrategyDesk(item.inAppStrategyId));
+        card.appendChild(review);
+      } else if (matchedExec && matchedExec.oneClickExecutable) {
         const isBusy = state.intelExecutingId === matchedExec.strategyId;
         const deployBtn = el('button', 'btn-pill-dark btn-sm sol-intel-alert-btn');
         deployBtn.type = 'button';
@@ -6724,13 +6726,13 @@ function renderSolanaIntelPanel(activeAddr) {
         : 'Moderate · No IL';
       metaRow.appendChild(el('span', `sol-mon-cat-badge ${riskCls}`, riskTxt));
 
-      if (strat.smartContractGuard?.ready) {
+      if (scDeployed && strat.smartContractGuard?.ready) {
         const guardBadge = el('span', 'sol-intel-guard-pill mono');
         guardBadge.appendChild(createUiIcon('shield-check', 11));
         guardBadge.appendChild(el('span', '', 'Guard Ready · 0% Fee'));
         const pdaShort = strat.smartContractGuard.strategyRecordPda
           ? shortAddr(strat.smartContractGuard.strategyRecordPda)
-          : 'PDA verified';
+          : 'No address';
         guardBadge.title = `On-chain AssertStrategyGuard ready (${pdaShort}) · max staleness ${strat.smartContractGuard.maxStalenessSlots ?? '—'} slots · deployed: ${scDeployed ? 'true' : 'false'}`;
         metaRow.appendChild(guardBadge);
       }
@@ -6790,7 +6792,13 @@ function renderSolanaIntelPanel(activeAddr) {
 
       // Right / Action Column (STRICT: 1-Click Execute ONLY if oneClickExecutable === true!)
       const actionCol = el('div', 'sol-intel-action-col');
-      if (strat.oneClickExecutable === true && strat.strategyId) {
+      if (['jupiter_lend_usdc', 'kamino_usdc'].includes(strat.strategyId)) {
+        const review = el('button', 'btn-pill-dark btn-sm sol-intel-exec-btn', 'Review deposit');
+        review.type = 'button';
+        review.dataset.intelReviewId = strat.strategyId;
+        review.addEventListener('click', () => openStrategyDesk(strat.strategyId));
+        actionCol.appendChild(review);
+      } else if (strat.oneClickExecutable === true && strat.strategyId) {
         const isBusy = state.intelExecutingId === strat.strategyId;
         const execBtn = el(
           'button',
@@ -7180,6 +7188,8 @@ function bindEvents() {
   });
 
   document.getElementById('yieldStrategySelect')?.addEventListener('change', (ev) => {
+    state.yieldSeq++;
+    state.yieldLoading = false;
     state.selectedStrategyId = String(ev.target.value || 'jupsol');
     state.yieldPlan = null;
     state.yieldError = null;
@@ -7188,6 +7198,8 @@ function bindEvents() {
   });
 
   document.getElementById('yieldAmountInput')?.addEventListener('input', (ev) => {
+    state.yieldSeq++;
+    state.yieldLoading = false;
     const val = Number(ev.target.value);
     state.userEditedYieldAmount = true;
     if (Number.isFinite(val) && val >= 0) {
@@ -7242,6 +7254,7 @@ function bindEvents() {
       state.yieldLastTx = null;
       state.yieldError = null;
       state.yieldLoading = false;
+      state.yieldSigning = false;
       state.dustScan = null;
       state.dustLastResult = null;
       state.dustError = null;
@@ -7362,9 +7375,7 @@ function bindEvents() {
     const overview = ev?.detail;
     if (!overview || typeof overview !== 'object') return;
     if (Array.isArray(overview.yieldStrategies) && overview.yieldStrategies.length > 0) {
-      state.strategies = overview.yieldStrategies;
-      state.strategiesLoaded = true;
-      populateYieldStrategySelect();
+      mergeYieldStrategies(overview.yieldStrategies);
     }
     if (overview.dust && typeof overview.dust === 'object') {
       state.dustSeq += 1;
@@ -7415,6 +7426,7 @@ function bindEvents() {
   });
 
   window.addEventListener('turgalium:open-sol-yield', () => {
+    activateStrategyDesk();
     if (!state.solLoopsData && !state.solLoopsLoading) {
       fetchSolanaLoopsData({
         principalSol: state.solLoopsPrincipalSol || 100,

@@ -1,14 +1,9 @@
+//! Offline regime and scoring model. The on-chain guard checks the actual trade balances.
 pub mod error;
 pub mod instruction;
 pub mod math;
 pub mod processor;
 pub mod state;
-
-#[cfg(not(feature = "no-entrypoint"))]
-use processor::process_instruction;
-
-#[cfg(not(feature = "no-entrypoint"))]
-solana_program::entrypoint!(process_instruction);
 
 #[cfg(test)]
 mod tests {

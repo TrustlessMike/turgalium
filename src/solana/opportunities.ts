@@ -1,3 +1,5 @@
+import { KAMINO_MAIN_USDC } from './kamino-market.js';
+import { SOLANA_JUPITER_LEND_JLUSDC_MINT } from './strategy-policy.js';
 import { PROTOCOL_FEE_BPS } from '../scanner/chains.js';
 import { BoundedTtlCache, InFlightCoalescer } from '../server/cache.js';
 import {
@@ -686,7 +688,8 @@ async function fetchLiveMarketSnapshot(
       const isStable = /USD|EUR/i.test(assetSym);
       const bucket: SolanaOpportunityBucket = isSol ? 'sol' : isStable ? 'stablecoin' : 'other';
       const inAppStrategyId: SolanaInAppStrategyId | null =
-        assetSym.toUpperCase() === 'USDC' ? 'jupiter_lend_usdc' : null;
+        entry?.address === SOLANA_JUPITER_LEND_JLUSDC_MINT && (assetObj?.address ?? entry?.assetAddress) === SOLANA_USDC_MINT
+          ? 'jupiter_lend_usdc' : null;
 
       const item: SolanaOpportunityItem = {
         id: `jup-lend:${sanitizeText(entry?.address, assetSym, 48)}`,
@@ -912,7 +915,8 @@ async function fetchLiveMarketSnapshot(
         const isStable = /^(USDC|USDT|PYUSD|USDS|USDG|EURC)$/i.test(symbol);
         if (isSol || isStable) {
           const inAppStrategyId: SolanaInAppStrategyId | null =
-            marketId === 'main' && symbol.toUpperCase() === 'USDC' ? 'kamino_usdc' : null;
+            marketId === 'main' && r?.reserve === KAMINO_MAIN_USDC.reserve && mint === SOLANA_USDC_MINT
+              ? 'kamino_usdc' : null;
           const bucket: SolanaOpportunityBucket = isSol ? 'sol' : 'stablecoin';
           const item: SolanaOpportunityItem = {
             id: `kamino-supply:${marketId}:${symbol.toUpperCase()}`,
@@ -1124,7 +1128,7 @@ export function buildPersonalizedSolanaInsights(
         severity: 'opportunity',
         assetSymbol: pos.symbol,
         title: `Deploy idle ${pos.symbol} into ${bestLowRiskStable.protocol} (+${bestLowRiskStable.apyPct.toFixed(2)}% APY)`,
-        detail: `$${usd.toLocaleString('en-US', { maximumFractionDigits: 2 })} idle ${pos.symbol} can earn ~$${annualGain.toLocaleString('en-US', { maximumFractionDigits: 2 })}/yr in a principal-safe vault.`,
+        detail: `$${usd.toLocaleString('en-US', { maximumFractionDigits: 2 })} idle ${pos.symbol} can earn ~$${annualGain.toLocaleString('en-US', { maximumFractionDigits: 2 })}/yr at the current rate. The rate can change and you can lose money.`,
         currentProtocol: pos.protocol,
         currentRatePct: 0,
         targetProtocol: bestLowRiskStable.protocol,

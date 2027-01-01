@@ -1,4 +1,6 @@
 import { PublicKey } from '@solana/web3.js';
+import { KAMINO_MAIN_USDC } from './kamino-market.js';
+import { KAMINO_SHARES } from './strategy-policy.js';
 import { SOLANA_TOKEN_PROGRAM_ID, solanaAddressToBytes32 } from '../bridge/cctp.js';
 import {
   SOLANA_EMPTY_ATA_RENT_LAMPORTS,
@@ -704,6 +706,12 @@ export const SOLANA_KNOWN_ASSETS: Readonly<Record<string, KnownSolanaAssetMeta>>
   },
 
   // Yield / Liquidity Vault Tokens
+  [KAMINO_MAIN_USDC.collateral]: {
+    mint: KAMINO_MAIN_USDC.collateral, symbol: 'Kamino USDC cTokens', name: 'Kamino Main Market USDC',
+    protocol: 'Kamino Finance', protocolId: 'kamino', logoKey: 'kamino', category: 'lending',
+    riskTier: 'low', isProtected: true, underlyingMint: SOLANA_USDC_MINT,
+    appUrl: 'https://app.kamino.finance/lending',
+  },
   '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4': {
     mint: '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4',
     symbol: 'JLP',
@@ -2894,6 +2902,7 @@ async function computeFreshSolanaPositionMonitor(
     (m) => !Object.hasOwn(SOLANA_KNOWN_ASSETS, m) && !jupLendMetaRes.map.has(m)
   );
   const hasKaminoObligations = kaminoObligationsRes.obligations.length > 0;
+  const hasReserveTokens = heldMints.includes(KAMINO_MAIN_USDC.collateral);
 
   // Include underlying mints of held Jupiter Lend / Save / Meteora / Marginfi tokens in price fetch
   const mintsToPrice = new Set<string>(allRelevantMints);
@@ -2909,6 +2918,7 @@ async function computeFreshSolanaPositionMonitor(
     priceRes,
     sanctumRes,
     kaminoReservesRes,
+    reserveSupply,
     kaminoVaultsRes,
     saveRes,
     meteoraRes,
@@ -2926,9 +2936,13 @@ async function computeFreshSolanaPositionMonitor(
           solValueDegraded: false,
           apyDegraded: false,
         }),
-    hasKaminoObligations
+    hasKaminoObligations || hasReserveTokens
       ? fetchKaminoReservesMap(fetchFn, timeoutMs, skipMetaCache)
       : Promise.resolve({ map: new Map<string, KaminoReserveInfo>(), degraded: false }),
+    hasReserveTokens
+      ? solanaRpcCallWithFailover<{value:{amount:string;decimals:number}}>(fetchFn, rpcUrls, 'getTokenSupply',
+          [KAMINO_MAIN_USDC.collateral,{commitment:'confirmed'}],timeoutMs)
+      : null,
     unknownHeldMints.length > 0
       ? fetchKaminoVaultsMap(fetchFn, timeoutMs, skipMetaCache)
       : Promise.resolve({ map: new Map<string, KaminoVaultInfo>(), degraded: false }),
@@ -3183,6 +3197,35 @@ async function computeFreshSolanaPositionMonitor(
       }
     }
 
+    // A reserve cToken and a Prime vault share have different prices and exit paths.
+    if (acc.mint === KAMINO_MAIN_USDC.collateral) {
+      const reserve=kaminoReservesRes.map.get(KAMINO_MAIN_USDC.reserve);
+      const supply=reserveSupply?.ok ? reserveSupply.result?.value : null;
+      const issued=supply?.decimals===6 ? Number(supply.amount)/1e6 : 0;
+      if (reserve?.liquidityTokenMint===SOLANA_USDC_MINT) {
+        if (reserve.totalSupplyUsd>0 && Number.isFinite(issued) && issued>0) {
+          priceUsd=reserve.totalSupplyUsd/issued;
+          priceSource='protocol';
+        }
+        if (reserve.supplyApyPct!==null) {
+          compoundingModel='continuous';
+          supplyApyPct=apyPct=reserve.supplyApyPct;
+          baseAprPct=supplyAprPct=aprPct=reserve.supplyAprPct;
+          rewardAprPct=0;
+          apySource='kamino';
+        }
+      }
+      if (priceUsd===null||apyPct===null) degradedSources.add('kamino_reserves');
+    }
+    if (acc.mint === KAMINO_SHARES && !kaminoVault) {
+      symbol='Kamino Prime shares';
+      name='Kamino USDC Prime';
+      protocol='Kamino Finance';
+      protocolId=logoKey='kamino';
+      category='lending';
+      isProtected=true;
+      appUrl='https://app.kamino.finance/earn';
+    }
     // D) Kamino kVault Share Tokens (continuous compounding)
     if (kaminoVault) {
       const kvMetrics = kaminoVaultMetricsByMint.get(acc.mint);
@@ -3781,7 +3824,7 @@ async function computeFreshSolanaPositionMonitor(
       id: 'park_usdc',
       type: 'park_usdc',
       label: 'Park Idle USDC',
-      detail: `Deploy $${round2(usdcBalance).toLocaleString('en-US')} idle USDC into principal-safe yield`,
+      detail: `Review lending options for $${round2(usdcBalance).toLocaleString('en-US')} in idle USDC. Capital is at risk.`,
       estimatedValueUsd: round2(usdcBalance),
       estimatedSol: null,
       priority: 2,

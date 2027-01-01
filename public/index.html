@@ -23,6 +23,7 @@
     <link rel="stylesheet" href="/preservation.css?v=13" data-turgalium-preservation-css="1" />
     <link rel="stylesheet" href="/portfolio-monte-carlo.css?v=10" />
     <link rel="stylesheet" href="/summary.css?v=3" />
+    <link rel="stylesheet" href="/strategy-desk.css?v=1" />
   </head>
   <body>
     <a href="#top" class="skip-to-content">Skip to main content</a>
@@ -602,7 +603,7 @@
                 <div class="ptool-card-body" id="rentVacuumBody" aria-live="polite"></div>
               </article>
 
-              <!-- Card 2: Earn on Solana (100% Principal-Safe) -->
+              <!-- Card 2: Earn on Solana -->
               <article class="ptool-card" id="yieldParkCard">
                 <div class="ptool-card-head">
                   <div>
@@ -610,7 +611,7 @@
                       <img src="/logos/usdc.svg" width="16" height="16" alt="" class="chain-logo-sm" id="yieldStrategyLogoImg" />
                       <h3>Earn on Solana</h3>
                     </div>
-                    <p class="ptool-card-sub">100% principal-safe Solana yield</p>
+                    <p class="ptool-card-sub">Solana yield with variable rates and risk</p>
                   </div>
                   <span class="ptool-badge is-emerald" id="yieldApyBadge">~7.1% Est. APY</span>
                 </div>
@@ -621,7 +622,7 @@
                       <select id="yieldStrategySelect" class="ptool-select" aria-label="Solana yield strategy">
                         <option value="jupsol" selected>Jupiter Staked SOL (JupSOL)</option>
                         <option value="jupiter_lend_usdc">Jupiter Lend USDC (jlUSDC)</option>
-                        <option value="kamino_usdc">Kamino USDC Lending Vault</option>
+                        <option value="kamino_usdc">Kamino USDC Lending</option>
                       </select>
                     </label>
                     <label class="ptool-field ptool-field-amount">
@@ -639,7 +640,7 @@
                     </label>
                   </div>
                   <div class="ptool-yield-meta-row">
-                    <span class="ptool-principal-pill">100% Principal-Safe · 0% Fee</span>
+                    <span class="ptool-principal-pill">Capital at risk · 0% Turgalium fee</span>
                     <button type="button" class="btn-outline-sm ptool-inline-btn" id="previewYieldBtn">Preview Quote</button>
                   </div>
                 </div>
@@ -1063,6 +1064,7 @@
         <!-- VIEW 6: DEDICATED PURE SOL-DENOMINATED YIELD LAB        -->
         <!-- ======================================================= -->
         <section class="view-pane" id="view-sol-yield" aria-label="SOL Yield Desk">
+          <div id="strategyDesk" aria-label="Manage Solana strategies" role="region"></div>
           <div id="solYieldStandaloneHost"></div>
         </section>
 
@@ -1308,7 +1310,7 @@
 
     <div class="toast-host" id="toastRegion" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=48"></script>
+    <script type="module" src="/app.js?v=49"></script>
     <script type="module" src="/icon-motion.js?v=2"></script>
     <script type="module" src="/portfolio-monte-carlo-ui.js?v=9"></script>
   </body>

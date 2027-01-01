@@ -28,6 +28,10 @@ import {
 } from '../solana/position-monitor.js';
 import { fetchSolanaOpportunities } from '../solana/opportunities.js';
 import { fetchSolanaVaults } from '../solana/vaults.js';
+import { catalog, strategyPlan } from '../solana/strategy-plans.js';
+import { prepareStep } from '../solana/strategy-execution.js';
+import { receipt, ReviewError } from '../solana/strategy-rpc.js';
+import { guardedState } from '../solana/strategy-guarded.js';
 import { fetchLiveSolanaProfitSimulation } from '../solana/profit-simulator.js';
 import {
   fetchLiveHighProbabilitySimulation,
@@ -113,6 +117,36 @@ export interface SolanaRouteContext {
  */
 export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boolean> {
   const { method, pathname, url, req, reply, readJsonBody, overviewCoalescer } = ctx;
+
+  if (method === 'GET' && pathname === '/api/solana/strategies') {
+    reply(200, await catalog());
+    return true;
+  }
+  const reviewRoutes = {
+    '/api/solana/strategies/plan': strategyPlan,
+    '/api/solana/strategies/prepare': prepareStep,
+    '/api/solana/strategies/receipt': receipt,
+    '/api/solana/strategies/guarded': guardedState,
+    '/api/solana/strategies/multiply': async (body:Record<string,unknown>) =>
+      (await import('../solana/strategy-multiply.js')).prepareMultiply(body),
+  };
+  if (method === 'POST' && Object.hasOwn(reviewRoutes, pathname)) {
+    const body = await readJsonBody<unknown>(req, 4096);
+    if (!isPlainRecord(body) || (body.protocolFeeBps !== undefined && body.protocolFeeBps !== 0) ||
+        ['transaction', 'instructions', 'programId', 'cluster', 'slippageBps', 'priorityFeeMicroLamports', 'rpcUrl']
+          .some(key => Object.hasOwn(body, key))) {
+      reply(400, {error:'Use the fixed mainnet route and zero protocol fee.'});
+      return true;
+    }
+    try {
+      reply(200, await reviewRoutes[pathname as keyof typeof reviewRoutes](body));
+    } catch (err) {
+      reply(err instanceof ReviewError ? 400 : 502, {
+        error:err instanceof ReviewError ? err.message : 'Could not verify the strategy. Refresh to try again.',
+      });
+    }
+    return true;
+  }
 
   if (method === 'GET' && pathname === '/api/solana/yield-strategies') {
     const includeAllParam = (url.searchParams.get('includeAll') ?? '').trim().toLowerCase();
@@ -474,7 +508,7 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       }
     }
     try {
-      const result = await fetchSolanaVaults({ address: cleanAddress, refresh });
+      const result = await fetchSolanaVaults({ address: cleanAddress, refresh, verifyPrograms:true });
       reply(200, result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch Solana vaults.';
@@ -523,6 +557,7 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
       const result = await fetchSolanaVaults({
         address: cleanAddress,
         refresh: rawBody.refresh === true,
+        verifyPrograms: true,
       });
       reply(200, result);
     } catch (err) {
@@ -856,6 +891,10 @@ export async function handleSolanaRoutes(ctx: SolanaRouteContext): Promise<boole
         priorityFeeMicroLamports: rawBody.priorityFeeMicroLamports as number | undefined,
         solPriceUsd: (rawBody.solPriceUsd as number | null | undefined) ?? undefined,
       });
+      if (plan.review) {
+        reply(200,plan);
+        return true;
+      }
       const smartContractGuard = await buildSmartContractGuardPreview({
         strategyId: plan.strategyId,
         apyPct: plan.rates.apyPct,

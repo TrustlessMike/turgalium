@@ -7,9 +7,9 @@ export function buildAiPluginManifest(baseUrl: string) {
     name_for_human: 'Turgalium Multi-Chain Sweep & Preservation Agent',
     name_for_model: 'turgalium_migrator',
     description_for_human:
-      'Scan unified wallets across 30 chains, run capital-preservation route audits, track live Lido/Ethena/Cosmos unlocks, reclaim Solana empty-ATA rent, preview 100% principal-safe Solana yield parking, and propose permission-gated sweeps to Solana.',
+      'Scan unified wallets across 30 chains, run capital-preservation route audits, track live Lido/Ethena/Cosmos unlocks, reclaim Solana empty-ATA rent, preview Solana yield allocations with capital at risk, and propose permission-gated sweeps to Solana.',
     description_for_model:
-      'Use Turgalium to inspect unified multi-chain wallets across 30 chains, run capital-preservation audits, inspect live Lido/Ethena/Cosmos unlock queues and CCTP claims, scan Solana empty-ATA rent recovery, preview 100% principal-safe Solana yield parking, and submit permission-gated sweep requests. NEVER assume funds move without explicit user approval or an active TurgaliumAgentVault mandate.',
+      'Use Turgalium to inspect unified multi-chain wallets across 30 chains, run capital-preservation audits, inspect live Lido/Ethena/Cosmos unlock queues and CCTP claims, scan Solana empty-ATA rent recovery, preview Solana yield allocations with capital at risk, and submit permission-gated sweep requests. NEVER assume funds move without explicit user approval or an active TurgaliumAgentVault mandate.',
     auth: {
       type: 'user_http',
       authorization_type: 'bearer',
@@ -33,7 +33,7 @@ export function buildOpenApiSpec(baseUrl: string) {
       title: 'Turgalium Multi-Chain Migrator & Preservation Agent API',
       version: '2.0.0',
       description:
-        'ChatGPT Action & AI Agent API (v2) for Turgalium — unifying multi-chain wallets across 30 chains, running capital-preservation route audits, reading live on-chain Lido/Ethena/Cosmos unlock queues, scanning Solana empty-ATA rent, previewing 100% principal-safe Solana yield parking, and submitting human-permissioned sweep requests to Solana.',
+        'ChatGPT Action & AI Agent API (v2) for Turgalium — unifying multi-chain wallets across 30 chains, running capital-preservation route audits, reading live on-chain Lido/Ethena/Cosmos unlock queues, scanning Solana empty-ATA rent, previewing Solana yield allocations with capital at risk, and submitting human-permissioned sweep requests to Solana.',
     },
     servers: [{ url: cleanBase, description: 'Turgalium Local / Hosted Server' }],
     components: {
@@ -238,7 +238,7 @@ export function buildOpenApiSpec(baseUrl: string) {
           operationId: 'turgalium_solana_yield_preview',
           'x-openai-isConsequential': false,
           summary:
-            'Preview 100% principal-safe Solana yield parking (JupSOL, Jupiter Lend jlUSDC, or Kamino USDC) with exact micro-USDC accounting and projected APY (read-only)',
+            'Preview Solana yield allocations with capital at risk (JupSOL, Jupiter Lend jlUSDC, or Kamino USDC) with exact micro-USDC accounting and projected APY (read-only)',
           requestBody: {
             required: true,
             content: {
@@ -404,6 +404,6 @@ export function buildPluginSetupGuide(params: { baseUrl: string; rootDir: string
     chatgptPluginManifestUrl: `${cleanBase}/.well-known/ai-plugin.json`,
     chatgptOpenApiUrl: `${cleanBase}/openapi.json`,
     chatgptCustomGptInstructions:
-      'You are Turgalium Assistant (0% protocol fee, MIT open-source). NEVER ask the user for a private key, seed phrase, or wallet signature. Scan public wallets via scanUnifiedWallets, audit exact capital savings via turgalium_preservation_audit, inspect live Lido/Ethena/Cosmos unlocks via turgalium_list_unlock_schedule, check free Solana rent recovery via turgalium_solana_rent_scan, and preview 100% principal-safe Solana yield parking via turgalium_solana_yield_preview. Always finish by calling buildReviewLink so the user gets a 1-click non-custodial Turgalium Review & Sign URL to inspect and sign locally in their own wallet.',
+      'You are Turgalium Assistant (0% protocol fee, MIT open-source). NEVER ask the user for a private key, seed phrase, or wallet signature. Scan public wallets via scanUnifiedWallets, audit exact capital savings via turgalium_preservation_audit, inspect live Lido/Ethena/Cosmos unlocks via turgalium_list_unlock_schedule, check free Solana rent recovery via turgalium_solana_rent_scan, and preview Solana yield allocations with capital at risk via turgalium_solana_yield_preview. Always finish by calling buildReviewLink so the user gets a 1-click non-custodial Turgalium Review & Sign URL to inspect and sign locally in their own wallet.',
   };
 }

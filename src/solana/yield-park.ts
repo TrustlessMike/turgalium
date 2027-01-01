@@ -1,16 +1,14 @@
+import { KAMINO_MAIN_USDC } from './kamino-market.js';
 import { VersionedTransaction } from '@solana/web3.js';
 import { solanaAddressToBytes32 } from '../bridge/cctp.js';
 import { PROTOCOL_FEE_BPS } from '../scanner/chains.js';
 
-export const SOLANA_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-export const SOLANA_WSOL_MINT = 'So11111111111111111111111111111111111111112';
-export const SOLANA_JUPSOL_MINT = 'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v';
-export const SOLANA_JITOSOL_MINT = 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn';
-export const SOLANA_MSOL_MINT = 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So';
-export const SOLANA_INF_MINT = '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm';
-export const SOLANA_HYLOSOL_MINT = 'hy1oXYgrBW6PVcJ4s6s2FKavRdwgWTXdfE69AxT7kPT';
-export const SOLANA_JLP_MINT = '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4';
-export const SOLANA_JUPITER_LEND_JLUSDC_MINT = '9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D';
+import {
+  SOLANA_USDC_MINT, SOLANA_WSOL_MINT, SOLANA_JUPSOL_MINT, SOLANA_JITOSOL_MINT, SOLANA_MSOL_MINT, SOLANA_INF_MINT, SOLANA_HYLOSOL_MINT, SOLANA_JLP_MINT, SOLANA_JUPITER_LEND_JLUSDC_MINT
+} from './strategy-policy.js';
+export {
+  SOLANA_USDC_MINT, SOLANA_WSOL_MINT, SOLANA_JUPSOL_MINT, SOLANA_JITOSOL_MINT, SOLANA_MSOL_MINT, SOLANA_INF_MINT, SOLANA_HYLOSOL_MINT, SOLANA_JLP_MINT, SOLANA_JUPITER_LEND_JLUSDC_MINT
+} from './strategy-policy.js';
 
 export const JUPITER_SWAP_LITE_BASE = 'https://lite-api.jup.ag/swap/v1';
 export const JUPITER_SWAP_PRO_BASE = 'https://api.jup.ag/swap/v1';
@@ -52,7 +50,7 @@ export interface SolanaYieldStrategyMeta {
   outputMint: string | null;
   outputDecimals: number;
   assetClass: 'liquid_staked_sol' | 'usdc_savings' | 'perps_lp';
-  executionMode: 'jupiter_swap_v0' | 'vault_deposit_preview';
+  executionMode: 'jupiter_swap_v0' | 'strategy_review';
   compoundingModel?: YieldParkCompoundingModel;
   compoundingPeriodsPerYear?: number;
   supportedSourceAssets?: SolanaSourceAsset[];
@@ -236,7 +234,7 @@ export const SOLANA_ALL_STRATEGIES: Readonly<Record<SolanaYieldStrategyId, Solan
       outputMint: SOLANA_JUPITER_LEND_JLUSDC_MINT,
       outputDecimals: 6,
       assetClass: 'usdc_savings',
-      executionMode: 'vault_deposit_preview',
+      executionMode: 'strategy_review',
       compoundingModel: 'continuous',
       compoundingPeriodsPerYear: 0,
       supportedSourceAssets: ['USDC'],
@@ -250,13 +248,13 @@ export const SOLANA_ALL_STRATEGIES: Readonly<Record<SolanaYieldStrategyId, Solan
     },
     kamino_usdc: {
       id: 'kamino_usdc',
-      name: 'Kamino USDC Lending Vault',
+      name: 'Kamino USDC Lending',
       protocol: 'Kamino Finance',
-      symbol: 'kUSDC',
-      outputMint: null,
+      symbol: 'Kamino USDC cTokens',
+      outputMint: KAMINO_MAIN_USDC.collateral,
       outputDecimals: 6,
       assetClass: 'usdc_savings',
-      executionMode: 'vault_deposit_preview',
+      executionMode: 'strategy_review',
       compoundingModel: 'continuous',
       compoundingPeriodsPerYear: 0,
       supportedSourceAssets: ['USDC'],
@@ -265,7 +263,7 @@ export const SOLANA_ALL_STRATEGIES: Readonly<Record<SolanaYieldStrategyId, Solan
       riskTier: 'low',
       preservesUsdPeg: true,
       description:
-        'Supply preserved USDC into Kamino Main Market USDC reserve for automated USD lending yield with instant liquidity.',
+        'Lend USDC in Kamino Main Market and receive cTokens. Withdrawals depend on reserve liquidity.',
       appUrl: 'https://app.kamino.finance/lending',
     },
   });
@@ -328,7 +326,19 @@ export interface BuildSolanaYieldParkParams {
   timeoutMs?: number;
 }
 
+type LendingReview = Awaited<ReturnType<typeof import('./strategy-execution.js').prepareLendingDeposit>>;
+
+async function lendingReview(owner:string, id:SolanaYieldStrategyId, amount:string, slippage:number, priority?:number) {
+  if (id!=='jupiter_lend_usdc' && id!=='kamino_usdc') throw new Error('Unsupported lending strategy.');
+  if (slippage!==50 || (priority!==undefined && priority!==5000)) {
+    throw new Error('Lending reviews use fixed limits of 50 bps and 5000 micro-lamports per compute unit.');
+  }
+  const {prepareLendingDeposit}=await import('./strategy-execution.js');
+  return prepareLendingDeposit(owner,id,amount);
+}
+
 export interface SolanaYieldParkPlan {
+  executionMode?: SolanaYieldStrategyMeta['executionMode'];
   planVersion: 'turgalium-solana-yield-park-v1';
   protocolFeeBps: number;
   ownerAddress: string;
@@ -350,6 +360,7 @@ export interface SolanaYieldParkPlan {
   };
   jupiterQuote: JupiterSwapQuoteSummary | null;
   transaction: YieldParkTransactionPayload | null;
+  review?: LendingReview;
   warnings: string[];
 }
 
@@ -372,7 +383,7 @@ export interface SolanaStrategyExecuteResult {
   protocolFeeBps: number;
   ownerAddress: string;
   strategyId: SolanaYieldStrategyId;
-  executionMode: 'jupiter_swap_v0' | 'vault_deposit_preview';
+  executionMode: 'jupiter_swap_v0' | 'strategy_review';
   oneClickExecutable: boolean;
   sourceAsset: SolanaSourceAsset;
   inputMint: string;
@@ -403,6 +414,7 @@ export interface SolanaStrategyExecuteResult {
   quote: Omit<JupiterSwapQuoteSummary, 'rawQuoteResponse'> | null;
   transactionBase64: string | null;
   transaction: YieldParkTransactionPayload | null;
+  review?: LendingReview;
   warnings: string[];
 }
 
@@ -416,7 +428,7 @@ export function listAllSolanaYieldStrategies(): SolanaYieldStrategyMeta[] {
 
 /**
  * Computes exact integer micro-USDC preservation allocation so `yieldUsdcRaw + liquidReserveRaw === totalUsdcRaw`
- * with zero floating-point drift. Defaults to 100% principal-safe yield parking (`50 <= preservePct <= 100`).
+ * with zero floating-point drift. Defaults to 100% allocation to yield (`50 <= preservePct <= 100`).
  */
 export function calculateYieldPreservationSplit(
   totalUsdcAmount: number,
@@ -590,14 +602,9 @@ export async function fetchLiveStrategyRate(
       );
       if (!res.ok || !Array.isArray(res.data)) return null;
       for (const item of res.data) {
-        const symbol = String(item?.symbol ?? item?.asset?.toString() ?? '').toUpperCase();
         const assetObj = item?.asset as Record<string, unknown> | undefined;
         const underlyingAddress = String(assetObj?.address ?? item?.assetAddress ?? '');
-        if (
-          underlyingAddress === SOLANA_USDC_MINT ||
-          symbol === 'JLUSDC' ||
-          symbol === 'USDC'
-        ) {
+        if (underlyingAddress === SOLANA_USDC_MINT && item?.address === SOLANA_JUPITER_LEND_JLUSDC_MINT) {
           // Jupiter Lend `totalRate`/`supplyRate` is continuous APR in bps -> convert to exact APY!
           const rawField = item?.totalRate ?? item?.supplyRate ?? item?.apy;
           const rawRate = Number(rawField ?? NaN);
@@ -632,13 +639,8 @@ export async function fetchLiveStrategyRate(
       Math.min(timeoutMs, 2_500)
     );
     if (!res.ok || !Array.isArray(res.data)) return null;
-    const usdcCandidates = res.data
-      .filter((reserve) => {
-        const tokenSym = String(reserve?.liquidityToken ?? reserve?.symbol ?? '').toUpperCase();
-        const mint = String(reserve?.liquidityTokenMint ?? '');
-        return mint === SOLANA_USDC_MINT || tokenSym === 'USDC';
-      })
-      .sort((a, b) => Number(b?.totalSupplyUsd ?? 0) - Number(a?.totalSupplyUsd ?? 0));
+    const usdcCandidates = res.data.filter(reserve =>
+      reserve?.liquidityTokenMint === SOLANA_USDC_MINT && reserve?.reserve === KAMINO_MAIN_USDC.reserve);
     for (const reserve of usdcCandidates) {
       const rawApy = Number(reserve?.supplyApy ?? reserve?.apy ?? NaN);
       if (Number.isFinite(rawApy) && rawApy > 0) {
@@ -667,7 +669,7 @@ export async function fetchLiveSavingsApy(
 }
 
 /**
- * Returns core principal-safe Solana yield strategies enriched with live APR & APY lookups
+ * Returns core Solana yield strategies enriched with live APR & APY lookups
  * fetched in parallel (with graceful fallback to baseline estimates).
  */
 export async function fetchSolanaYieldStrategiesWithLiveApy(opts?: {
@@ -892,12 +894,12 @@ async function quoteAndBuildJupiterV0Swap(params: {
 }
 
 /**
- * Builds a 1-click Post-Arrival Solana Yield Parking plan with strict principal-safe
- * allocation math (default 100% Preserved Yield, configurable 50–100%):
+ * Builds a post-arrival yield plan. The allocation percentage controls how much
+ * of the input is invested. It does not guarantee repayment:
  *  - Liquid strategies (`jupsol`, `jitosol`, `msol`, `inf`, `hylosol`, `jlp`): fetches live
  *    Jupiter Swap API quote (`USDC|SOL -> target`) and optionally builds & verifies an unsigned
  *    `VersionedTransaction` (V0) via Jupiter `/swap` with 0% Turgalium fee.
- *  - Vault strategies (`jupiter_lend_usdc`, `kamino_usdc`): returns live APR/APY & allocation preview.
+ *  - Lending strategies return a simulated, wallet-reviewed deposit when requested.
  */
 export async function buildSolanaYieldParkPlan(
   params: BuildSolanaYieldParkParams
@@ -961,6 +963,7 @@ export async function buildSolanaYieldParkPlan(
   let apySource: 'live' | 'baseline_estimate' = 'baseline_estimate';
   let jupiterQuote: JupiterSwapQuoteSummary | null = null;
   let transaction: YieldParkTransactionPayload | null = null;
+  let review: LendingReview | undefined;
 
   if (strategy.executionMode === 'jupiter_swap_v0' && strategy.outputMint) {
     const inputMint = sourceAsset === 'SOL' ? SOLANA_WSOL_MINT : SOLANA_USDC_MINT;
@@ -994,9 +997,7 @@ export async function buildSolanaYieldParkPlan(
       }
     }
     if (params.buildTransaction) {
-      warnings.push(
-        `${strategy.name} returns a live APY & allocation preview; deposit directly via ${strategy.appUrl} or select a liquid swap strategy (jupsol, jitosol, msol, inf, hylosol, jlp) for an instant 1-click Jupiter Swap V0 transaction.`
-      );
+      review=await lendingReview(ownerClean,strategyId,split.yieldUsdcRaw,slippageBps,params.priorityFeeMicroLamports);
     }
   }
 
@@ -1025,7 +1026,9 @@ export async function buildSolanaYieldParkPlan(
       projectedDailyYieldUsd,
     },
     jupiterQuote,
+    executionMode: strategy.executionMode,
     transaction,
+    ...(review ? {review} : {}),
     warnings,
   };
 }
@@ -1123,6 +1126,7 @@ export async function buildSolanaStrategyExecutePlan(
 
   let quoteSummary: Omit<JupiterSwapQuoteSummary, 'rawQuoteResponse'> | null = null;
   let transaction: YieldParkTransactionPayload | null = null;
+  let review: LendingReview | undefined;
 
   if (strategy.executionMode === 'jupiter_swap_v0' && strategy.outputMint) {
     const [swapResult, liveRate] = await Promise.all([
@@ -1158,9 +1162,9 @@ export async function buildSolanaStrategyExecutePlan(
       apyPct = liveRate.apyPct;
       rateSource = 'live';
     }
-    warnings.push(
-      `${strategy.name} executes as a direct protocol vault deposit (preview only); open ${strategy.appUrl} to deposit directly.`
-    );
+    if (buildTx) {
+      review=await lendingReview(ownerClean,strategyId,amountRaw,slippageBps,params.priorityFeeMicroLamports);
+    }
   }
 
   const usdPrincipal =
@@ -1215,6 +1219,7 @@ export async function buildSolanaStrategyExecutePlan(
     quote: quoteSummary,
     transactionBase64: transaction?.swapTransactionBase64 ?? null,
     transaction,
+    ...(review ? {review} : {}),
     warnings,
   };
 }

@@ -241,7 +241,7 @@ export interface IntelligenceRankedStrategy {
   score: number;
   id: string;
   strategyId: SolanaInAppStrategyId | null;
-  executionMode: 'jupiter_swap_v0' | 'vault_deposit_preview' | 'external_only';
+  executionMode: 'jupiter_swap_v0' | 'strategy_review' | 'external_only';
   oneClickExecutable: boolean;
   protocol: string;
   protocolSlug: string;
@@ -1838,7 +1838,7 @@ export async function fetchSolanaIntelligence(
       strategyId && Object.hasOwn(SOLANA_ALL_STRATEGIES, strategyId)
         ? SOLANA_ALL_STRATEGIES[strategyId as SolanaYieldStrategyId]
         : null;
-    const executionMode: 'jupiter_swap_v0' | 'vault_deposit_preview' | 'external_only' = stratMeta
+    const executionMode: 'jupiter_swap_v0' | 'strategy_review' | 'external_only' = stratMeta
       ? stratMeta.executionMode
       : 'external_only';
     const oneClickExecutable = executionMode === 'jupiter_swap_v0';
@@ -2002,7 +2002,7 @@ export async function fetchSolanaIntelligence(
     },
     smartContracts: {
       deployed: false,
-      statusLabel: 'On-Chain Ready · Verified',
+      statusLabel: 'Scoring model · Off-chain',
       protocolFeeBps: 0,
       solana: {
         deployed: false,

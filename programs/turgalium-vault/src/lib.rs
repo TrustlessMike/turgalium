@@ -1,19 +1,4 @@
-//! Turgalium Zero-Fee AI-Curated Vault Program (Solana)
-//!
-//! Combines the proven on-chain architecture of:
-//!   - **Kamino Vaults (`kvault`)**: Multi-strategy `VaultAllocation[]` slots with target weights
-//!     summing to `10_000` bps, per-strategy `allocation_cap`, segregated `vault_admin` vs
-//!     `allocation_admin` curator permissions, and permissionless `InvestCrank` rebalancing.
-//!   - **Jupiter Lend Earn (`fToken` / Fluid Liquidity Layer)**: Accruing share exchange price
-//!     (`exchange_price_e12`, strictly non-decreasing on yield accrual), ERC-4626 virtual-offset
-//!     first-depositor inflation protection, and Automated Withdrawal Smoothing Limit
-//!     (`base_withdrawal_limit`, `expand_percent_bps`, `expand_duration_secs`).
-//!   - **Turgalium Zero-Fee & Intelligence Guarantees**:
-//!     - `PERFORMANCE_FEE_BPS = 0` and `MANAGEMENT_FEE_BPS = 0` hardcoded on-chain.
-//!     - Direct binding to `TurgaliumIntel` `regime_code` + SHA-256 `intel_policy_hash`.
-//!     - Anti-whiplash per-rebalance weight shift cap (`<= 1_500` bps) and minimum liquid buffer
-//!       (`>= 500` bps) so instant withdrawals stay funded.
-
+//! Offline pooled-share model. It has no token settlement and is never a deployed entrypoint.
 #![allow(unexpected_cfgs)]
 
 use solana_program::{
@@ -28,9 +13,6 @@ use solana_program::{
     sysvar::Sysvar,
 };
 use solana_system_interface::instruction as system_instruction;
-
-#[cfg(not(feature = "no-entrypoint"))]
-solana_program::entrypoint!(process_instruction);
 
 // =============================================================================
 // Constants & Hard Invariants

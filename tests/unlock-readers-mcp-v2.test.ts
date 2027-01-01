@@ -1004,7 +1004,7 @@ test('All 5 new MCP v2 tools execute cleanly end-to-end through handleMcpRequest
   assert.equal(rent.reclaimableSol, 0.0101964);
   assert.equal(rent.reclaimableUsd, 1.63);
 
-  // 4. turgalium_solana_yield_preview (100% Principal-Safe default + custom liquid reserve)
+  // 4. turgalium_solana_yield_preview (100% allocation default + custom liquid reserve)
   const yieldResp = (await handleMcpRequest(
     {
       jsonrpc: '2.0',

@@ -1,3 +1,6 @@
+import { ASSETS, KAMINO_PRIME, KAMINO_SHARES, type LegKey } from './strategy-policy.js';
+import { STRATEGY_PROGRAMS, type StrategyKey } from './strategy-programs.js';
+import { programStatus } from './strategy-rpc.js';
 import { PROTOCOL_FEE_BPS } from '../scanner/chains.js';
 import { BoundedTtlCache, InFlightCoalescer } from '../server/cache.js';
 import {
@@ -14,12 +17,10 @@ import {
 } from './opportunities.js';
 import {
   JUPITER_LEND_EARN_TOKENS_URL,
-  SOLANA_JUPSOL_MINT,
   SOLANA_USDC_MINT,
   SOLANA_WSOL_MINT,
 } from './yield-park.js';
 import {
-  deriveTurgaliumVaultPda,
   TURGALIUM_VAULT_DEPLOYMENT_STATUS,
   VAULT_MANAGEMENT_FEE_BPS,
   VAULT_PERFORMANCE_FEE_BPS,
@@ -35,6 +36,7 @@ export const DEFAULT_VAULTS_TIMEOUT_MS = 4_500;
 export type VaultProviderKind = 'turgalium' | 'jupiter_earn' | 'kamino_vault';
 
 export interface VaultAllocationLeg {
+  asset?: LegKey;
   id: string;
   label: string;
   protocol: string;
@@ -55,6 +57,7 @@ export interface VaultLiquidityProfile {
 }
 
 export interface SolanaVaultItem {
+  strategyKey?: StrategyKey;
   id: string;
   provider: VaultProviderKind;
   providerLabel: string;
@@ -123,7 +126,7 @@ export interface SolanaVaultsResponse {
   contracts: {
     solanaProgramId: string;
     evmContractName: string;
-    deployed: false;
+    deployed: boolean;
     statusLabel: string;
     performanceFeeBps: 0;
     managementFeeBps: 0;
@@ -395,7 +398,8 @@ async function fetchJupiterEarnVaults(
             : 'Unified liquidity pool',
       },
       oneClickExecutable: false,
-      executionStrategyId: assetSymbol.toUpperCase() === 'USDC' ? 'jupiter_lend_usdc' : null,
+      executionStrategyId: null,
+      ...(assetMint === SOLANA_USDC_MINT && receiptMint === ASSETS.jupiter_lend_usdc.mint ? {strategyKey:'jupiter_lend_usdc' as const} : {}),
       supportedSourceAssets: isStable ? ['USDC'] : ['SOL', 'USDC'],
       contractStatus: {
         deployed: true,
@@ -632,7 +636,9 @@ async function fetchKaminoCuratedVaults(
         smoothingLabel: 'On-demand KLend disinvest',
       },
       oneClickExecutable: false,
-      executionStrategyId: candidate.assetSymbol === 'USDC' ? 'kamino_usdc' : null,
+      executionStrategyId: null,
+      ...(candidate.address === KAMINO_PRIME && candidate.assetMint === SOLANA_USDC_MINT &&
+        candidate.state.sharesMint === KAMINO_SHARES ? {strategyKey:'kamino_prime_usdc' as const} : {}),
       supportedSourceAssets: isStable ? ['USDC'] : ['SOL', 'USDC'],
       contractStatus: {
         deployed: true,
@@ -662,7 +668,7 @@ function buildTurgaliumCuratedVaults(
 ): SolanaVaultItem[] {
   const out: SolanaVaultItem[] = [];
 
-  const SOL_LST_EXEC_MAP: Record<string, SolanaInAppStrategyId> = {
+  const SOL_LST_EXEC_MAP: Record<string, LegKey> = {
     HYLOSOL: 'hylosol',
     JITOSOL: 'jitosol',
     MSOL: 'msol',
@@ -692,38 +698,34 @@ function buildTurgaliumCuratedVaults(
   const seenSol = new Set<string>();
   for (const s of solCandidates) {
     const key = s.symbol.toUpperCase();
-    if (seenSol.has(key)) continue;
+    if (!Object.hasOwn(SOL_LST_EXEC_MAP,key) || seenSol.has(key)) continue;
     seenSol.add(key);
     pickedSol.push(s);
     if (pickedSol.length >= 3) break;
   }
 
-  const solWeightTemplate = pickedSol.length === 3 ? [45, 35, 20] : pickedSol.length === 2 ? [60, 40] : [100];
+  // A partial feed can still contribute to simulations. Only the full mix
+  // gets a strategy key and appears in the customer vault list.
+  const solWeightTemplate = pickedSol.length===3 ? [45,35,20] : pickedSol.length===2 ? [60,40] : [100];
   if (pickedSol.length > 0) {
     const wSum = solWeightTemplate.reduce((a, b) => a + b, 0);
     const blendedApy = round2(
       pickedSol.reduce((s, item, i) => s + (item.apyPct * (solWeightTemplate[i] ?? 0)) / wSum, 0)
     );
     const blendedApr = apyToAprPct(blendedApy, 'epoch');
-    const pda = deriveTurgaliumVaultPda(SOLANA_WSOL_MINT, 1);
-    const topExecLeg =
-      pickedSol.find((s) => Boolean(SOL_LST_EXEC_MAP[s.symbol.toUpperCase()])) ?? pickedSol[0]!;
-    const topSolExec: SolanaInAppStrategyId =
-      SOL_LST_EXEC_MAP[topExecLeg.symbol.toUpperCase()] ?? 'jupsol';
-
     out.push({
-      id: 'turgalium-vault:sol-lst',
+      id: 'turgalium-vault:sol-lst', strategyKey: pickedSol.length===3 ? 'sol-lst' : undefined,
       provider: 'turgalium',
       providerLabel: 'Turgalium Vault',
-      curator: 'Turgalium Rust AI · 0% Fee',
+      curator: 'Turgalium · wallet controlled',
       name: 'Turgalium Peak SOL LST Vault',
-      symbol: topExecLeg.symbol.toUpperCase(),
+      symbol: 'Peak SOL',
       receiptSymbol: 'tgSOL',
       assetSymbol: 'SOL',
       assetMint: SOLANA_WSOL_MINT,
-      receiptMint: SOLANA_JUPSOL_MINT,
-      vaultAddress: pda.pdaStr,
-      tvlUsd: null, // Honest: Turgalium vault contract is On-Chain Ready (not yet deployed TVL)
+      receiptMint: null,
+      vaultAddress: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
+      tvlUsd: null,
       aprPct: blendedApr,
       apyPct: blendedApy,
       baseAprPct: blendedApr,
@@ -732,7 +734,7 @@ function buildTurgaliumCuratedVaults(
       apy30dPct: null,
       compoundingModel: 'epoch',
       compoundingPeriodsPerYear: compoundingPeriodsPerYear('epoch'),
-      sharePrice: 1.0,
+      sharePrice: null,
       performanceFeeBps: VAULT_PERFORMANCE_FEE_BPS,
       managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
       protocolFeeBps: PROTOCOL_FEE_BPS as 0,
@@ -741,6 +743,7 @@ function buildTurgaliumCuratedVaults(
       holdersCount: null,
       allocations: pickedSol.map((item, i) => ({
         id: `tg-sol:${i}`,
+        asset: SOL_LST_EXEC_MAP[item.symbol.toUpperCase()],
         label: `${item.protocol} (${item.symbol})`,
         protocol: item.protocol,
         weightPct: round2(((solWeightTemplate[i] ?? 0) / wSum) * 100),
@@ -751,79 +754,40 @@ function buildTurgaliumCuratedVaults(
       })),
       liquidity: {
         instantWithdrawableUsd: null,
-        instantBufferPct: 10,
+        instantBufferPct: 0,
         withdrawalLimitUsd: null,
-        expandPercentPct: 50,
-        expandDurationHours: 6,
-        smoothingLabel: '10% instant buffer · 50% / 6h smoothing',
+        expandPercentPct: 0,
+        expandDurationHours: 0,
+        smoothingLabel: 'Redeem underlying assets or withdraw tokens to your wallet',
       },
-      oneClickExecutable: true,
-      executionStrategyId: topSolExec,
-      supportedSourceAssets: ['SOL', 'USDC'],
+      oneClickExecutable: false,
+      executionStrategyId: null,
+      supportedSourceAssets: ['SOL'],
       contractStatus: {
         deployed: TURGALIUM_VAULT_DEPLOYMENT_STATUS.deployed,
         label: TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel,
-        programId: TURGALIUM_VAULT_DEPLOYMENT_STATUS.solanaProgramId,
-        vaultPda: pda.pdaStr,
+        programId: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
+        vaultPda: null,
       },
-      appUrl: topExecLeg.appUrl ?? 'https://jup.ag/swap/SOL-JupSOL',
+      appUrl: null,
       userPosition: null,
     });
   }
 
-  // Collect ALL verified high-yield no-IL stablecoin candidates across Kamino, Jupiter Earn & DeFiLlama
-  const stableCandidates: Array<{
-    key: string;
-    label: string;
-    protocol: string;
-    aprPct: number;
-    apyPct: number;
-    appUrl: string | null;
-  }> = [];
-
-  for (const v of [...jupVaults, ...kaminoVaults]) {
-    if (!/USD|EUR/i.test(v.assetSymbol)) continue;
-    if (v.apyPct <= 0 || v.apyPct > 250 || v.ilRisk) continue;
-    if (v.tvlUsd !== null && v.tvlUsd < 1_000_000) continue;
-    stableCandidates.push({
-      key: `${v.provider}:${v.name.toLowerCase()}`,
-      label: v.name,
-      protocol: v.providerLabel,
-      aprPct: v.aprPct,
-      apyPct: v.apyPct,
-      appUrl: v.appUrl,
-    });
-  }
-  for (const opp of opps?.stablecoinYields ?? []) {
-    // Jupiter Earn is already present above, keyed by its actual asset mint.
-    if (opp.source === 'jupiter_lend') continue;
-    if (opp.ilRisk || opp.riskTier === 'elevated') continue;
-    if (opp.apyPct <= 0 || opp.apyPct > 250) continue;
-    if (opp.tvlUsd === null || opp.tvlUsd < 1_500_000) continue;
-    stableCandidates.push({
-      key: `opp:${opp.protocolSlug}:${opp.symbol.toLowerCase()}`,
-      label: opp.poolMeta ? `${opp.protocol} ${opp.symbol} (${opp.poolMeta})` : `${opp.protocol} ${opp.symbol}`,
-      protocol: opp.protocol,
-      aprPct: opp.aprPct,
-      apyPct: opp.apyPct,
-      appUrl: opp.appUrl,
-    });
-  }
-
-  stableCandidates.sort((a, b) => b.apyPct - a.apyPct);
-  const pickedStables: typeof stableCandidates = [];
-  const seenStableLabels = new Set<string>();
-  for (const c of stableCandidates) {
-    const dedupeKey = `${c.protocol.toLowerCase()}:${c.label.toLowerCase().slice(0, 18)}`;
-    if (seenStableLabels.has(dedupeKey)) continue;
-    seenStableLabels.add(dedupeKey);
-    pickedStables.push(c);
-    if (pickedStables.length >= 3) break;
-  }
-
+  // Only include positions that the execution builder can actually enter and redeem.
+  // The symbol alone is insufficient to identify a USDC vault.
+  const pickedStables = [...jupVaults, ...kaminoVaults].flatMap(v => {
+    if (v.assetMint !== SOLANA_USDC_MINT || v.ilRisk || !(v.apyPct > 0 && v.apyPct <= 250)) return [];
+    const asset = v.provider === 'jupiter_earn' && v.receiptMint === ASSETS.jupiter_lend_usdc.mint
+      ? 'jupiter_lend_usdc' as const
+      : v.provider === 'kamino_vault' && v.vaultAddress === KAMINO_PRIME && v.receiptMint === KAMINO_SHARES
+        ? 'kamino_prime_usdc' as const : null;
+    if (!asset) return [];
+    return [{asset, label:v.name, protocol:v.providerLabel, aprPct:v.aprPct, apyPct:v.apyPct, appUrl:v.appUrl}];
+  }).sort((a,b)=>b.apyPct-a.apyPct);
   const bestStableBuffer = pickedStables[0] ?? null;
 
-  // 2. Turgalium Volatility Harvest Vault (85% Live JLP Perp Fees + 15% Top Live USD Buffer — 1-Click JLP route)
+  // 2. Volatility Harvest uses both JLP and a separate USDC lending position.
   const jlp = opps?.otherAssetYields.find(
     (s) =>
       (s.source === 'jupiter_perps' ||
@@ -833,27 +797,26 @@ function buildTurgaliumCuratedVaults(
       s.apyPct > 0 &&
       s.apyPct <= 250
   );
-  if (jlp) {
+  if (jlp && bestStableBuffer) {
     const bufApy = bestStableBuffer?.apyPct ?? 0;
     const bufApr = bestStableBuffer?.aprPct ?? 0;
     const jlpWeight = 85;
     const bufferWeight = 15;
     const blendedApy = round2((jlp.apyPct * jlpWeight + bufApy * bufferWeight) / 100);
     const blendedApr = apyToAprPct(blendedApy, 'daily');
-    const pda = deriveTurgaliumVaultPda('27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4', 2);
 
     out.push({
-      id: 'turgalium-vault:vol-harvest',
+      id: 'turgalium-vault:vol-harvest', strategyKey: 'vol-harvest',
       provider: 'turgalium',
       providerLabel: 'Turgalium Vault',
-      curator: 'Turgalium Rust AI · 0% Fee',
+      curator: 'Turgalium · wallet controlled',
       name: 'Turgalium Volatility Harvest (JLP) Vault',
       symbol: 'JLP',
       receiptSymbol: 'tgVOL',
       assetSymbol: 'USDC',
       assetMint: SOLANA_USDC_MINT,
-      receiptMint: '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4',
-      vaultAddress: pda.pdaStr,
+      receiptMint: null,
+      vaultAddress: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
       tvlUsd: null,
       aprPct: blendedApr,
       apyPct: blendedApy,
@@ -863,7 +826,7 @@ function buildTurgaliumCuratedVaults(
       apy30dPct: null,
       compoundingModel: 'daily',
       compoundingPeriodsPerYear: compoundingPeriodsPerYear('daily'),
-      sharePrice: 1.0,
+      sharePrice: null,
       performanceFeeBps: VAULT_PERFORMANCE_FEE_BPS,
       managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
       protocolFeeBps: PROTOCOL_FEE_BPS as 0,
@@ -872,7 +835,7 @@ function buildTurgaliumCuratedVaults(
       holdersCount: null,
       allocations: [
         {
-          id: 'tg-vol:jlp',
+          id: 'tg-vol:jlp', asset: 'jlp',
           label: 'Jupiter Perps JLP (Volatility Fee Pool)',
           protocol: 'Jupiter Perps',
           weightPct: jlpWeight,
@@ -882,8 +845,8 @@ function buildTurgaliumCuratedVaults(
           capUsd: null,
         },
         {
-          id: 'tg-vol:buffer',
-          label: bestStableBuffer ? `Instant USD Buffer (${bestStableBuffer.label})` : 'Instant USDC Liquidity Buffer',
+          id: 'tg-vol:buffer', asset: bestStableBuffer.asset,
+          label: bestStableBuffer ? `USDC yield allocation (${bestStableBuffer.label})` : 'Instant USDC Liquidity Buffer',
           protocol: bestStableBuffer?.protocol ?? 'Jupiter Earn',
           weightPct: bufferWeight,
           investedUsd: null,
@@ -894,20 +857,20 @@ function buildTurgaliumCuratedVaults(
       ],
       liquidity: {
         instantWithdrawableUsd: null,
-        instantBufferPct: 15,
+        instantBufferPct: 0,
         withdrawalLimitUsd: null,
-        expandPercentPct: 50,
-        expandDurationHours: 6,
-        smoothingLabel: '15% instant buffer · 50% / 6h smoothing',
+        expandPercentPct: 0,
+        expandDurationHours: 0,
+        smoothingLabel: 'Redeem underlying assets or withdraw tokens to your wallet',
       },
-      oneClickExecutable: true,
-      executionStrategyId: 'jlp',
-      supportedSourceAssets: ['USDC', 'SOL'],
+      oneClickExecutable: false,
+      executionStrategyId: null,
+      supportedSourceAssets: ['USDC'],
       contractStatus: {
         deployed: TURGALIUM_VAULT_DEPLOYMENT_STATUS.deployed,
         label: TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel,
-        programId: TURGALIUM_VAULT_DEPLOYMENT_STATUS.solanaProgramId,
-        vaultPda: pda.pdaStr,
+        programId: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
+        vaultPda: null,
       },
       appUrl: 'https://jup.ag/perps-earn',
       userPosition: null,
@@ -919,20 +882,19 @@ function buildTurgaliumCuratedVaults(
       const kellyUsdWeight = 40;
       const kellyApy = round2((jlp.apyPct * kellyJlpWeight + bufApy * kellyUsdWeight) / 100);
       const kellyApr = apyToAprPct(kellyApy, 'daily');
-      const kellyPda = deriveTurgaliumVaultPda(SOLANA_USDC_MINT, 4);
 
       out.push({
-        id: 'turgalium-vault:kelly-alpha',
+        id: 'turgalium-vault:kelly-alpha', strategyKey: 'kelly-alpha',
         provider: 'turgalium',
         providerLabel: 'Turgalium Vault',
-        curator: 'Turgalium Rust Kelly AI · 0% Fee',
+        curator: 'Turgalium · wallet controlled',
         name: 'Turgalium Kelly Alpha Ratchet Vault',
         symbol: 'JLP-USD',
         receiptSymbol: 'tgALPHA',
         assetSymbol: 'USDC',
         assetMint: SOLANA_USDC_MINT,
-        receiptMint: '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4',
-        vaultAddress: kellyPda.pdaStr,
+        receiptMint: null,
+        vaultAddress: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
         tvlUsd: null,
         aprPct: kellyApr,
         apyPct: kellyApy,
@@ -942,7 +904,7 @@ function buildTurgaliumCuratedVaults(
         apy30dPct: null,
         compoundingModel: 'daily',
         compoundingPeriodsPerYear: compoundingPeriodsPerYear('daily'),
-        sharePrice: 1.0,
+        sharePrice: null,
         performanceFeeBps: VAULT_PERFORMANCE_FEE_BPS,
         managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
         protocolFeeBps: PROTOCOL_FEE_BPS as 0,
@@ -951,7 +913,7 @@ function buildTurgaliumCuratedVaults(
         holdersCount: null,
         allocations: [
           {
-            id: 'tg-alpha:jlp',
+            id: 'tg-alpha:jlp', asset: 'jlp',
             label: 'Jupiter Perps JLP (Fractional-Kelly Sleeve)',
             protocol: 'Jupiter Perps',
             weightPct: kellyJlpWeight,
@@ -961,8 +923,8 @@ function buildTurgaliumCuratedVaults(
             capUsd: null,
           },
           {
-            id: 'tg-alpha:buffer',
-            label: `Profit-Skim Stable Floor (${bestStableBuffer.label})`,
+            id: 'tg-alpha:buffer', asset: bestStableBuffer.asset,
+            label: `USDC yield allocation (${bestStableBuffer.label})`,
             protocol: bestStableBuffer.protocol,
             weightPct: kellyUsdWeight,
             investedUsd: null,
@@ -973,20 +935,20 @@ function buildTurgaliumCuratedVaults(
         ],
         liquidity: {
           instantWithdrawableUsd: null,
-          instantBufferPct: 40,
+          instantBufferPct: 0,
           withdrawalLimitUsd: null,
-          expandPercentPct: 50,
-          expandDurationHours: 6,
-          smoothingLabel: '40% instant buffer · CPPI brake · 20% profit-skim ratchet',
+          expandPercentPct: 0,
+          expandDurationHours: 0,
+          smoothingLabel: 'Redeem underlying assets or withdraw tokens to your wallet',
         },
-        oneClickExecutable: true,
-        executionStrategyId: 'jlp',
-        supportedSourceAssets: ['USDC', 'SOL'],
+        oneClickExecutable: false,
+        executionStrategyId: null,
+        supportedSourceAssets: ['USDC'],
         contractStatus: {
           deployed: TURGALIUM_VAULT_DEPLOYMENT_STATUS.deployed,
           label: TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel,
-          programId: TURGALIUM_VAULT_DEPLOYMENT_STATUS.solanaProgramId,
-          vaultPda: kellyPda.pdaStr,
+          programId: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
+          vaultPda: null,
         },
         appUrl: 'https://jup.ag/perps-earn',
         userPosition: null,
@@ -994,29 +956,27 @@ function buildTurgaliumCuratedVaults(
     }
   }
 
-  // 3. Turgalium High-Yield Stablecoin Vault (Top 3 verified no-IL USD venues, 0% fee vs 10–15% curator)
-  const usdWeightTemplate =
-    pickedStables.length === 3 ? [45, 35, 20] : pickedStables.length === 2 ? [60, 40] : [100];
+  // 3. Require both verified venues. Missing data must never concentrate the deposit.
+  const usdWeightTemplate = pickedStables.length===2 ? [60,40] : [100];
   if (pickedStables.length > 0) {
     const wSum = usdWeightTemplate.reduce((a, b) => a + b, 0);
     const blendedApy = round2(
       pickedStables.reduce((s, item, i) => s + (item.apyPct * (usdWeightTemplate[i] ?? 0)) / wSum, 0)
     );
     const blendedApr = apyToAprPct(blendedApy, 'continuous');
-    const pda = deriveTurgaliumVaultPda(SOLANA_USDC_MINT, 3);
 
     out.push({
-      id: 'turgalium-vault:usdc-core',
+      id: 'turgalium-vault:usdc-core', strategyKey: pickedStables.length===2 ? 'usdc-core' : undefined,
       provider: 'turgalium',
       providerLabel: 'Turgalium Vault',
-      curator: 'Turgalium Rust AI · 0% Fee',
+      curator: 'Turgalium · wallet controlled',
       name: 'Turgalium High-Yield Stablecoin Vault',
       symbol: 'USDC',
       receiptSymbol: 'tgUSDC',
       assetSymbol: 'USDC',
       assetMint: SOLANA_USDC_MINT,
       receiptMint: null,
-      vaultAddress: pda.pdaStr,
+      vaultAddress: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
       tvlUsd: null,
       aprPct: blendedApr,
       apyPct: blendedApy,
@@ -1026,7 +986,7 @@ function buildTurgaliumCuratedVaults(
       apy30dPct: null,
       compoundingModel: 'continuous',
       compoundingPeriodsPerYear: compoundingPeriodsPerYear('continuous'),
-      sharePrice: 1.0,
+      sharePrice: null,
       performanceFeeBps: VAULT_PERFORMANCE_FEE_BPS,
       managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
       protocolFeeBps: PROTOCOL_FEE_BPS as 0,
@@ -1034,7 +994,7 @@ function buildTurgaliumCuratedVaults(
       ilRisk: false,
       holdersCount: null,
       allocations: pickedStables.map((l, i) => ({
-        id: `tg-usdc:${i}`,
+        id: `tg-usdc:${i}`, asset: l.asset,
         label: l.label,
         protocol: l.protocol,
         weightPct: round2(((usdWeightTemplate[i] ?? 0) / wSum) * 100),
@@ -1045,20 +1005,20 @@ function buildTurgaliumCuratedVaults(
       })),
       liquidity: {
         instantWithdrawableUsd: null,
-        instantBufferPct: 15,
+        instantBufferPct: 0,
         withdrawalLimitUsd: null,
-        expandPercentPct: 50,
-        expandDurationHours: 6,
-        smoothingLabel: '15% instant buffer · 50% / 6h smoothing',
+        expandPercentPct: 0,
+        expandDurationHours: 0,
+        smoothingLabel: 'Redeem underlying assets or withdraw tokens to your wallet',
       },
       oneClickExecutable: false,
-      executionStrategyId: 'jupiter_lend_usdc',
+      executionStrategyId: null,
       supportedSourceAssets: ['USDC'],
       contractStatus: {
         deployed: TURGALIUM_VAULT_DEPLOYMENT_STATUS.deployed,
         label: TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel,
-        programId: TURGALIUM_VAULT_DEPLOYMENT_STATUS.solanaProgramId,
-        vaultPda: pda.pdaStr,
+        programId: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
+        vaultPda: null,
       },
       appUrl: pickedStables[0]?.appUrl ?? 'https://jup.ag/lend/earn',
       userPosition: null,
@@ -1104,7 +1064,7 @@ function attachUserPositions(
   positions: SolanaPositionItem[]
 ): { vaults: SolanaVaultItem[]; userTotalVaultUsd: number } {
   if (!positions.length) {
-    return { vaults, userTotalVaultUsd: 0 };
+    return { vaults: vaults.map(v=>({...v})), userTotalVaultUsd: 0 };
   }
   const byMint = new Map<string, SolanaPositionItem>();
   let idleSol = 0;
@@ -1143,6 +1103,8 @@ function attachUserPositions(
 }
 
 export interface FetchSolanaVaultsOptions {
+  verifyPrograms?: boolean;
+  includePartialRatesForAnalysis?: boolean;
   address?: string;
   refresh?: boolean;
   skipCache?: boolean;
@@ -1160,6 +1122,8 @@ export async function fetchSolanaVaults(
   const timeoutMs = opts.timeoutMs ?? DEFAULT_VAULTS_TIMEOUT_MS;
   const nowFn = opts.nowMs ?? (() => Date.now());
   const useCache = !opts.skipCache && !opts.fetchFn && !opts.refresh;
+  // Status is independent of cached market data. Every wallet review checks the bytes again.
+  const status = opts.verifyPrograms ? programStatus().catch(()=>null) : null;
 
   let snap: RawVaultsMarketSnapshot;
   let cacheHit = false;
@@ -1205,7 +1169,15 @@ export async function fetchSolanaVaults(
     }
   }
 
-  const { vaults, userTotalVaultUsd } = attachUserPositions(snap.vaults, positions);
+  const visible=opts.includePartialRatesForAnalysis ? snap.vaults :
+    snap.vaults.filter(v=>v.provider!=='turgalium' || v.strategyKey);
+  const { vaults, userTotalVaultUsd } = attachUserPositions(visible, positions);
+  const programs=await status;
+  const statusLabel=programs?.active ? 'Verified on Solana mainnet' :
+    opts.verifyPrograms ? 'Mainnet programs unverified' : TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel;
+  for (const v of vaults) if (v.provider==='turgalium') {
+    v.contractStatus={...v.contractStatus,deployed:!!programs?.active,label:statusLabel};
+  }
 
   const turgaliumVaultsCount = vaults.filter((v) => v.provider === 'turgalium').length;
   const jupiterVaultsCount = vaults.filter((v) => v.provider === 'jupiter_earn').length;
@@ -1233,10 +1205,10 @@ export async function fetchSolanaVaults(
       turgaliumFeeAdvantageLabel: '0% Turgalium fee vs 10–15% curator fee',
     },
     contracts: {
-      solanaProgramId: TURGALIUM_VAULT_DEPLOYMENT_STATUS.solanaProgramId,
+      solanaProgramId: STRATEGY_PROGRAMS.mainnet.vault.toBase58(),
       evmContractName: TURGALIUM_VAULT_DEPLOYMENT_STATUS.evmContractName,
-      deployed: false,
-      statusLabel: TURGALIUM_VAULT_DEPLOYMENT_STATUS.statusLabel,
+      deployed: !!programs?.active,
+      statusLabel,
       performanceFeeBps: VAULT_PERFORMANCE_FEE_BPS,
       managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
     },

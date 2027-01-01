@@ -1884,6 +1884,7 @@ export async function fetchLiveHighProbabilitySimulation(
   opts: LiveProbabilitySimulationOptions = {}
 ): Promise<ProbabilitySimulationResult> {
   const vaultsRes = await fetchSolanaVaults({
+    includePartialRatesForAnalysis: true,
     address: opts.address,
     fetchFn: opts.fetchFn,
     skipCache: opts.skipCache,

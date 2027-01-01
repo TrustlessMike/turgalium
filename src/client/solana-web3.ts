@@ -1,6 +1,8 @@
 import { PublicKey, VersionedTransaction } from '@solana/web3.js';
 
 export { PublicKey, VersionedTransaction };
+export { verifyStrategyTransaction, verifyMultiplyTransaction } from '../solana/strategy-verifier.js';
+export { validAllocation } from '../solana/strategy-policy.js';
 
 const SOLANA_USDC_MINT = new PublicKey('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v');
 const SPL_TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');

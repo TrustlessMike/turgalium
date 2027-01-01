@@ -220,12 +220,12 @@ test('fetchSolanaOverview fetches balances, dust, and live yield strategies in p
           outputMint: '9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D',
           outputDecimals: 6,
           assetClass: 'usdc_savings',
-          executionMode: 'vault_deposit_preview',
+          executionMode: 'strategy_review',
           baselineApyPct: 7.4,
           apyRangePct: [5.5, 9.5],
           riskTier: 'low',
           preservesUsdPeg: true,
-          description: 'Principal-safe USDC yield',
+          description: 'Variable USDC yield',
           appUrl: 'https://jup.ag/lend/earn',
           estimatedApyPct: 8.1,
           apySource: 'live',
@@ -405,7 +405,8 @@ test('HTTP endpoints: POST /api/tx/prepare-batch, POST /api/solana/overview, enh
     }
     if (url.includes('lend/v1/earn/tokens')) {
       return new Response(
-        JSON.stringify([{ symbol: 'jlUSDC', assetAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', totalRate: 785 }]),
+        JSON.stringify([{ address: '9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D', symbol: 'jlUSDC',
+          assetAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', totalRate: 785 }]),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }

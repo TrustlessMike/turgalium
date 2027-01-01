@@ -807,10 +807,10 @@ test('buildSolanaYieldParkPlan quotes JupSOL via Jupiter Swap API, builds verifi
         });
       }
       if (url.includes('/lend/v1/earn/tokens')) {
-        return jsonResponse([{ symbol: 'jlUSDC', assetAddress: SOLANA_USDC_MINT, totalRate: 815 }]);
+        return jsonResponse([{ address: '9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D', symbol: 'jlUSDC', assetAddress: SOLANA_USDC_MINT, totalRate: 815 }]);
       }
       if (url.includes('api.kamino.finance')) {
-        return jsonResponse([{ liquidityToken: 'USDC', supplyApy: 0.0725 }]);
+        return jsonResponse([{ reserve: 'D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59', liquidityTokenMint: SOLANA_USDC_MINT, liquidityToken: 'USDC', supplyApy: 0.0725 }]);
       }
       return jsonResponse({}, 404);
     },

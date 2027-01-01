@@ -46,7 +46,7 @@ import {
   signGaslessTypedData,
   subscribeWalletDiscovery,
   waitForEip5792Batch,
-} from './wallets.js?v=15';
+} from './wallets.js?v=16';
 import {
   clearClientHydrateSnapshots,
   createSpeculativePrewarmer,
@@ -803,7 +803,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=25')
+  preservationToolsPromise = import('./preservation-tools.js?v=26')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(
@@ -8306,10 +8306,13 @@ if (!new URLSearchParams(window.location?.search || '').get('wallet')) {
         }
       }
       updateWalletButtons();
+      // A deep link or a tab chosen during reconnect already set the view.
+      // Keep an interrupted strategy visible while restoring wallet balances.
+      const openScanner = viewRevision === 0;
       if (restored.evm?.address) {
-        await runScan({ address: restored.evm.address, autoOpen: true });
+        await runScan({ address: restored.evm.address, autoOpen: openScanner });
       } else if (restored.solana?.address) {
-        openApp('scanner');
+        if (openScanner) openApp('scanner');
         await refreshSolanaBalance();
       }
     })

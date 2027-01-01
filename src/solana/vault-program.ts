@@ -24,7 +24,7 @@ export const TURGALIUM_VAULT_DEPLOYMENT_STATUS = Object.freeze({
   managementFeeBps: VAULT_MANAGEMENT_FEE_BPS,
   solanaProgramId: TURGALIUM_VAULT_PROGRAM_ID_STR,
   evmContractName: 'TurgaliumVault' as const,
-  statusLabel: 'On-Chain Ready · Verified' as const,
+  statusLabel: 'Check mainnet availability' as const,
 });
 
 export function deriveTurgaliumVaultPda(

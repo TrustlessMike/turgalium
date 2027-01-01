@@ -440,7 +440,7 @@ test('fetchSolanaIntelligence classifies market regimes accurately, binds Rust W
     assert.equal(stressRes.smartContracts.deployed, false);
     assert.equal(stressRes.smartContracts.solana.deployed, false);
     assert.equal(stressRes.smartContracts.evm.deployed, false);
-    assert.equal(stressRes.smartContracts.statusLabel, 'On-Chain Ready · Verified');
+    assert.equal(stressRes.smartContracts.statusLabel, 'Scoring model · Off-chain');
     assert.ok(stressRes.smartContracts.solana.intelStatePda.length >= 32);
     assert.ok(stressRes.smartContracts.solana.guardIxDataBase64);
     assert.ok(stressRes.smartContracts.evm.evolveCalldataHex?.startsWith('0xef3cf66f'));
@@ -753,7 +753,7 @@ test('buildSolanaStrategyExecutePlan executes all 6 liquid Solana strategies fro
     }
     if (url.includes('lend/v1/earn/tokens')) {
       return jsonResp([
-        { symbol: 'jlUSDC', assetAddress: SOLANA_USDC_MINT, totalRate: '327', supplyRate: '300' },
+        { address: '9BEcn9aPEmhSPbPQeFGjidRiEKki46fVQDyPpSQXPA2D', symbol: 'jlUSDC', assetAddress: SOLANA_USDC_MINT, totalRate: '327', supplyRate: '300' },
       ]);
     }
     if (url.includes('reserves/metrics')) {
@@ -803,15 +803,15 @@ test('buildSolanaStrategyExecutePlan executes all 6 liquid Solana strategies fro
     }
     assert.equal(seenSwapCalls, 6);
 
-    // Test vault preview strategies: honest vault_deposit_preview, zero fake tx
+    // Rate-only calls have no serialized transaction and never enter wallet review.
     const jlPreview = await buildSolanaStrategyExecutePlan({
       ownerAddress: SOL_USER_A,
       strategyId: 'jupiter_lend_usdc',
       sourceAsset: 'USDC',
       amountUi: 1000,
-      buildTransaction: true,
+      buildTransaction: false,
     });
-    assert.equal(jlPreview.executionMode, 'vault_deposit_preview');
+    assert.equal(jlPreview.executionMode, 'strategy_review');
     assert.equal(jlPreview.oneClickExecutable, false);
     assert.equal(jlPreview.transactionBase64, null);
     assert.equal(jlPreview.rates.aprPct, 3.27);

@@ -1,18 +1,30 @@
 [package]
 name = "turgalium-intel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
-description = "Turgalium on-chain strategy intelligence registry, self-improving policy state, and zero-fee 1-click safety guard for Solana"
+description = "Wallet balance and expiry checks for Turgalium strategy trades"
 
 [lib]
+path = "src/entrypoint.rs"
 crate-type = ["cdylib", "lib"]
 
 [features]
 no-entrypoint = []
 
+[profile.release]
+overflow-checks = true
+codegen-units = 1
+lto = "fat"
+opt-level = "z"
+panic = "abort"
+
 [dependencies]
+pinocchio = "=0.9.3"
+pinocchio-token = "=0.4.0"
+
+[target.'cfg(not(target_os = "solana"))'.dependencies]
 solana-program = { version = "=3.0.0", default-features = false }
 solana-system-interface = { version = "=2.0.0", features = ["bincode"] }
 

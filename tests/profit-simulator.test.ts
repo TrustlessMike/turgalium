@@ -59,7 +59,7 @@ test('simulateProfitForRate proves high compounded net profit, positive 0%-fee s
   }
 });
 
-test('Turgalium High-Yield Stablecoin Vault dynamically picks top live no-IL yields (not low-yield drag)', async () => {
+test('USDC Core and Volatility Harvest price the exact USDC positions that can be entered and redeemed', async () => {
   clearSolanaVaultsCaches();
   const mockFetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -109,7 +109,7 @@ test('Turgalium High-Yield Stablecoin Vault dynamically picks top live no-IL yie
         JSON.stringify([
           {
             address: 'HDsayqAsDWy3QvANGqh2yNraqcD8Fnjgh73Mhb3WRS5E',
-            state: { tokenMint: SOLANA_USDC_MINT, tokenMintDecimals: 6, prevAum: '13000000000000', performanceFeeBps: 500, managementFeeBps: 0, vaultAllocationStrategy: [] },
+            state: { tokenMint: SOLANA_USDC_MINT, sharesMint: '7D8C5pDFxug58L9zkwK7bCiDg4kD4AygzbcZUmf5usHS', tokenMintDecimals: 6, prevAum: '13000000000000', performanceFeeBps: 500, managementFeeBps: 0, vaultAllocationStrategy: [] },
           },
         ]),
         { status: 200 }
@@ -136,12 +136,14 @@ test('Turgalium High-Yield Stablecoin Vault dynamically picks top live no-IL yie
   const vaultsRes = await fetchSolanaVaults({ fetchFn: mockFetch, skipCache: true });
   const tgUsd = vaultsRes.vaults.find((v) => v.id === 'turgalium-vault:usdc-core');
   assert.ok(tgUsd);
-  // MUST dynamically pick Neutral Trade (13.5%), Loopscale (12.2%), JupUSD (7.72%) -> blended ~11.89% (NOT 2.5%!)
-  assert.ok(tgUsd.apyPct > 11.0, `expected high-yield tgUSDC > 11% APY, got ${tgUsd.apyPct}%`);
+  // The other feeds here offer higher APYs, but have a different mint or no redemption path.
+  assert.deepEqual(tgUsd.allocations.map(a=>[a.asset,a.weightPct]), [['jupiter_lend_usdc',60],['kamino_prime_usdc',40]]);
+  assert.equal(tgUsd.apyPct,Number((3.32*0.60+1.75*0.40).toFixed(2)));
 
   const tgVol = vaultsRes.vaults.find((v) => v.id === 'turgalium-vault:vol-harvest');
   assert.ok(tgVol);
-  assert.ok(tgVol.apyPct > 33.0, `expected high-yield tgVOL > 33% APY, got ${tgVol.apyPct}%`);
+  assert.deepEqual(tgVol.allocations.map(a=>[a.asset,a.weightPct]), [['jlp',85],['jupiter_lend_usdc',15]]);
+  assert.equal(tgVol.apyPct,Number((37.83*0.85+3.32*0.15).toFixed(2)));
 
   const sim = await fetchLiveSolanaProfitSimulation({
     principalUsd: 10_000,
@@ -150,8 +152,8 @@ test('Turgalium High-Yield Stablecoin Vault dynamically picks top live no-IL yie
     skipCache: true,
   });
   assert.equal(sim.selectedVault.id, 'turgalium-vault:vol-harvest');
-  assert.ok(sim.benchmarks.turgaliumNetProfitUsd > 3_300);
-  assert.ok(sim.benchmarks.feeSavedVsCuratorUsd > 500);
+  assert.ok(Math.abs(sim.benchmarks.turgaliumNetProfitUsd-100*tgVol.apyPct)<1);
+  assert.ok(Math.abs(sim.benchmarks.feeSavedVsCuratorUsd-15*tgVol.apyPct)<1);
 });
 
 test('simulateProfitForRate sanitizes NaN/outlier rates (>250%) and never fabricates rate floors', () => {

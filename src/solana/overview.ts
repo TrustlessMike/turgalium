@@ -108,7 +108,7 @@ function buildFallbackOverviewPositionSummary(
 
 /**
  * Fetches Solana wallet balances (SOL + USDC + ATA status), SPL dust scan,
- * live principal-safe yield strategies/APY summary, and a lightweight live
+ * live yield strategies and estimated APYs, and a lightweight live
  * Position Monitor summary in parallel in a single server call.
  */
 export async function fetchSolanaOverview(

@@ -560,7 +560,7 @@ export function getEffectiveWalletConnectProjectId() {
 async function loadSolanaWeb3Sdk() {
   if (cachedSolanaSdkModule) return cachedSolanaSdkModule;
   if (!solanaSdkPromise) {
-    solanaSdkPromise = import('/vendor/solana-web3.js')
+    solanaSdkPromise = import('/vendor/solana-web3.js?v=2')
       .then((mod) => {
         cachedSolanaSdkModule = mod;
         return mod;
@@ -3426,6 +3426,19 @@ export async function signAndSendSolanaVersionedTx(base64Tx, options = {}) {
   const walletName = connectedSolanaWalletName || 'Solana Wallet';
   const serialized = inspected.serialized;
 
+  if (options.flow === 'strategy') {
+    const { verifyStrategyTransaction, verifyMultiplyTransaction } = await loadSolanaWeb3Sdk();
+    if (!options.review || !options.step || !connectedSolanaAddress ||
+        options.strategyId !== options.review.strategyId ||
+        options.expectedFeePayer !== connectedSolanaAddress) {
+      throw new Error('Review this strategy with the connected wallet before signing.');
+    }
+    const verify = ['open-loop', 'close-loop'].includes(options.step.action)
+      ? verifyMultiplyTransaction
+      : verifyStrategyTransaction;
+    verify(inspected.txObject, connectedSolanaAddress, options.review, options.step);
+  }
+
   // 1. Wallet Standard (`solana:signAndSendTransaction`)
   if (activeSolanaSession?.kind === 'standard') {
     const stdFeature = activeSolanaSession.wallet?.features?.['solana:signAndSendTransaction'];
@@ -3481,7 +3494,7 @@ export async function signAndSendSolanaVersionedTx(base64Tx, options = {}) {
         explorerUrl: `https://solscan.io/tx/${encodeURIComponent(signature)}`,
       };
     } catch (err) {
-      if (isUserRejectedError(err)) throw err;
+      if (options.flow === 'strategy' || isUserRejectedError(err)) throw err;
       if (typeof provider.request === 'function') {
         const rpcRes = await provider.request({
           method: 'signAndSendTransaction',

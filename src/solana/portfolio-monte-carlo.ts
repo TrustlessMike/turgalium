@@ -3065,6 +3065,7 @@ async function resolveLiveMarketCalibration(input?: LivePortfolioMonteCarloInput
 
   try {
     const liveVaultsPromise = fetchSolanaVaults({
+      includePartialRatesForAnalysis: true,
       fetchFn: input.fetchFn,
       timeoutMs,
     });

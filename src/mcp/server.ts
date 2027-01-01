@@ -461,7 +461,7 @@ export const TURGALIUM_MCP_TOOLS = [
   {
     name: 'turgalium_solana_yield_preview',
     description:
-      'Compute Turgalium 100% principal-safe Solana post-arrival yield parking (JupSOL, Jupiter Lend jlUSDC, or Kamino USDC) with exact micro-USDC accounting and projected APY. Read-only preview; never signs or swaps autonomously.',
+      'Preview a Solana yield allocation (jupSOL, Jupiter Earn jlUSDC, or Kamino USDC) with micro-USDC accounting and estimated APY. Capital is at risk. This read-only tool cannot sign or swap.',
     annotations: {
       readOnlyHint: true,
       destructiveHint: false,

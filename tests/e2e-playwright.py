@@ -11,7 +11,7 @@ Verifies Desktop (1440x900), Tablet (900x800), and Mobile (390x844) across all 5
      mobile 390px visible Honeypot/ROI safety badges, connected 390px/900px 0px overflow,
      constrained mobile toast rect, non-EVM modal footer copy, and turgalium-3d.js rAF pause when hidden.
   5. Condensed backend batch endpoints (POST /api/workspace/hydrate, POST /api/tx/prepare-batch,
-     POST /api/solana/overview), 1-Click Sweep UX flow, 100% principal-safe Earn on Solana,
+     POST /api/solana/overview), 1-Click Sweep UX flow, risk-labeled Earn on Solana,
      and strict regression checks that zero gambling / prediction-market UI or endpoints exist.
 """
 import datetime
@@ -800,7 +800,7 @@ def make_solana_intelligence_payload(address=SOL_PUBKEY, calibrated=False, xss=F
         },
         "smartContracts": {
             "deployed": False,
-            "statusLabel": "On-Chain Ready · Verified",
+            "statusLabel": "Scoring model · Off-chain",
             "protocolFeeBps": 0,
             "solana": {
                 "deployed": False,
@@ -951,7 +951,7 @@ def make_solana_intelligence_payload(address=SOL_PUBKEY, calibrated=False, xss=F
                 "score": 87,
                 "id": "strat-jlusdc",
                 "strategyId": "jupiter_lend_usdc",
-                "executionMode": "vault_deposit_preview",
+                "executionMode": "strategy_review",
                 "oneClickExecutable": False,
                 "protocol": "Jupiter Lend",
                 "protocolSlug": "jupiter-lend",
@@ -3333,7 +3333,7 @@ def main():
             ctxE.close()
 
             # ------------------------------------------------------------------
-            # 7. PRESERVATION TOOLS (RENT VACUUM, 100% PRINCIPAL-SAFE YIELD PARK,
+            # 7. PRESERVATION TOOLS (RENT VACUUM, SOLANA YIELD REVIEW,
             #    APPROVAL REVOKER), CONDENSED BATCH APIs, 1-CLICK SWEEP UX,
             #    GAS WATCHDOG & ANTI-GAMBLING REGRESSION ACROSS 1440/900/390px
             # ------------------------------------------------------------------
@@ -3801,7 +3801,7 @@ def main():
                 timeout=8000,
             )
 
-            # 7C. 1-Click Post-Arrival Solana Yield Park: 100% principal-safe, zero gambling toggles, preview + 1-Click Park
+            # 7C. 1-Click Post-Arrival Solana Yield Park: risk disclosure, zero gambling toggles, preview + 1-Click Park
             assert len(hydrate_hits_p) >= 1, "Expected POST /api/workspace/hydrate to hydrate wallet on connect!"
             assert len(sol_overview_hits_p) >= 1, "Expected POST /api/solana/overview to hydrate Solana balance/dust/yield on connect!"
             pgP.wait_for_function(
@@ -3814,7 +3814,9 @@ def main():
               cardText: document.getElementById('yieldParkCard')?.innerText || '',
             })""")
             assert yield_safety_check["splitButtonsCount"] == 0, f"Removed yield split buttons still present: {yield_safety_check}"
-            assert "100% Principal-Safe" in yield_safety_check["principalPill"], yield_safety_check
+            assert "Capital at risk" in yield_safety_check["principalPill"], yield_safety_check
+            assert "100% Principal-Safe" not in yield_safety_check["cardText"], yield_safety_check
+            assert "100% Safe Yield" not in (pgP.locator("#toolsSummaryYieldBadge").text_content() or "")
             assert_zero_gambling_in_dom(pgP, "preservation_yield_park_card")
 
             pgP.fill("#yieldAmountInput", "500")
@@ -3825,7 +3827,7 @@ def main():
                 timeout=8000,
             )
             yield_preview_text = pgP.locator("#yieldParkCard").inner_text()
-            assert "7.45%" in yield_preview_text and "$500.00" in yield_preview_text and "Deposited (100%)" in yield_preview_text, yield_preview_text
+            assert "7.45%" in yield_preview_text and "$500.00" in yield_preview_text and "Planned deposit" in yield_preview_text, yield_preview_text
             pgP.click("#parkYieldBtn")
             pgP.wait_for_function("() => (window.__solSignCallsP || []).length === 2", timeout=8000)
             pgP.wait_for_function(
@@ -3947,7 +3949,7 @@ def main():
                 "solanaOverviewUsed": len(sol_overview_hits_p) >= 1,
                 "prepareBatchUsed": len(prepare_batch_hits_p) >= 2,
                 "rentReclaimSigned": True,
-                "yieldParkPrincipalSafe100Pct": True,
+                "yieldCapitalRiskDisclosed": True,
                 "approvalsSingleAndBatchRevoked": True,
                 "gasWatchdogCreatedAndCancelled": True,
                 "oneClickSweepSummaryAndConfirmVerified": True,
@@ -4519,11 +4521,21 @@ def main():
                 pgMon.wait_for_timeout(80)
             maybe_shot(pgMon, "desktop_solana_monitor_1440.png", full_page=False)
 
-            # 9A-bis. 1-Click Reclaim Rent & 1-Click Park Idle USDC directly from Solana Position Monitor
+            # Rent reclaim signs separately. Parking idle USDC must enter review before any signature.
             pgMon.click("#solMonitorReclaimBtn")
             pgMon.wait_for_function("() => (window.__solSignMon || []).length === 1", timeout=8000)
             pgMon.locator("[data-sol-mon-action='park_usdc']").first.click()
-            pgMon.wait_for_function("() => (window.__solSignMon || []).length === 2", timeout=8000)
+            pgMon.wait_for_selector("#strategyChoice", state="visible", timeout=8000)
+            assert pgMon.input_value("#strategyChoice") == "jupiter_lend_usdc"
+            assert pgMon.input_value("#strategyAmount") == "420.5"
+            assert pgMon.evaluate("() => window.__solSignMon.length") == 1
+            # Silent reconnect must leave the strategy view available for receipt checks.
+            pgMon.reload(wait_until="networkidle")
+            pgMon.wait_for_function("() => document.getElementById('solanaDestInput').value === " + json.dumps(SOL_PUBKEY))
+            pgMon.wait_for_selector("#view-sol-yield.active #strategyChoice", state="visible")
+            assert pgMon.evaluate("() => (window.__solSignMon || []).length") == 0
+            pgMon.click(".app-tabs [data-view='scanner']")
+            pgMon.wait_for_selector("#solanaPositionMonitor:not(.hidden)")
 
             # 9B. Mobile 390x844 layout & 0px overflow with Solana Position Monitor live
             pgMon.set_viewport_size({"width": 390, "height": 844})
@@ -4916,13 +4928,14 @@ def main():
                             "solanaProgramId": "AFhaHc2A1J5FQQWXJe933xSn3hqp225LG6dACxihq1iu",
                             "evmContractName": "TurgaliumVault",
                             "deployed": False,
-                            "statusLabel": "On-Chain Ready · Verified",
+                            "statusLabel": "Scoring model · Off-chain",
                             "performanceFeeBps": 0,
                             "managementFeeBps": 0,
                         },
                         "vaults": [
                             {
                                 "id": "turgalium-vault:vol-harvest",
+                                "strategyKey": "vol-harvest",
                                 "provider": "turgalium",
                                 "providerLabel": "Turgalium Vault",
                                 "curator": "Turgalium Rust AI · 0% Fee",
@@ -4931,7 +4944,7 @@ def main():
                                 "receiptSymbol": "tgVOL",
                                 "assetSymbol": "USDC",
                                 "assetMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-                                "receiptMint": "27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4",
+                                "receiptMint": None,
                                 "vaultAddress": "3uAszz1111111111111111111111111111111111niFf",
                                 "tvlUsd": None,
                                 "aprPct": 27.67,
@@ -4942,7 +4955,7 @@ def main():
                                 "apy30dPct": None,
                                 "compoundingModel": "daily",
                                 "compoundingPeriodsPerYear": 365,
-                                "sharePrice": 1.0,
+                                "sharePrice": None,
                                 "performanceFeeBps": 0,
                                 "managementFeeBps": 0,
                                 "protocolFeeBps": 0,
@@ -4950,19 +4963,20 @@ def main():
                                 "ilRisk": False,
                                 "holdersCount": None,
                                 "allocations": [
-                                    {"id": "tg-jlp", "label": "Jupiter Perps JLP", "protocol": "Jupiter Perps", "weightPct": 80, "investedUsd": None, "aprPct": 32.1, "apyPct": 37.83, "capUsd": None},
-                                    {"id": "tg-buf", "label": "Instant USDC Buffer", "protocol": "Jupiter Earn", "weightPct": 20, "investedUsd": None, "aprPct": 3.27, "apyPct": 3.32, "capUsd": None},
+                                    {"id": "tg-jlp", "asset": "jlp", "label": "Jupiter Perps JLP", "protocol": "Jupiter Perps", "weightPct": 85, "investedUsd": None, "aprPct": 32.1, "apyPct": 37.83, "capUsd": None},
+                                    {"id": "tg-buf", "asset": "jupiter_lend_usdc", "label": "USDC yield allocation", "protocol": "Jupiter Earn", "weightPct": 15, "investedUsd": None, "aprPct": 3.27, "apyPct": 3.32, "capUsd": None},
                                 ],
-                                "liquidity": {"instantWithdrawableUsd": None, "instantBufferPct": 20, "withdrawalLimitUsd": None, "expandPercentPct": 50, "expandDurationHours": 6, "smoothingLabel": "20% instant buffer · 50% / 6h smoothing"},
-                                "oneClickExecutable": True,
-                                "executionStrategyId": "jlp",
-                                "supportedSourceAssets": ["USDC", "SOL"],
-                                "contractStatus": {"deployed": False, "label": "On-Chain Ready · Verified", "programId": "AFhaHc2A1J5FQQWXJe933xSn3hqp225LG6dACxihq1iu", "vaultPda": "3uAszz1111111111111111111111111111111111niFf"},
+                                "liquidity": {"instantWithdrawableUsd": None, "smoothingLabel": "Redeem underlying assets or withdraw tokens to your wallet"},
+                                "oneClickExecutable": False,
+                                "executionStrategyId": None,
+                                "supportedSourceAssets": ["USDC"],
+                                "contractStatus": {"deployed": False, "label": "Scoring model · Off-chain", "programId": "AFhaHc2A1J5FQQWXJe933xSn3hqp225LG6dACxihq1iu", "vaultPda": "3uAszz1111111111111111111111111111111111niFf"},
                                 "appUrl": "https://jup.ag/perps-earn",
                                 "userPosition": {"depositedUsd": 0, "sharesUi": 0, "idleSourceUi": 420.5},
                             },
                             {
                                 "id": "jupiter-earn:usdc",
+                                "strategyKey": "jupiter_lend_usdc",
                                 "provider": "jupiter_earn",
                                 "providerLabel": "Jupiter Earn",
                                 "curator": "Jupiter · Fluid Liquidity",
@@ -5003,6 +5017,7 @@ def main():
                             },
                             {
                                 "id": "kamino-vault:HDsayqAsDW",
+                                "strategyKey": "kamino_prime_usdc",
                                 "provider": "kamino_vault",
                                 "providerLabel": "Kamino Vault",
                                 "curator": "Steakhouse",
@@ -5084,7 +5099,17 @@ def main():
             pgIntel.route("**/api/scan", route_scan_deterministic)
             pgIntel.route("**/api/solana/overview", route_sol_overview)
             pgIntel.route("**/api/solana/positions*", route_intel_positions)
-            pgIntel.route("**/api/solana/opportunities*", route_sol_opportunities)
+            def route_extra_opportunity(route):
+                data = make_solana_opportunities_payload(SOL_PUBKEY)
+                data["personalizedInsights"].append({
+                    "id": "preview-jlp", "title": "Review JLP", "detail": "JLP preview",
+                    "inAppStrategyId": "jlp", "severity": "opportunity",
+                })
+                route.fulfill(json=data)
+
+            pgIntel.route("**/api/solana/opportunities*", route_extra_opportunity)
+            # This fixture always returns jupSOL. A JLP request must reject that substitution.
+            pgIntel.route("**/api/solana/yield-park", route_yield_park_mock)
             pgIntel.route("**/api/solana/vaults*", route_sol_vaults)
             pgIntel.route("**/api/solana/probability-sim*", route_sol_prob_sim)
             pgIntel.route("**/api/solana/intelligence*", make_sol_intelligence_route(calibrated_flag=intel_calibrated, xss_flag=intel_xss))
@@ -5131,6 +5156,16 @@ def main():
             pgIntel.wait_for_selector("#solOppList .sol-mon-row", timeout=8000)
             rates_supply_text = pgIntel.locator("#solOppSection").inner_text()
             assert "7.42% APY · 7.16% APR" in rates_supply_text, rates_supply_text
+            with pgIntel.expect_request("**/api/solana/yield-park") as requested:
+                pgIntel.locator("#solOppInsightsList .sol-opp-insight-card").filter(has_text="Review JLP").locator("button").click()
+            assert requested.value.post_data_json["strategy"] == "jlp"
+            assert requested.value.post_data_json["buildTransaction"] is False
+            pgIntel.wait_for_function("() => document.getElementById('yieldParkBody').textContent.includes('quote differs')")
+            pgIntel.evaluate("""() => window.dispatchEvent(new CustomEvent('turgalium:solana-overview', {
+              detail: {yieldStrategies: [{id:'jupsol', name:'Jupiter Staked SOL'}]}
+            }))""")
+            assert pgIntel.input_value("#yieldStrategySelect") == "jlp"
+            assert pgIntel.evaluate("() => (window.__solSignIntel || []).length") == 0
             pgIntel.click("[data-opp-filter='borrow']")
             pgIntel.wait_for_timeout(120)
             rates_borrow_text = pgIntel.locator("#solOppList").inner_text()
@@ -5162,6 +5197,7 @@ def main():
                 cardCount: cards.length,
                 fakeBtnsOnNonExec,
                 extLinksOnNonExec,
+                reviewedLending: nonExecCards.filter(c => c.querySelector('[data-intel-review-id="jupiter_lend_usdc"]')?.textContent === 'Review deposit').length,
                 secText: sec.innerText,
                 brokenImgs,
                 ctaTopPx: ctaRect ? Math.round(ctaRect.top) : 99999,
@@ -5174,12 +5210,13 @@ def main():
             assert intel_desktop["epochBadge"] == "Epoch #4", intel_desktop
             assert "MAE 0.42%" in intel_desktop["maeBadge"], intel_desktop
             assert intel_desktop["hashBtn"].startswith("0x7a3f9c"), intel_desktop
-            assert intel_desktop["contractStatus"] == "On-Chain Ready · Verified", intel_desktop
+            assert intel_desktop["contractStatus"] == "Scoring model · Off-chain", intel_desktop
             assert "Deployed" not in intel_desktop["contractStatus"], intel_desktop
             assert intel_desktop["alertsCount"] == 2, intel_desktop
             assert intel_desktop["cardCount"] == 4, intel_desktop
             assert intel_desktop["fakeBtnsOnNonExec"] == 0, f"Fake 1-click button on non-executable card! {intel_desktop}"
-            assert intel_desktop["extLinksOnNonExec"] == 2, intel_desktop
+            assert intel_desktop["extLinksOnNonExec"] == 1, intel_desktop
+            assert intel_desktop["reviewedLending"] == 1, intel_desktop
             assert "22.83% APY · 20.61% APR" in intel_desktop["secText"], intel_desktop
             assert "94/100" in intel_desktop["secText"] and "Strong Fit" in intel_desktop["secText"], intel_desktop
             assert not intel_desktop["brokenImgs"], intel_desktop
@@ -5331,16 +5368,18 @@ def main():
             pgIntel.click("[data-psim-principal='10000']")
             pgIntel.wait_for_timeout(60)
 
-            # Expand split-pane drawer & verify multi-horizon profit projection + Deposit/Withdraw mode toggle
+            # A two-asset strategy must never offer a JLP-only trade or a made-up share price.
             pgIntel.click("[data-vault-toggle='turgalium-vault:vol-harvest']")
             pgIntel.wait_for_selector("#solVaultsPanel .sol-vault-drawer", timeout=5000)
             drawer_text = pgIntel.locator("#solVaultsPanel .sol-vault-drawer").inner_text()
-            assert "Strategy & Reserve Allocation" in drawer_text and "Withdrawal Smoothing" in drawer_text, drawer_text
-            assert "Projected 30D / 90D Profit" in drawer_text and "Saved vs 15% Curator" in drawer_text, drawer_text
-            assert "1-Click Deposit into JLP" in drawer_text, drawer_text
+            assert "Strategy & Reserve Allocation" in drawer_text and "Withdrawals" in drawer_text, drawer_text
+            assert "85% · 37.83% APY" in drawer_text and "15% · 3.32% APY" in drawer_text, drawer_text
+            assert "Review deposit in USDC" in drawer_text and "1-Click Deposit into JLP" not in drawer_text, drawer_text
+            assert "Estimated Receipt" not in drawer_text and "Share Exchange Rate" not in drawer_text
             pgIntel.click("[data-vault-mode='withdraw']")
             pgIntel.wait_for_timeout(80)
-            assert "Withdraw on Jupiter" in pgIntel.locator("#solVaultsPanel .sol-vault-drawer").inner_text()
+            assert "Review withdrawal" in pgIntel.locator("#solVaultsPanel .sol-vault-drawer").inner_text()
+            assert pgIntel.locator("#solVaultsPanel [data-strategy-key='vol-harvest']").count() == 1
             pgIntel.click("[data-vault-provider='jupiter_earn']")
             pgIntel.wait_for_timeout(80)
             assert pgIntel.locator("#solVaultsPanel .sol-vault-card").count() == 1
