@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction, type Connection,
 } from '@solana/web3.js';
-import {getAssociatedTokenAddressSync as ata} from '@solana/spl-token';
+import {AccountLayout, getAssociatedTokenAddressSync as ata} from '@solana/spl-token';
 import {prepareLeg, parseStep, settlementInstructions} from '../src/solana/strategy-execution.js';
 import {guardedSignal, multiplyAddress} from '../src/solana/strategy-guarded.js';
 import {type HistoricalDayRates} from '../src/solana/sol-historical-backtest.js';
@@ -26,6 +26,23 @@ const holding=(asset:Holding['asset'],raw:string):Holding=>({
 const target=(asset:Target['asset'],weightBps:number):Target=>({asset,weightBps,symbol:ASSETS[asset].symbol});
 const kelly=[target('jlp',6000),target('kamino_prime_usdc',4000)];
 const balances=[holding('jlp','8000000'),holding('jupiter_lend_usdc','2000000')];
+
+test('SPL account amounts round-trip as unsigned 64-bit integers without truncation',()=>{
+  const raw=Buffer.alloc(AccountLayout.span);
+  const encoded=Buffer.alloc(AccountLayout.span);
+  const limit=1n<<64n;
+  for(const amount of [0n,0x0102030405060708n,limit-1n]) {
+    raw.writeBigUInt64LE(amount,64); // Mint and owner are two 32-byte public keys.
+    const account=AccountLayout.decode(raw);
+    assert.equal(account.amount,amount);
+    AccountLayout.encode(account,encoded);
+    assert.deepEqual(encoded,raw);
+  }
+  const account=AccountLayout.decode(raw);
+  for(const amount of [-1n,limit]) {
+    assert.throws(()=>AccountLayout.encode({...account,amount},encoded),RangeError);
+  }
+});
 
 test('Every supported position is distinct and within the deployed program namespaces',()=>{
   const seen=new Set<string>();
