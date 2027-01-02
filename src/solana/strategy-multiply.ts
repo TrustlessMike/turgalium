@@ -5,15 +5,16 @@ import {
 import { address, createNoopSigner, createSolanaRpc, none, type Address, type Instruction } from '@solana/kit';
 import { Decimal } from 'decimal.js';
 import {
-  ComputeBudgetProgram, PublicKey, TransactionInstruction, type Connection,
+  ComputeBudgetProgram, PublicKey, TransactionInstruction, VersionedTransaction, type Connection,
 } from '@solana/web3.js';
 import {createAssociatedTokenAccountIdempotentInstruction as createAta} from '@solana/spl-token';
 import {KAMINO_MAIN_SOL_RESERVE, KAMINO_MAIN_JUPSOL_RESERVE, KAMINO_MAIN_MARKET, WSOL_MINT, JUPSOL_MINT} from './kamino-market.js';
 import {VENUE,uiAmount} from './strategy-policy.js';
-import {checkStrategyPrograms,positionInstruction} from './strategy-programs.js';
+import {checkStrategyPrograms,positionInstruction,STRATEGY_PROGRAMS} from './strategy-programs.js';
 import {lookupTables,mainnetRead,ReviewError,requireReview,simulateReview,walletKey} from './strategy-rpc.js';
 import {buildSwap,quoteSwap,type Trade} from './strategy-venues.js';
-import {readGuarded} from './strategy-guarded.js';
+import {multiplyAddress,readGuarded} from './strategy-guarded.js';
+import {verifyMultiplyTransaction} from './strategy-verifier.js';
 import {quantity} from './strategy-plans.js';
 
 const marketId=address(KAMINO_MAIN_MARKET),collId=address(KAMINO_MAIN_JUPSOL_RESERVE),debtId=address(KAMINO_MAIN_SOL_RESERVE);
@@ -34,8 +35,11 @@ function toWeb(ix:Instruction,owner:PublicKey) {
     })});
 }
 
+type LoanAction = 'open-loop' | 'close-loop' | 'close-wallet';
+
 export async function multiplyInstructions(rpc:Connection,owner:PublicKey,
-    v:Awaited<ReturnType<typeof readGuarded>>,opening:boolean) {
+    v:Awaited<ReturnType<typeof readGuarded>>,action:LoanAction) {
+  const opening=action==='open-loop';
   const authority=createNoopSigner(address(owner.toBase58()));
   const client=createSolanaRpc(rpc.rpcEndpoint);
   const market=await KaminoMarket.load(client,marketId,400);
@@ -124,8 +128,17 @@ export async function multiplyInstructions(rpc:Connection,owner:PublicKey,
     requireReview(available.gte(String(swapRaw)), 'Insufficient liquidity for this loan.');
   } else {
     requireReview(minimum>0n,'This position needs manual repayment on Kamino.');
-    // Allow for the reserve's final lamport rounding when redeeming cTokens.
-    instructions.push(positionInstruction({...position,action:'deposit-output',amount:minimum>1n?minimum-1n:minimum,baseline:v.liquidBefore}));
+    if(action==='close-loop') {
+      // Allow for the reserve's final lamport rounding when redeeming cTokens.
+      instructions.push(positionInstruction({...position,action:'deposit-output',amount:minimum>1n?minimum-1n:minimum,baseline:v.liquidBefore}));
+    }
+  }
+  if(action==='close-wallet') {
+    const {guard,vault}=STRATEGY_PROGRAMS.mainnet;
+    const forbidden=[guard,vault,v.position];
+    requireReview(instructions.every(ix=>forbidden.every(key=>
+      !ix.programId.equals(key) && !ix.keys.some(meta=>meta.pubkey.equals(key)))),
+      'Wallet repayment must be independent of both strategy programs.');
   }
   const tables=await lookupTables(rpc,[marketLut,...trades[0].lookupTables],
     [owner,v.position,v.liquid,v.wrapped,v.obligation]);
@@ -136,26 +149,40 @@ export async function multiplyInstructions(rpc:Connection,owner:PublicKey,
 
 export async function prepareMultiply(body:Record<string,unknown>) {
   const owner=walletKey(body.ownerAddress);
-  const opening=body.action==='open-loop';
-  requireReview((opening && body.acceptLiquidationRisk===true) || body.action==='close-loop',
+  const action=body.action;
+  requireReview((action==='open-loop' && body.acceptLiquidationRisk===true) ||
+    action==='close-loop' || action==='close-wallet',
     'Review and explicitly accept the liquidation risk to borrow.');
-  return mainnetRead(async rpc=>{
-    requireReview((await checkStrategyPrograms(rpc,'mainnet')).active,'Mainnet programs are not verified.');
-    const v=await readGuarded(rpc,owner,opening);
-    requireReview(body.expectedPosition===String(v.held) && (opening?v.canOpen:v.hasDebt),
-      'Signal or position changed. Review your current borrowing conditions.');
-    return simulateMultiply(rpc,owner,v,opening);
-  }).catch(e=>{if(e instanceof ReviewError)throw e;throw new ReviewError('Unable to simulate this Kamino loan.');});
+  return mainnetRead(rpc=>prepareLoanOnMainnet(rpc,owner,action,body))
+    .catch(e=>{if(e instanceof ReviewError)throw e;throw new ReviewError('Unable to simulate this Kamino loan.');});
+}
+
+// mainnetRead verifies genesis for every RPC. Only the wallet-only exit has no Turgalium instructions.
+export async function prepareLoanOnMainnet(rpc:Connection,owner:PublicKey,action:LoanAction,body:Record<string,unknown>) {
+  const opening=action==='open-loop',walletExit=action==='close-wallet';
+  if(walletExit) {
+    requireReview(body.expectedObligation===multiplyAddress(owner).toBase58() &&
+      body.expectedPosition===undefined && body.acceptLiquidationRisk!==true,
+      'Review the connected wallet’s Kamino loan before repaying directly.');
+  } else {
+    requireReview((await checkStrategyPrograms(rpc,'mainnet')).active,
+      'Strategy programs are unverified. For an existing loan, choose repayment to your wallet.');
+  }
+  const v=await readGuarded(rpc,owner,{withRates:opening,walletExit});
+  requireReview((walletExit || body.expectedPosition===String(v.held)) && (opening?v.canOpen:v.hasDebt),
+    'Signal or position changed. Review your current borrowing conditions.');
+  return simulateMultiply(rpc,owner,v,action);
 }
 
 export async function simulateMultiply(rpc:Connection,owner:PublicKey,
-    v:Awaited<ReturnType<typeof readGuarded>>,opening:boolean) {
-  const plan=await multiplyInstructions(rpc,owner,v,opening);
+    v:Awaited<ReturnType<typeof readGuarded>>,action:LoanAction) {
+  const opening=action==='open-loop',walletExit=action==='close-wallet';
+  const plan=await multiplyInstructions(rpc,owner,v,action);
   const {result,accounts,remaining}=await simulateReview({
     rpc,owner,instructions:plan.instructions,tables:plan.tables,minContextSlot:v.slot,
-    minimumRemaining:v.balance-40000000n,watch:[v.obligation,v.position,v.liquid],
+    minimumRemaining:v.balance-40000000n,watch:walletExit?[v.obligation,v.liquid]:[v.obligation,v.liquid,v.position],
   });
-  const [obligation,pos,liquid]=accounts;
+  const [obligation,liquid,pos]=accounts;
   const after=obligation?KaminoObligation.fromAccountData(new Map([[marketId,plan.market]]),
     address(v.obligation.toBase58()),Buffer.from(obligation.data[0],'base64'),plan.instant):null;
   let loan=plan.borrowed,collateral=plan.deposited;
@@ -175,18 +202,25 @@ export async function simulateMultiply(rpc:Connection,owner:PublicKey,
       'Current prices would exceed the 7.5× leverage limit.');
   } else {
     requireReview(!after || (!after.deposits.size&&!after.borrows.size),'Simulation left debt outstanding.');
-    requireReview(pos && quantity({...pos,data:Buffer.from(pos.data[0],'base64'),owner:new PublicKey(pos.owner)},
+    if(!walletExit)requireReview(pos && quantity({...pos,data:Buffer.from(pos.data[0],'base64'),owner:new PublicKey(pos.owner)},
       v.position,owner,v.mint)>=v.held+plan.minimum,'Closing would return too little jupSOL.');
   }
   requireReview(liquid && quantity({...liquid,data:Buffer.from(liquid.data[0],'base64'),owner:new PublicKey(liquid.owner)},
-    v.liquid,owner,v.mint)>=v.liquidBefore,'The loan would spend other wallet assets.');
+    v.liquid,owner,v.mint)>=v.liquidBefore+(walletExit?plan.minimum:0n),
+    'Simulation did not preserve the reviewed wallet balance.');
   const ltv=loan.div(collateral.mul(plan.price));
   const cost=v.balance-remaining;
-  return {...result,strategyId:'guarded-jupsol',ownerAddress:owner.toBase58(),protocolFeeBps:0,cluster:'mainnet',
-    action:opening?'open-loop':'close-loop',obligation:v.obligation.toBase58(),position:v.position.toBase58(),positionBefore:String(v.held),
+  const review={...result,strategyId:'guarded-jupsol',ownerAddress:owner.toBase58(),protocolFeeBps:0,cluster:'mainnet',
+    action,obligation:v.obligation.toBase58(),position:walletExit?undefined:v.position.toBase58(),
+    positionBefore:walletExit?undefined:String(v.held),
     legBefore:String(v.liquidBefore),borrowApy:plan.borrowApy,liquidationPct:plan.liquidationPct,
     ltvPct:ltv.mul(100).toFixed(2),debtSol:loan.toFixed(9,Decimal.ROUND_UP),collateralUi:collateral.toFixed(9,Decimal.ROUND_DOWN),
     leverage:new Decimal(1).div(new Decimal(1).minus(ltv)).toFixed(2),walletCostLamports:Number(cost),
     swapRaw:String(plan.swapRaw),swapMin:String(plan.swapMin),swapExpected:String(plan.swapExpected),
     minimumRaw:String(plan.minimum),minimumUi:uiAmount(plan.minimum,9)};
+  if(walletExit) {
+    verifyMultiplyTransaction(VersionedTransaction.deserialize(Buffer.from(result.transactionBase64,'base64')),
+      review.ownerAddress,review,{action,expectedObligation:v.obligation.toBase58()});
+  }
+  return review;
 }

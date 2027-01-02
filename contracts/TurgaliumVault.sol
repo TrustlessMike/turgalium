@@ -103,6 +103,12 @@ contract TurgaliumVault {
     event AllocationsUpdated(uint64 indexed rebalanceEpoch, uint8 regimeCode, bytes32 intelPolicyHash, uint8 slotCount);
     event InvestCranked(uint256 assetsDeployed, uint256 idleRemaining, uint256 investedTotal);
     event YieldAccrued(uint8 indexed slotIndex, uint256 yieldAssets, uint256 newExchangePriceE18);
+    event PauseChanged(address indexed administrator, bool previousState, bool newState);
+    event AllocationAdminChanged(address indexed previousAdmin, address indexed newAdmin);
+    event VaultAdminTransferStarted(
+        address indexed administrator, address indexed previousNominee, address indexed newNominee
+    );
+    event VaultAdminTransferred(address indexed previousAdmin, address indexed newAdmin);
 
     error Unauthorized();
     error PausedError();
@@ -170,6 +176,8 @@ contract TurgaliumVault {
         decimals = IERC20Minimal(asset_).decimals();
         vaultAdmin = msg.sender;
         allocationAdmin = allocationAdmin_;
+        emit VaultAdminTransferred(address(0), msg.sender);
+        emit AllocationAdminChanged(address(0), allocationAdmin_);
         minLiquidBufferBps = minLiquidBufferBps_;
         withdrawalLimitBase = withdrawalLimitBase_;
         expandPercentBps = expandPercentBps_;
@@ -533,22 +541,30 @@ contract TurgaliumVault {
     }
 
     function setPaused(bool paused_) external onlyAdmin {
+        bool previous = paused;
         paused = paused_;
+        emit PauseChanged(msg.sender, previous, paused_);
     }
 
     function setAllocationAdmin(address newAllocationAdmin) external onlyAdmin {
         if (newAllocationAdmin == address(0)) revert ZeroAddress();
+        address previous = allocationAdmin;
         allocationAdmin = newAllocationAdmin;
+        emit AllocationAdminChanged(previous, newAllocationAdmin);
     }
 
     function transferVaultAdmin(address newAdmin) external onlyAdmin {
         if (newAdmin == address(0)) revert ZeroAddress();
+        address previous = pendingVaultAdmin;
         pendingVaultAdmin = newAdmin;
+        emit VaultAdminTransferStarted(msg.sender, previous, newAdmin);
     }
 
     function acceptVaultAdmin() external {
         if (msg.sender != pendingVaultAdmin) revert Unauthorized();
-        vaultAdmin = pendingVaultAdmin;
+        address previous = vaultAdmin;
+        vaultAdmin = msg.sender;
         pendingVaultAdmin = address(0);
+        emit VaultAdminTransferred(previous, msg.sender);
     }
 }

@@ -8,7 +8,7 @@
  * Security: Zero `innerHTML` with untrusted API strings — all dynamic values rendered strictly via `textContent`.
  */
 
-import { activateStrategyDesk, openStrategyDesk } from './strategy-desk.js?v=1';
+import { activateStrategyDesk, openStrategyDesk } from './strategy-desk.js?v=2';
 import { createUiIcon } from './turgalium-svg.js?v=14';
 import { renderSolHistory, renderSolSummary } from './sol-history.js?v=4';
 import { createAnalysisToggle } from './analysis-view.js?v=2';
@@ -20,7 +20,7 @@ import {
   sendEvmRevokeCalls,
   signAndSendAllSolanaVersionedTxs,
   signAndSendSolanaVersionedTx,
-} from './wallets.js?v=16';
+} from './wallets.js?v=17';
 
 const SUPPORTED_APPROVAL_CHAINS = [
   { id: 'ethereum', label: 'Ethereum', explorer: 'https://etherscan.io/tx/' },

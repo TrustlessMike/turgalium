@@ -7,6 +7,7 @@ interface Vm {
     function prank(address) external;
     function warp(uint256) external;
     function expectRevert(bytes4) external;
+    function expectEmit(bool, bool, bool, bool, address) external;
 }
 
 contract MockUSDC {
@@ -84,6 +85,40 @@ contract TurgaliumVaultTest {
         });
         vm.prank(curator);
         vault.updateAllocations(0, keccak256("policy-v1"), slots);
+    }
+
+    function testGovernanceEventsMatchState() public {
+        vm.expectEmit(true, false, false, true, address(vault));
+        emit TurgaliumVault.PauseChanged(address(this), false, true);
+        vault.setPaused(true);
+        require(vault.paused(), "pause");
+        vm.expectEmit(true, false, false, true, address(vault));
+        emit TurgaliumVault.PauseChanged(address(this), true, false);
+        vault.setPaused(false);
+        require(!vault.paused(), "unpause");
+
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit TurgaliumVault.AllocationAdminChanged(curator, alice);
+        vault.setAllocationAdmin(alice);
+        require(vault.allocationAdmin() == alice, "allocation admin");
+
+        vm.expectEmit(true, true, true, true, address(vault));
+        emit TurgaliumVault.VaultAdminTransferStarted(address(this), address(0), alice);
+        vault.transferVaultAdmin(alice);
+        vm.expectEmit(true, true, true, true, address(vault));
+        emit TurgaliumVault.VaultAdminTransferStarted(address(this), alice, bob);
+        vault.transferVaultAdmin(bob);
+        require(vault.vaultAdmin() == address(this) && vault.pendingVaultAdmin() == bob, "nomination");
+        vm.expectRevert(TurgaliumVault.Unauthorized.selector);
+        vm.prank(alice);
+        vault.acceptVaultAdmin();
+        vm.expectEmit(true, true, false, true, address(vault));
+        emit TurgaliumVault.VaultAdminTransferred(address(this), bob);
+        vm.prank(bob);
+        vault.acceptVaultAdmin();
+        require(vault.vaultAdmin() == bob && vault.pendingVaultAdmin() == address(0), "acceptance");
+        vm.expectRevert(TurgaliumVault.Unauthorized.selector);
+        vault.setPaused(true);
     }
 
     function testZeroFeeInvariants() public view {

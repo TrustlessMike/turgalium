@@ -1,4 +1,4 @@
-import {getConnectedSolanaAddress, isUserRejectedError, signAndSendSolanaVersionedTx} from './wallets.js?v=16';
+import {getConnectedSolanaAddress, isUserRejectedError, signAndSendSolanaVersionedTx} from './wallets.js?v=17';
 
 const descriptions = {
   'guarded-jupsol': ['Guarded jupSOL','Start with unleveraged jupSOL. Borrowing requires a separate review and can cause liquidation.'],
@@ -26,6 +26,7 @@ function revealDesk(behavior='instant') {
 const storageKey=owner=>'tg-strategy-v2:'+owner;
 const checkpointKey=owner=>'tg-kelly-v2:'+owner;
 const wallet=()=>getConnectedSolanaAddress()||null;
+const loanAction=action=>['open-loop','close-loop','close-wallet'].includes(action);
 const source=()=>['sol-lst','guarded-jupsol'].includes(s.id)?'SOL':'USDC';
 const selected=()=>s.markets?.strategies?.find(item=>item.strategyId===s.id);
 function el(tag,text,cls='') {
@@ -83,18 +84,28 @@ async function api(path,body) {
 let marketRequest;
 async function refresh() {
   const epoch=++s.epoch;
-  s.holdings=null;s.guard=null;
+  s.markets=null;s.holdings=null;s.guard=null;
   if(!marketRequest) marketRequest=api('').finally(()=>{marketRequest=null;});
-  const jobs=[marketRequest.then(markets=>{if(epoch===s.epoch)s.markets=markets;})];
-  if(s.owner) jobs.push(api('/plan',{ownerAddress:s.owner,strategyId:s.id,action:'holdings'})
-    .then(async p=>{
+  const status=marketRequest.then(markets=>{if(epoch===s.epoch)s.markets=markets;},err=>{
+    if(epoch===s.epoch)s.markets=null;
+    throw err;
+  });
+  const jobs=[status];
+  if(s.owner) {
+    const holdings=api('/plan',{ownerAddress:s.owner,strategyId:s.id,action:'holdings'}).then(p=>{
       if(epoch!==s.epoch || p.ownerAddress!==s.owner || p.strategyId!==s.id)return;
       s.holdings=p.holdings;
-      if(s.id==='guarded-jupsol' && p.checkLoan) {
-        const loan=await api('/guarded',{ownerAddress:s.owner});
-        if(epoch===s.epoch && loan.ownerAddress===s.owner && loan.hasDebt)s.guard=loan;
-      }
+      return p;
+    });
+    jobs.push(holdings);
+    if(s.id==='guarded-jupsol')jobs.push(Promise.allSettled([holdings,status]).then(async ([result])=>{
+      if(epoch!==s.epoch || (result.status==='fulfilled'&&!result.value?.checkLoan))return;
+      // A failed position read must not hide a separate Kamino obligation.
+      const exitOnly=result.status==='rejected'||!s.markets?.programs?.active;
+      const loan=await api('/guarded',{ownerAddress:s.owner,exitOnly});
+      if(epoch===s.epoch && loan.ownerAddress===s.owner && loan.hasDebt)s.guard=loan;
     }));
+  }
   render();
   const results=await Promise.allSettled(jobs);
   if(epoch!==s.epoch)return;
@@ -157,7 +168,7 @@ async function validatePlan(p,owner) {
       !/^[1-9]\d{0,19}$/.test(t.amountRaw)||t.expectedPosition!==(held.get(t.asset)??'0'))||
       new Set(p.steps.map(t=>t.asset)).size!==p.steps.length)bad();
   if(s.action==='deposit') {
-    const {validAllocation}=await import('/vendor/solana-web3.js?v=2');
+    const {validAllocation}=await import('/vendor/solana-web3.js?v=3');
     checkWallet(owner);
     if(!Array.isArray(p.targets)||!validAllocation(s.id,p.targets)||p.steps.length!==p.targets.length)bad();
     const total=p.steps.reduce((sum,t)=>sum+BigInt(t.amountRaw),0n);
@@ -199,14 +210,15 @@ async function review(owner) {
   const step=p.steps[p.index];
   if(p.action==='rebalance'&&step.action==='deposit'&&BigInt(step.amountRaw)>BigInt(p.budget))
     throw new Error('The withdrawal proceeds are too low. Stop and review your new balances.');
-  const loop=step.action==='open-loop'||step.action==='close-loop';
+  const loop=loanAction(step.action);
   const quote=loop
     ? await api('/multiply',{ownerAddress:owner,action:step.action,expectedPosition:step.expectedPosition,
-        acceptLiquidationRisk:step.acceptLiquidationRisk})
+        expectedObligation:step.expectedObligation,acceptLiquidationRisk:step.acceptLiquidationRisk})
     : await api('/prepare',{strategyId:p.strategyId,ownerAddress:owner,step});
   checkWallet(owner);
   if(s.plan!==p || quote.strategyId!==s.id || quote.ownerAddress!==owner || quote.cluster!=='mainnet' ||
-    quote.protocolFeeBps!==0 || (loop ? quote.action!==step.action || quote.positionBefore!==step.expectedPosition :
+    quote.protocolFeeBps!==0 || (loop ? quote.action!==step.action || quote.positionBefore!==step.expectedPosition ||
+      (step.action==='close-wallet' && (quote.obligation!==step.expectedObligation || quote.position!==undefined)) :
       quote.step.asset!==step.asset || quote.step.action!==step.action || quote.step.amountRaw!==step.amountRaw))
     throw new Error('Quote differs from your plan. Refresh the review.');
   if(p.action==='rebalance'&&source()==='SOL'&&BigInt(quote.sourceBefore)>0n)
@@ -243,6 +255,7 @@ async function checkReceipt(owner,attempts=1) {
       localStorage.removeItem(storageKey(owner));
       s.plan=null;s.amount='';s.last=p.receipts.slice();s.action='deposit';
       s.notice=p.action==='open-loop'?'Loan opened. Monitor the position and close it manually to repay the debt.':
+        p.action==='close-wallet'?'Loan closed. Remaining jupSOL was returned to your wallet.':
         p.action==='close-loop'?'Loan closed. The remaining jupSOL is now in your strategy.':
         p.steps.length===1?'Transaction confirmed on Solana.':'All '+p.steps.length+' transactions confirmed on Solana.';
       if(p.strategyId==='kelly-alpha'&&!p.checkpoint)localStorage.removeItem(checkpointKey(owner));
@@ -302,13 +315,14 @@ function abandon() {
 }
 function borrowing(box) {
   const g=s.guard;
+  const active=!!s.markets?.programs?.active;
   const panel=el('details',undefined,'sd-borrow');
   panel.open=!!g;
-  panel.append(el('summary','Kamino borrowing · up to 7.5×'));
-  panel.append(el('p','Opening a loan uses your full Guarded jupSOL balance as collateral. You must monitor and repay it yourself. Liquidation can take your collateral.'));
+  panel.append(el('summary',g?.hasDebt?'Repay Kamino loan':'Kamino borrowing · up to 7.5×'));
+  if(!g?.hasDebt)panel.append(el('p','Opening a loan uses your full Guarded jupSOL balance as collateral. You must monitor and repay it yourself. Liquidation can take your collateral.'));
   if(!g){
-    panel.append(button('Check borrowing conditions',()=>run('Reading Kamino and your position…',async owner=>{
-      const state=await api('/guarded',{ownerAddress:owner});
+    panel.append(button(active?'Check borrowing conditions':'Check existing loan',()=>run('Reading Kamino and your position…',async owner=>{
+      const state=await api('/guarded',{ownerAddress:owner,exitOnly:!active});
       checkWallet(owner);
       if(state.ownerAddress!==owner)throw new Error('Lending account mismatch.');
       s.guard=state;
@@ -318,35 +332,60 @@ function borrowing(box) {
     if(signal){
       panel.append(info('3-day average spread',signal.ema.toFixed(2)+' pp'),info('Daily spread',signal.spot.toFixed(2)+' pp'),
         el('p','As of '+signal.asOf+'. Entry requires spreads of 0.70 and 0.55 percentage points and six days in spot.'));
-    } else panel.append(el('p','Recent borrowing rates are incomplete. New borrowing is paused.'));
+    } else if(!g.hasDebt)panel.append(el('p',active?'Recent borrowing rates are incomplete. New borrowing is paused.':
+      'New borrowing is paused until both strategy programs are verified.'));
     if(g.hasDebt) {
-      panel.append(external('View lending account ↗','address/'+g.obligation),
-        el('p',signal?.exit?'The exit threshold has been reached. Review repayment now.':'You have an open loan. You can repay it at any time.'));
-    } else if(!g.canOpen)panel.append(el('p','Stay in spot. Completed holding days in this position: '+g.heldDays+'.'));
+      panel.append(el('p','Kamino lending account'),external(g.obligation,'address/'+g.obligation));
+      if(signal?.exit)panel.append(el('p','The exit threshold has been reached. Review repayment now.'));
+      if(!active||g.walletExitOnly)panel.append(el('p','Return to strategy is paused. Direct repayment sends remaining jupSOL to your wallet.'));
+      panel.append(el('p','Repayment swaps part of your collateral for SOL to settle the loan. It requires Kamino, a swap quote and a successful simulation. Liquidation risk continues until repayment confirms.'));
+      if(g.canClose===false)panel.append(el('p','Unwrap your existing wSOL before reviewing repayment.'));
+      const help=el('details');
+      help.append(el('summary','If repayment is unavailable'),
+        el('p','Use the lending account above to identify your jupSOL/SOL loan in Kamino’s Main Market. Make sure the wallet and account match. Get tokens cannot repay a loan.'));
+      const guide=el('a','Kamino repayment guide ↗');
+      guide.href='https://docs.kamino.com/build/developers/borrow/operations/repay';
+      guide.target='_blank';guide.rel='noopener noreferrer';
+      help.append(guide);panel.append(help);
+    } else if(!g.canOpen)panel.append(el('p',g.walletExitOnly?'No Guarded jupSOL loan found.':'Stay in spot. Completed holding days in this position: '+g.heldDays+'.'));
     if(g.canOpen||g.hasDebt) {
-      const close=g.hasDebt, action=close?'close-loop':'open-loop';
+      const close=g.hasDebt;
       const check=el('input');check.type='checkbox';
       if(!close){
         const line=el('label',undefined,'sd-consent');
         line.append(check,el('span','I understand that borrowing against '+g.amountUi+' jupSOL can cause liquidation.'));
         panel.append(line);
       }
-      const preview=button(close?'Review full repayment':'Review borrowing',()=>run('Simulating Kamino transaction…',async owner=>{
+      const reviewLoan=action=>run('Simulating Kamino transaction…',async owner=>{
         if(!close&&!check.checked)throw new Error('Review the risk of liquidation first.');
         if(load(storageKey(owner))){restore();return;}
-        const step={action,asset:'jupsol',expectedPosition:g.amountRaw,acceptLiquidationRisk:!close&&check.checked};
+        const step=action==='close-wallet'?{action,asset:'jupsol',expectedObligation:g.obligation}:
+          {action,asset:'jupsol',expectedPosition:g.amountRaw,acceptLiquidationRisk:!close&&check.checked};
         s.plan={strategyId:s.id,planId:crypto.randomUUID(),action,ownerAddress:owner,index:0,steps:[step],pending:null,receipts:[]};
-        await review(owner);
-      }));
-      const validate=()=>{preview.disabled=!!s.busy||!s.markets?.programs?.active||(!close&&!check.checked);};
-      check.onchange=validate;validate();panel.append(preview);
+        const plan=s.plan;
+        try{await review(owner);}catch(err){if(s.plan===plan)s.plan=null;throw err;}
+      });
+      if(close) {
+        if(active && !g.walletExitOnly) {
+          const back=button('Repay and return jupSOL to strategy',()=>reviewLoan('close-loop'));
+          back.disabled=!!s.busy||g.canClose===false;
+          panel.append(back);
+        }
+        const direct=button('Repay and return jupSOL to wallet',()=>reviewLoan('close-wallet'),!active||g.walletExitOnly);
+        direct.disabled=!!s.busy||g.canClose===false;
+        panel.append(direct);
+      } else {
+        const preview=button('Review borrowing',()=>reviewLoan('open-loop'));
+        const validate=()=>{preview.disabled=!!s.busy||!active||!check.checked;};
+        check.onchange=validate;validate();panel.append(preview);
+      }
     }
   }
   box.append(panel);
 }
 function showPlan(box) {
   const p=s.plan,q=s.quote,step=p.steps[p.index];
-  const loop=step.action==='open-loop'||step.action==='close-loop';
+  const loop=loanAction(step.action);
   box.append(el('h3',descriptions[p.strategyId][0]+' · Step '+(p.index+1)+' of '+p.steps.length));
   if(p.action==='rebalance') {
     box.append(info('Estimated value',p.estimatedValue+' '+source()));
@@ -354,7 +393,9 @@ function showPlan(box) {
     if(p.checkpoint)box.append(info('Observed peak',units(p.checkpoint.peak,6)+' USDC'),
       info('Set aside for lending',units(p.checkpoint.locked,6)+' USDC'));
   }
-  if(loop)box.append(el('p',step.action==='open-loop'?'Borrow SOL against your jupSOL. Liquidation is possible.':'Repay all SOL debt and return the remaining collateral to your strategy.'));
+  if(loop)box.append(el('p',step.action==='open-loop'?'Borrow SOL against your jupSOL. Liquidation is possible.':
+    step.action==='close-wallet'?'Repay all SOL debt and keep remaining jupSOL in your wallet. This transaction does not use the Turgalium programs.':
+    'Repay all SOL debt and return the remaining collateral to your strategy.'));
   if(!loop)
   for(const [i,t] of p.steps.entries()){
     const deposit=t.action==='deposit',symbol=deposit?source():symbols[t.asset];
@@ -377,7 +418,9 @@ function showPlan(box) {
         info('Collateral',q.collateralUi+' jupSOL'),info('SOL debt',q.debtSol+' SOL'),
         info('Borrow APY',Number(q.borrowApy).toFixed(2)+'%'),info('Leverage',q.leverage+'×'),
         info('Loan to value',q.ltvPct+'%'),info('Liquidation threshold',q.liquidationPct+'%'));
-      if(q.action==='close-loop')box.append(info('Return at least',q.minimumUi+' jupSOL'));
+      if(q.action==='close-wallet')box.append(info('Swap from collateral',units(q.swapRaw,9)+' jupSOL'),
+        info('Estimated wallet return',q.minimumUi+' jupSOL'));
+      else if(q.action==='close-loop')box.append(info('Return at least',q.minimumUi+' jupSOL'));
       else box.append(info('From your position',units(q.positionBefore,9)+' jupSOL'));
       box.append(info('Network fee',units(q.feeLamports,9)+' SOL'),
         info(q.walletCostLamports<0?'Net wallet refund':'Net wallet cost',units(Math.abs(q.walletCostLamports),9)+' SOL'),
@@ -386,10 +429,12 @@ function showPlan(box) {
       info('Expected',q.expectedUi+' '+q.outputSymbol),info('Minimum received',q.minimumUi+' '+q.outputSymbol),
       info('Network fee',units(q.feeLamports,9)+' SOL'),info('Account rent up to',units(q.rentLamports,9)+' SOL'),
       el('p','Simulation passed. Solana rent is returned when the corresponding account closes. A failed transaction can still cost a network fee.'));
-    box.append(button('Approve in wallet',()=>run('Waiting for your wallet…',sign),true));
+    const approve=button('Approve in wallet',()=>run('Waiting for your wallet…',sign),true);
+    if(step.action!=='close-wallet'&&!s.markets?.programs?.active)approve.disabled=true;
+    box.append(approve);
   } else {
     const next=button(q?'Refresh expired quote':'Review step '+(p.index+1),()=>run('Simulating transaction…',review),true);
-    next.disabled=!!s.busy||!s.markets?.programs?.active;
+    next.disabled=!!s.busy||(step.action!=='close-wallet'&&!s.markets?.programs?.active);
     box.append(next);
     if(!s.markets?.programs?.active)box.append(button('Check mainnet again',refresh));
   }
@@ -409,7 +454,7 @@ function render() {
   if(active) {
     status.append('Mainnet · ',external('Guard ↗','address/'+s.markets.programs.guard.address),' · ',
       external('Positions ↗','address/'+s.markets.programs.vault.address));
-  } else status.textContent=s.markets?'Mainnet programs unverified. Signing is paused.':'Checking mainnet programs…';
+  } else status.textContent=s.markets||s.error?'Mainnet programs unverified. Transactions that use them are paused.':'Checking mainnet programs…';
   box.append(status);
   if(s.plan)showPlan(box);
   else {
@@ -430,6 +475,8 @@ function render() {
       else if(!s.holdings.length)box.append(el('p',s.guard?.hasDebt?'Your collateral is in Kamino. Review repayment below.':'No tokens in this strategy yet.'));
       else for(const h of s.holdings)box.append(info(external(h.symbol+' ↗','address/'+h.address),h.amountUi+' '+h.symbol));
     }
+    const showBorrowing=s.owner && s.id==='guarded-jupsol';
+    if(showBorrowing && s.guard?.hasDebt)borrowing(box);
     const actions=el('div',undefined,'sd-actions');
     for(const [key,label] of Object.entries(modes)) {
       if(key==='rebalance'&&['guarded-jupsol','kamino_usdc','kamino_prime_usdc','jupiter_lend_usdc'].includes(s.id))continue;
@@ -451,12 +498,13 @@ function render() {
       amountLabel.append(field);box.append(amountLabel);
     }
     const go=button(s.owner?'Review '+modes[s.action].toLowerCase():'Connect Solana wallet',()=>run('Checking allocation…',start),true);
-    if(s.owner && (s.action==='deposit'||s.action==='rebalance') && market&&!market.targets.length) {
+    if(s.owner&&!active)go.disabled=true;
+    if(s.owner && active && (s.action==='deposit'||s.action==='rebalance') && market&&!market.targets.length) {
       box.append(el('p','Current rates are unavailable. You can still withdraw existing positions.'));
       go.disabled=true;
     }
     box.append(go);
-    if(s.owner && s.id==='guarded-jupsol')borrowing(box);
+    if(showBorrowing && !s.guard?.hasDebt)borrowing(box);
     for(const signature of s.last||[])box.append(external('Confirmed transaction ↗','tx/'+signature));
   }
   const state=el('div',s.busy||s.error||s.notice,s.error?'sd-error':'sd-notice');

@@ -1,5 +1,6 @@
 // Standalone integration test. The only possible RPC endpoint is this machine.
 // [MOCK / SYNTHETIC] Mints and venue fills are test fixtures. Programs run as SBF.
+import { ALLOWED_LEGS, ASSETS, POSITIONS, type StrategyKey, type LegKey } from '../src/solana/strategy-policy.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {
@@ -114,3 +115,53 @@ assert.equal(await balance(locked),83n);
 await tx([createTransferCheckedInstruction(locked,receipt,output,owner,83n,6)]);
 assert.equal(await balance(output),95n);
 console.log('before/after guard, rollback, exact output segregation and owner-only direct SPL recovery passed');
+
+// Hold all supported wallet / strategy / mint pairs at once before closing in reverse order.
+const assets = new Map<LegKey, {mint:typeof owner,liquid:typeof owner}>();
+const cases=[];
+const seen=new Set<string>();
+for(const strategy of Object.keys(POSITIONS) as StrategyKey[]) {
+  for(const asset of ALLOWED_LEGS[strategy]) {
+    if(!assets.has(asset)) {
+      const mint=await createMint(c,user,owner,null,ASSETS[asset].decimals);
+      const liquid=(await getOrCreateAssociatedTokenAccount(c,user,mint,owner)).address;
+      await mintTo(c,user,mint,liquid,user,10_000_000_000n);
+      assets.set(asset,{mint,liquid});
+    }
+    const {mint,liquid}=assets.get(asset)!;
+    const position=positionAddress(owner,strategy,mint,programs);
+    assert(!seen.has(position.toBase58()));
+    seen.add(position.toBase58());
+    const amount:bigint=1_000_000n+BigInt(cases.length);
+    const transfer=(action:'deposit'|'withdraw',n:bigint)=>positionInstruction({owner,strategy,mint,liquid,action,amount:n},programs);
+    const before=(await getAccount(c,liquid)).amount;
+    await tx([transfer('deposit',amount)]);
+    const token=await getAccount(c,position);
+    assert(token.owner.equals(owner)&&token.mint.equals(mint)&&token.amount===amount);
+    assert.equal((await getAccount(c,liquid)).amount,before-amount);
+    cases.push({strategy,asset,position,amount,transfer,liquid});
+  }
+}
+console.log('Open positions',cases.length,'distinct',seen.size,'strategies',Object.keys(POSITIONS).length,'unique mints',assets.size);
+for(const {strategy,asset,position,amount,transfer,liquid} of cases.reverse()) {
+  assert.equal((await getAccount(c,position)).amount,amount);
+  const initial=(await getAccount(c,liquid)).amount;
+  const part=amount/3n;
+  await tx([transfer('withdraw',part)]);
+  assert.equal((await getAccount(c,liquid)).amount,initial+part);
+  assert.equal((await getAccount(c,position)).amount,amount-part);
+  const rent=await c.getBalance(position);
+  const start=await c.getBalance(owner);
+  const sig=await tx([transfer('withdraw',amount-part)]);
+  const info=await c.getTransaction(sig,{commitment:'confirmed',maxSupportedTransactionVersion:0});
+  assert(info?.meta && info.meta.err===null && info.meta.fee>0 && rent>0);
+  assert.equal(await c.getBalance(owner),start+rent-info.meta.fee);
+  assert.equal((await getAccount(c,liquid)).amount,initial+amount);
+  assert.equal(await c.getAccountInfo(position),null);
+  console.log('PASS',strategy,asset,'namespace',POSITIONS[strategy],'rent',rent,'closeFee',info.meta.fee);
+}
+for(const {liquid} of assets.values())assert.equal((await getAccount(c,liquid)).amount,10_000_000_000n);
+assert.equal(cases.length,17);
+assert.equal(assets.size,9);
+assert.equal(Object.keys(POSITIONS).length,8);
+console.log('All deposits and withdrawals conserved raw units and returned rent less the actual closing fee on this isolated validator.');

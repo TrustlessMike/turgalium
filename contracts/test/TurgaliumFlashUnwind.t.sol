@@ -1412,7 +1412,8 @@ contract TurgaliumFlashUnwindTest is TestBase {
     }
 
 
-    function testForkMonadZeroFeeMorphoToNeverlandLiveUnwind() public {
+    // Optional historical two-asset fixture. The mandatory deployed-code test creates its own position.
+    function testForkMonadExistingPositionWithMockRouter() public {
         if (block.chainid != 143) {
             vm.skip(true);
             return;
@@ -1432,7 +1433,10 @@ contract TurgaliumFlashUnwindTest is TestBase {
         uint256 initialDebt = IERC20(wmonRd.variableDebtTokenAddress).balanceOf(liveUser);
         uint256 initialNsmon = IERC20(smonRd.aTokenAddress).balanceOf(liveUser);
         uint256 initialNgmon = IERC20(gmonRd.aTokenAddress).balanceOf(liveUser);
-        if (initialDebt == 0 || initialNsmon == 0) return;
+        if (initialDebt == 0 || initialNsmon == 0) {
+            vm.skip(true);
+            return;
+        }
 
         MockForkDexRouter forkDex = new MockForkDexRouter();
         uint256 smonWmonOut = (initialNsmon * 112) / 100;

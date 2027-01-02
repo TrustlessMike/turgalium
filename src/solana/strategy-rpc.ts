@@ -95,7 +95,7 @@ export async function simulateReview(args: {
   const {err,accounts,unitsConsumed} = simulation.value;
   if (err) {
     const code = typeof err === 'object' && 'InstructionError' in err ? JSON.stringify(err.InstructionError).slice(0,90) : '';
-    throw new ReviewError('Solana simulation failed'+(code?' at instruction '+code:'')+'. No signature requested. Refresh or withdraw the tokens directly.');
+    throw new ReviewError('Solana simulation failed'+(code?' at instruction '+code:'')+'. No signature requested. Refresh for a new simulation.');
   }
   requireReview(accounts?.length === watch.length+1 && accounts[0] && BigInt(accounts[0].lamports) >= minimumRemaining,
     'Simulation did not preserve the wallet balance limit.');

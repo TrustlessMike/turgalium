@@ -30,15 +30,19 @@ export function multiplyAddress(owner:PublicKey) {
     new PublicKey(WSOL_MINT).toBuffer()],new PublicKey(VENUE.klend))[0];
 }
 
-export async function readGuarded(rpc:Connection,owner:PublicKey,withRates=true) {
+export async function readGuarded(rpc:Connection,owner:PublicKey,
+    {withRates=true,walletExit=false}:{withRates?:boolean;walletExit?:boolean}={}) {
   const mint=new PublicKey(JUPSOL_MINT),wsol=new PublicKey(WSOL_MINT);
   const position=positionAddress(owner,'guarded-jupsol',mint),obligation=multiplyAddress(owner);
   const liquid=ata(mint,owner),wrapped=ata(wsol,owner);
   const rates=withRates?fetchRealSolHistoricalSeries().then(s=>guardedSignal(s.series,Date.now())).catch(()=>null):null;
-  const snapshot=await rpc.getMultipleAccountsInfoAndContext([position,obligation,liquid,wrapped,owner],'confirmed');
-  const [pos,debt,jup,ws,wallet]=snapshot.value;
+  // A wallet exit only needs the outside obligation and wallet accounts. It never spends a position.
+  const keys=[obligation,liquid,wrapped,owner];
+  if(!walletExit)keys.push(position);
+  const snapshot=await rpc.getMultipleAccountsInfoAndContext(keys,'confirmed');
+  const [debt,jup,ws,wallet,pos]=snapshot.value;
   requireReview(!debt || debt.owner.toBase58()===VENUE.klend,'Unexpected lending account. Review your wallet.');
-  const held=quantity(pos,position,owner,mint);
+  const held=walletExit?0n:quantity(pos,position,owner,mint);
   const last=held&&!debt&&withRates ?
     (await rpc.getSignaturesForAddress(position,{limit:1},'confirmed'))[0] : null;
   const heldDays=last?.blockTime&&!last.err ? Math.max(0,Math.floor((Date.now()/1000-last.blockTime)/86400)) : 0;
@@ -52,9 +56,11 @@ export async function readGuarded(rpc:Connection,owner:PublicKey,withRates=true)
 export async function guardedState(body:Record<string,unknown>) {
   const owner=walletKey(body.ownerAddress);
   return mainnetRead(async rpc=>{
-    const v=await readGuarded(rpc,owner);
+    const exitOnly=body.exitOnly===true;
+    const v=await readGuarded(rpc,owner,{withRates:!exitOnly,walletExit:exitOnly});
     return {ownerAddress:owner.toBase58(),obligation:v.obligation.toBase58(),signal:v.signal,
       heldDays:v.heldDays,amountUi:uiAmount(v.held,9),amountRaw:String(v.held),canOpen:v.canOpen,
-      hasDebt:v.hasDebt,canClose:v.hasDebt,wrappedBalance:uiAmount(v.wrappedBefore,9)};
+      hasDebt:v.hasDebt,canClose:v.hasDebt && v.wrappedBefore===0n,
+      walletExitOnly:exitOnly,wrappedBalance:uiAmount(v.wrappedBefore,9)};
   });
 }

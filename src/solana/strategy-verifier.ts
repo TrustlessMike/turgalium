@@ -152,7 +152,9 @@ const known:Record<number,string>={
   12:JUPSOL_MINT,62:KAMINO_MAIN_SOL_RESERVE,122:KAMINO_MAIN_JUPSOL_RESERVE,135:cMint,143:WSOL_MINT,
 };
 export function verifyMultiplyTransaction(tx:VersionedTransaction,owner:string,
-    r:Awaited<ReturnType<typeof prepareMultiply>>,intent:{action:string;expectedPosition:string;acceptLiquidationRisk?:boolean}) {
+    r:Awaited<ReturnType<typeof prepareMultiply>>,intent:{
+      action:string;expectedPosition?:string;expectedObligation?:string;acceptLiquidationRisk?:boolean;
+    }) {
   const m=tx.message;
   checkReceiptContext(tx,r);
   check(m.version===0 && m.header.numRequiredSignatures===1 && m.staticAccountKeys[0].toBase58()===owner &&
@@ -161,9 +163,9 @@ export function verifyMultiplyTransaction(tx:VersionedTransaction,owner:string,
     r.expiresAt>Date.now() && r.expiresAt<Date.now()+60000 && r.action===intent.action &&
     r.positionBefore===intent.expectedPosition && r.feeLamports===11750 &&
     Number.isSafeInteger(r.walletCostLamports) && r.walletCostLamports<=40_000_000,'Kamino wallet review');
-  const opening=r.action==='open-loop';
+  const opening=r.action==='open-loop',walletExit=r.action==='close-wallet';
   check(opening ? intent.acceptLiquidationRisk===true && Number(r.leverage)>1 && Number(r.leverage)<=7.5 &&
-    Number(r.ltvPct)<Number(r.liquidationPct) : r.action==='close-loop','loan direction and leverage limit');
+    Number(r.ltvPct)<Number(r.liquidationPct) : r.action==='close-loop'||walletExit,'loan direction and leverage limit');
   const keys=m.staticAccountKeys.map(k=>k.toBase58());
   for(const field of ['writableIndexes','readonlyIndexes'] as const)
     for(const t of m.addressTableLookups)
@@ -175,8 +177,18 @@ export function verifyMultiplyTransaction(tx:VersionedTransaction,owner:string,
   const metadata=pda(VENUE.klend,U.encode('user_meta'),bytes(owner));
   const ata=(mint:string)=>pda(associated,bytes(owner),bytes(token),bytes(mint));
   const liquid=ata(JUPSOL_MINT),wrapped=ata(WSOL_MINT);
-  const amount=BigInt(r.positionBefore),input=BigInt(r.swapRaw),expected=BigInt(r.swapExpected),min=BigInt(r.swapMin);
-  check(obligation===r.obligation && position===r.position && input>0n && min>0n && min<=expected &&
+  const amount=walletExit?0n:BigInt(r.positionBefore!),input=BigInt(r.swapRaw),expected=BigInt(r.swapExpected),min=BigInt(r.swapMin);
+  if(walletExit) {
+    check(intent.expectedObligation===obligation && intent.acceptLiquidationRisk!==true &&
+      r.position===undefined && r.positionBefore===undefined &&
+      !keys.some(k=>k===MAINNET_VAULT || k===MAINNET_GUARD || k===position),'direct repayment destination');
+    check(/^\d+\.\d{9}$/.test(r.collateralUi) && /^\d+\.\d{9}$/.test(r.debtSol) &&
+      BigInt(r.debtSol.replace('.',''))>0n,'repayment balances');
+    const left=BigInt(r.collateralUi.replace('.',''))-input;
+    check(left>0n && BigInt(r.minimumRaw)===(left>1n?left-1n:left) &&
+      r.minimumUi===uiAmount(BigInt(r.minimumRaw),9),'wallet return');
+  } else check(position===r.position,'strategy position');
+  check(obligation===r.obligation && input>0n && min>0n && min<=expected &&
     min>=expected*9950n/10000n,'loan address and repayment amount');
   let flashAt=-1,flash=0n;
   const counts=new Map<string,number>();
@@ -192,7 +204,7 @@ export function verifyMultiplyTransaction(tx:VersionedTransaction,owner:string,
     } else if(program===associated) {
       check(hex(d)==='01'&&[JUPSOL_MINT,WSOL_MINT,cMint].includes(k(3))&&
         matches({0:owner,1:ata(k(3)),2:owner,4:system,5:token}),'loan token accounts');
-    } else if(program===MAINNET_VAULT) {
+    } else if(!walletExit && program===MAINNET_VAULT) {
       check(matches({0:owner,1:liquid,2:position,3:JUPSOL_MINT,4:system,5:token}) && d.length===19 &&
         d[0]===2&&d[1]===(opening?2:3)&&d[2]===5&&
         v.getBigUint64(3,true)===(opening?amount:BigInt(r.minimumRaw))&&v.getBigUint64(3,true)>0n&&
@@ -248,6 +260,11 @@ export function verifyMultiplyTransaction(tx:VersionedTransaction,owner:string,
       } else check(false,'unexpected Kamino instruction');
     } else check(false,'unexpected loan program');
   }
-  check(['position','flash','repay','debt','collateral','swap','fee','limit'].every(k=>counts.get(k)===1),
+  check((counts.get('position')??0)===(walletExit?0:1) &&
+    ['flash','repay','debt','collateral','swap','fee','limit'].every(k=>counts.get(k)===1),
     'complete loan instructions');
+  if(walletExit) {
+    const sequence=[...counts.keys()].filter(k=>k!=='fee' && k!=='limit');
+    check(sequence.join(',')==='flash,debt,collateral,swap,repay','direct repayment order');
+  }
 }

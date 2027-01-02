@@ -7,6 +7,7 @@ import { TurgaliumAgentVault } from "../TurgaliumAgentVault.sol";
 
 interface IAaveV3SupplyPool is IAaveV3Pool {
     function supply(address asset, uint256 amount, address onBehalfOf, uint16 referralCode) external;
+    function getReserveNormalizedIncome(address asset) external view returns (uint256);
 }
 
 /**
@@ -47,7 +48,10 @@ contract TurgaliumMainnetForkTest is TestBase {
         }
         vm.createSelectFork(rpcUrl);
         forkActive = true;
+        _deployFixture();
+    }
 
+    function _deployFixture() private {
         router = new TurgaliumRouter(MAINNET_USDC, MAINNET_CCTP_V2, 2, treasury, 25);
         router.setAllowedDefiProtocol(MAINNET_AAVE_V3_POOL, true);
         router.setMaxFeeUsdcCap(15e6); // $15 whale fee cap
@@ -120,7 +124,21 @@ contract TurgaliumMainnetForkTest is TestBase {
             vm.skip(true);
             return;
         }
+        _checkAaveSweep();
+    }
 
+    function testFork_AaveV3ScaledTransferRounding() public {
+        if (!forkActive) {
+            vm.skip(true);
+            return;
+        }
+        // [MOCK / SYNTHETIC] At this index a transfer of 4,000 USDC produces one extra base unit.
+        vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("")), 26760967);
+        _deployFixture();
+        assertEq(_checkAaveSweep(), 3_990e6 + 1, "pinned rounded bridge amount");
+    }
+
+    function _checkAaveSweep() private returns (uint256 bridgedUsdc) {
         // 1. Supply 5,000 real mainnet USDC into real Aave v3 Pool to mint real aEthUSDC
         uint256 supplyAmount = 5_000e6;
         _fundMainnetUsdc(user, supplyAmount);
@@ -176,17 +194,25 @@ contract TurgaliumMainnetForkTest is TestBase {
         });
 
         uint8 actionDefi = agentVault.ACTION_DEFI_WITHDRAW();
+        // Aave rounds the scaled transfer up, then the receiving aToken balance down.
+        // Reconcile the exact underlying withdrawal instead of assuming a 1:1 transfer.
+        uint256 index = IAaveV3SupplyPool(MAINNET_AAVE_V3_POOL).getReserveNormalizedIncome(MAINNET_USDC);
+        uint256 scaled = (exits[0].amount * 1e27 + index - 1) / index;
+        uint256 gross = scaled * index / 1e27;
+        uint256 reserveBefore = IERC20(MAINNET_USDC).balanceOf(MAINNET_AETH_USDC);
         vm.prank(agent);
-        (uint256 bridgedUsdc, ) = router.sweepWithMandate(
+        (bridgedUsdc, ) = router.sweepWithMandate(
             address(agentVault),
             mandateId,
             actionDefi,
             params
         );
 
-        // 4,000 USDC @ 25 bps = 10 USDC fee -> 3,990 USDC burned via live Circle TokenMessengerV2 Fast Transfer!
-        assertEq(IERC20(MAINNET_USDC).balanceOf(treasury), 10e6, "Treasury received 25 bps fee");
-        assertEq(bridgedUsdc, 3_990e6, "Bridged USDC mismatch");
+        uint256 fee = gross * 25 / 10_000;
+        assertEq(reserveBefore - IERC20(MAINNET_USDC).balanceOf(MAINNET_AETH_USDC), gross, "Aave withdrawal mismatch");
+        assertEq(fee, 10e6, "Expected 25 bps on 4,000 USDC");
+        assertEq(IERC20(MAINNET_USDC).balanceOf(treasury), fee, "Treasury received 25 bps fee");
+        assertEq(bridgedUsdc, gross - fee, "Bridged USDC mismatch");
         assertEq(IERC20(MAINNET_USDC).balanceOf(address(router)), 0, "Zero residual USDC on router");
         assertEq(IERC20(MAINNET_AETH_USDC).balanceOf(address(router)), 0, "Zero residual aEthUSDC on router");
     }

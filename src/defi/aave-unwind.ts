@@ -58,6 +58,8 @@ export interface FlashUnwindDeploymentStatus {
   verifiedAt?: string;
   owner?: string;
   pendingOwner?: string | null;
+  /** Snapshot at verifiedAt. A successful nomination leaves the deployer in control. */
+  ownershipState?: OwnershipState;
   deployerAddress?: string;
   deployCommand?: string;
   deployNote?: string;
@@ -65,6 +67,21 @@ export interface FlashUnwindDeploymentStatus {
 
 const DEFAULT_FLASH_UNWIND_ESTIMATED_GAS = 7_600_000;
 const DEFAULT_DEPLOYER_ADDRESS = '0x305b39ae991fb9a93356a14d2B6575dfe687A118';
+
+export type OwnershipState = 'accepted' | 'pending' | 'unexpected' | 'unknown';
+
+export function deploymentOwnership(
+  owner: string | null, nominee: string | null, target: string, deployer: string
+): OwnershipState {
+  if (!owner || !nominee || ![owner, nominee, target, deployer].every(a => typeof a === 'string' && EVM_ADDR_RE.test(a))) {
+    return 'unknown';
+  }
+  const current = owner.toLowerCase(), next = nominee.toLowerCase(), intended = target.toLowerCase();
+  if (intended === ZERO_ADDRESS || current === ZERO_ADDRESS) return 'unexpected';
+  if (current === intended && next === ZERO_ADDRESS) return 'accepted';
+  if (current === deployer.toLowerCase() && current !== intended && next === intended) return 'pending';
+  return 'unexpected';
+}
 
 let cachedManifest: TurgaliumDeploymentsManifest | null | undefined;
 
@@ -254,6 +271,10 @@ export function getFlashUnwindDeploymentStatus(
       verifiedAt: canonical.verifiedAt,
       owner: canonical.owner,
       pendingOwner: canonical.pendingOwner,
+      ownershipState: deploymentOwnership(
+        canonical.owner, canonical.pendingOwner === null ? ZERO_ADDRESS : canonical.pendingOwner,
+        manifest?.targetOwner ?? '', deployerAddress
+      ),
     };
   }
 

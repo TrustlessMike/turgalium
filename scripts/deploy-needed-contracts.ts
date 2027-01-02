@@ -11,7 +11,7 @@
  *   - Funded-only: Refuses fail-closed with exact native funding shortfall if deployer lacks gas (+ safety margin).
  *   - Zero key leakage: Never reads key file during `--dry-run`, passes key ONLY via subprocess env during `--broadcast`,
  *     never prints/logs/commits any private key, and scrubs 64-hex secrets from subprocess output.
- *   - Two-step ownership: Always transfers ownership to target owner (0xb7b570Dc117b4946925bc39166418516FB011CbB).
+ *   - Two-step ownership: the deployer nominates a successor. Only that wallet can accept.
  */
 
 import fs from 'node:fs';
@@ -32,7 +32,9 @@ import {
   MORPHO_BLUE_SINGLETONS,
 } from '../src/defi/extractors.js';
 import {
+  deploymentOwnership,
   loadCanonicalDeploymentsManifest,
+  type OwnershipState,
   type TurgaliumDeploymentsManifest,
   type VerifiedContractDeployment,
 } from '../src/defi/aave-unwind.js';
@@ -217,6 +219,7 @@ export interface PostDeployVerification {
   paused: boolean | null;
   owner: string | null;
   pendingOwner: string | null;
+  ownershipState: OwnershipState;
   ownershipOk: boolean;
   allowlistsOk: boolean;
   failedChecks: string[];
@@ -775,12 +778,10 @@ async function verifyLiveDeploymentOnChain(params: {
 
   if (paused !== false) failedChecks.push(`paused=${String(paused)} (expected false)`);
 
-  const ownershipOk =
-    params.targetOwner.toLowerCase() === params.deployer.toLowerCase()
-      ? owner?.toLowerCase() === params.targetOwner.toLowerCase()
-      : owner?.toLowerCase() === params.targetOwner.toLowerCase() ||
-        pendingOwner?.toLowerCase() === params.targetOwner.toLowerCase();
-  if (!ownershipOk) {
+  // A deployment can be recorded while the separate acceptance transaction is outstanding.
+  const ownershipState = deploymentOwnership(owner, pendingOwner, params.targetOwner, params.deployer);
+  const ownershipOk = ownershipState === 'accepted';
+  if (!ownershipOk && ownershipState !== 'pending') {
     failedChecks.push(
       `ownership mismatch: owner=${owner ?? 'null'} pendingOwner=${pendingOwner ?? 'null'} expected=${params.targetOwner}`
     );
@@ -826,6 +827,7 @@ async function verifyLiveDeploymentOnChain(params: {
     paused,
     owner,
     pendingOwner: pendingOwner && pendingOwner.toLowerCase() !== ZERO_ADDRESS ? pendingOwner : null,
+    ownershipState,
     ownershipOk,
     allowlistsOk,
     failedChecks,
@@ -1015,7 +1017,7 @@ async function processChain(params: {
       ...(hyperEvmUsingBigBlocks !== undefined ? { hyperEvmUsingBigBlocks } : {}),
       verification,
       message: verification.ok
-        ? `Already deployed & verified live at ${predictedAddress} (${verification.runtimeBytecodeBytes} B, pendingOwner=${verification.pendingOwner ?? 'none'}, owner=${verification.owner ?? 'unknown'}). Skipping deploy.`
+        ? `Already deployed at ${predictedAddress} (${verification.runtimeBytecodeBytes} B). Ownership ${verification.ownershipState}. Active owner ${verification.owner}, nominee ${verification.pendingOwner ?? 'none'}. Skipping deploy.`
         : `Contract exists at ${predictedAddress} but failed verification: ${verification.failedChecks.join('; ')}`,
     };
   }
@@ -1330,7 +1332,7 @@ async function processChain(params: {
     ...(hyperEvmUsingBigBlocks !== undefined ? { hyperEvmUsingBigBlocks } : {}),
     ...receiptMeta,
     verification,
-    message: `DEPLOYED & VERIFIED LIVE at ${predictedAddress} (tx=${receiptMeta.deployTx ?? 'n/a'}, block=${receiptMeta.blockNumber ?? 'n/a'}, pendingOwner=${verification.pendingOwner ?? 'none'}). Recorded in contracts/deployments.json.`,
+    message: `Deployed at ${predictedAddress} (tx=${receiptMeta.deployTx ?? 'n/a'}, block=${receiptMeta.blockNumber ?? 'n/a'}). Ownership ${verification.ownershipState}. Active owner ${verification.owner}, nominee ${verification.pendingOwner ?? 'none'}. Recorded in contracts/deployments.json.`,
   };
 }
 

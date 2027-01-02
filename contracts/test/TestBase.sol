@@ -2,6 +2,13 @@
 pragma solidity 0.8.24;
 
 interface Vm {
+    struct Log {
+        bytes32[] topics;
+        bytes data;
+        address emitter;
+    }
+    function recordLogs() external;
+    function getRecordedLogs() external returns (Log[] memory);
     function prank(address msgSender) external;
     function startPrank(address msgSender) external;
     function stopPrank() external;
@@ -13,6 +20,7 @@ interface Vm {
     function expectRevert() external;
     function expectRevert(bytes4 revertData) external;
     function expectRevert(bytes calldata revertData) external;
+    function createSelectFork(string calldata urlOrAlias, uint256 blockNumber) external returns (uint256);
     function createSelectFork(string calldata urlOrAlias) external returns (uint256 forkId);
     function envOr(string calldata name, string calldata defaultValue) external view returns (string memory value);
     function skip(bool skipTest) external;

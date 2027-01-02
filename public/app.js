@@ -46,7 +46,7 @@ import {
   signGaslessTypedData,
   subscribeWalletDiscovery,
   waitForEip5792Batch,
-} from './wallets.js?v=16';
+} from './wallets.js?v=17';
 import {
   clearClientHydrateSnapshots,
   createSpeculativePrewarmer,
@@ -803,7 +803,7 @@ function ensureHeroScene() {
 
 function ensurePreservationToolsLoaded() {
   if (preservationToolsPromise) return preservationToolsPromise;
-  preservationToolsPromise = import('./preservation-tools.js?v=26')
+  preservationToolsPromise = import('./preservation-tools.js?v=27')
     .then((mod) => {
       if (currentScan) {
         window.dispatchEvent(

@@ -14,8 +14,20 @@ import {
 import { prepareRealExecution } from '../src/execution/tx-builder.js';
 import type { ScannedAsset } from '../src/scanner/types.js';
 import { createTurgaliumServer } from '../src/server/app.js';
+import { deploymentOwnership } from '../src/defi/aave-unwind.js';
 
 const USER = '0xb7b570Dc117b4946925bc39166418516FB011CbB';
+test('Deployment status distinguishes nomination, acceptance, unexpected custody and failed reads', () => {
+  const deployer = '0x305b39ae991fb9a93356a14d2B6575dfe687A118';
+  const zero = '0x' + '0'.repeat(40);
+  assert.equal(deploymentOwnership(deployer, USER.toLowerCase(), USER, deployer), 'pending');
+  assert.equal(deploymentOwnership(USER, zero, USER, deployer), 'accepted');
+  assert.equal(deploymentOwnership(USER, deployer, USER, deployer), 'unexpected');
+  assert.equal(deploymentOwnership('0x' + '2'.repeat(40), USER, USER, deployer), 'unexpected');
+  assert.equal(deploymentOwnership(deployer, zero, USER, deployer), 'unexpected');
+  assert.equal(deploymentOwnership(USER, null, USER, deployer), 'unknown');
+  assert.equal(deploymentOwnership(null, USER, USER, deployer), 'unknown');
+});
 const SOL_DEST = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU';
 const NEVERLAND_POOL = '0x80F00661b13CC5F6ccd3885bE7b4C9c67545D585';
 const MONAD_WMON = '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A';
@@ -761,6 +773,7 @@ test('Canonical deployments.json fallback, env-var precedence, and deploymentSta
     assert.equal(monadStatus.estimatedGas, 0);
     assert.equal(monadStatus.blockNumber, 127585775);
     assert.equal(monadStatus.pendingOwner, '0xb7b570Dc117b4946925bc39166418516FB011CbB');
+    assert.equal(monadStatus.ownershipState, 'pending');
     assert.match(monadStatus.deployTx ?? '', /^0x[0-9a-fA-F]{64}$/);
 
     // 2. HyperEVM (not yet deployed) reports needs_deploy + estimatedGas + Big Blocks note

@@ -560,7 +560,7 @@ export function getEffectiveWalletConnectProjectId() {
 async function loadSolanaWeb3Sdk() {
   if (cachedSolanaSdkModule) return cachedSolanaSdkModule;
   if (!solanaSdkPromise) {
-    solanaSdkPromise = import('/vendor/solana-web3.js?v=2')
+    solanaSdkPromise = import('/vendor/solana-web3.js?v=3')
       .then((mod) => {
         cachedSolanaSdkModule = mod;
         return mod;
@@ -3433,7 +3433,7 @@ export async function signAndSendSolanaVersionedTx(base64Tx, options = {}) {
         options.expectedFeePayer !== connectedSolanaAddress) {
       throw new Error('Review this strategy with the connected wallet before signing.');
     }
-    const verify = ['open-loop', 'close-loop'].includes(options.step.action)
+    const verify = ['open-loop', 'close-loop', 'close-wallet'].includes(options.step.action)
       ? verifyMultiplyTransaction
       : verifyStrategyTransaction;
     verify(inspected.txObject, connectedSolanaAddress, options.review, options.step);

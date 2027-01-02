@@ -61,6 +61,8 @@
 .sd-panel .sd-borrow { padding: 12px; border: 1px solid #303337; border-radius: 10px; }
 .sd-panel .sd-borrow summary { cursor: pointer; font-weight: 650; }
 .sd-panel .sd-borrow > :not(summary) { margin-top: 12px; }
+.sd-panel .sd-borrow > a { display: block; font: 14px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.sd-panel .sd-borrow details > :not(summary) { margin-top: 8px; display: block; }
 .sd-panel .sd-consent { display: flex; align-items: center; gap: 10px; }
 .sd-panel .sd-consent input { width: 22px; min-height: 22px; flex: none; accent-color: #e7c179; }
 .sd-panel :is(.sd-notice, .sd-error):empty { display: none; }
