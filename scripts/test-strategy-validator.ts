@@ -3,6 +3,7 @@
 import { ALLOWED_LEGS, ASSETS, POSITIONS, type StrategyKey, type LegKey } from '../src/solana/strategy-policy.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {
   Connection, Keypair, SystemProgram, Transaction, sendAndConfirmTransaction,
   type TransactionInstruction,
@@ -26,6 +27,19 @@ for (const name of ['vault','guard'] as const) {
   assert(bytes && createHash('sha256').update(bytes).digest('hex') === PROGRAM_HASHES[name]);
 }
 console.log('[MOCK / SYNTHETIC] Local validator, isolated keypairs and token mints. Both deployed binary hashes match.');
+// RPC health can turn green while the only finalized hash is still genesis.
+// Wait for finality to advance before web3.js starts caching finalized hashes.
+const initial=await c.getLatestBlockhashAndContext('finalized');
+const deadline=Date.now()+180_000;
+for (;;) {
+  const next=await c.getLatestBlockhashAndContext('finalized');
+  if(next.context.slot>initial.context.slot && next.value.blockhash!==initial.value.blockhash) {
+    console.log('Local finality advanced from slot',initial.context.slot,'to',next.context.slot);
+    break;
+  }
+  assert(Date.now()<deadline,'Local validator did not advance its finalized blockhash within 180 seconds');
+  await delay(1000);
+}
 const user = Keypair.generate(), other = Keypair.generate();
 const owner = user.publicKey;
 const airdrop = await c.requestAirdrop(owner,2_000_000_000);
