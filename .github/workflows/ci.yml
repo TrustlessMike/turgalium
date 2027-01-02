@@ -59,7 +59,8 @@ jobs:
         run: python3 tests/e2e-playwright.py
 
   solana-programs:
-    runs-on: ubuntu-latest
+    # Match the host of the pinned SBF compiler used for the mainnet release.
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +70,7 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Verify pinned binaries, wallet ownership, rollback and all position withdrawals
-        run: bash scripts/verify-strategy-programs.sh --install-linux-tools
+        run: bash scripts/verify-strategy-programs.sh --install-release-tools
 
   foundry-contracts:
     runs-on: ubuntu-latest

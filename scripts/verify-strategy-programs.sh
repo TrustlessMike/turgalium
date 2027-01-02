@@ -14,25 +14,32 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-if [[ "${1:-}" == --install-linux-tools ]]; then
-  [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]]
+if [[ "${1:-}" == --install-release-tools ]]; then
+  [[ "$(uname -s)-$(uname -m)" == Darwin-arm64 ]] || {
+    echo "The pinned release toolchain requires macOS on ARM64." >&2
+    exit 1
+  }
   download() {
     curl -fsSL --retry 3 --proto '=https' "https://github.com/anza-xyz/$1" -o "$tmp/$2"
-    printf '%s  %s\n' "$3" "$tmp/$2" | sha256sum --check
+    printf '%s  %s\n' "$3" "$tmp/$2" | shasum -a 256 --check
   }
-  download platform-tools/releases/download/v1.56/platform-tools-linux-x86_64.tar.bz2 sbf.tar.bz2 \
-    afdad6e0672942b00d69fc51ebde0d182c9b9ed21e078357fcedb50f921dae2d
-  download agave/releases/download/v4.4.2/solana-release-x86_64-unknown-linux-gnu.tar.bz2 agave.tar.bz2 \
-    165d29fa81f8a0bce57c647124e38b3e0f1a03fedbb29c2d197df1a780467b1b
+  download platform-tools/releases/download/v1.56/platform-tools-osx-aarch64.tar.bz2 sbf.tar.bz2 \
+    57cc5b6e7690cdff66fe9aae8f54a2bc2283fa766c207ddfb2cde1c2dd415eeb
+  download agave/releases/download/v4.4.2/solana-release-aarch64-apple-darwin.tar.bz2 agave.tar.bz2 \
+    19d06726f39244e372944b889dda66f04e78afed1bee909f0e717edea392e4f2
   export SBF_PLATFORM_TOOLS="$tmp/platform-tools"
   mkdir "$SBF_PLATFORM_TOOLS"
   tar -xjf "$tmp/sbf.tar.bz2" -C "$SBF_PLATFORM_TOOLS"
   tar -xjf "$tmp/agave.tar.bz2" -C "$tmp" solana-release/bin/solana-test-validator
   export PATH="$tmp/solana-release/bin:$PATH"
+elif [[ $# != 0 ]]; then
+  echo "Usage: bash scripts/verify-strategy-programs.sh [--install-release-tools]" >&2
+  exit 2
 fi
 
 solana-test-validator --version
 export SBF_OUTPUT_DIR="$tmp/build"
+export CARGO_TARGET_DIR="$tmp/target"
 bash scripts/build-strategy-programs.sh
 node --import tsx --input-type=module <<'JS'
 import { PROGRAM_HASHES } from './src/solana/strategy-programs.ts';
